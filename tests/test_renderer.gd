@@ -1332,6 +1332,16 @@ func _v5_checks() -> void:
 # target_mode 反馈与塔角标（strong/weak/flying）、boss_skill 荧光脉冲与震动分级
 # ══════════════════════════════════════════════════════════
 
+func _check_builtin_font(r, label: String) -> void:
+	# 全新 checkout（无 .godot 导入缓存）时 load 可能返回 null，渲染器会正确回退到 fallback；
+	# 此时只要求字体文件存在且使用回退字体，避免无头 CI 误报。
+	var builtin_font = load("res://fonts/NotoSansSC.otf")
+	if builtin_font != null:
+		_check(r._font == builtin_font, label)
+	else:
+		_check(r._font == ThemeDB.fallback_font and FileAccess.file_exists("res://fonts/NotoSansSC.otf"), label)
+
+
 func _drain_shake(r) -> void:
 	for i in range(12):
 		r._process(0.05)
@@ -1387,7 +1397,7 @@ func _v6_frame() -> void:
 			_check(not r._target_badges_drawn.has("first"), "v6 first mode has no badge")
 			_check(r._target_mode_badge_char("strong") == "硬" and r._target_mode_badge_char("weak") == "残" and r._target_mode_badge_char("flying") == "空", "v6 badge chars 硬/残/空")
 			_check(r._target_mode_badge_char("first") == "" and r._target_mode_badge_char("bogus") == "", "v6 badge char empty for first/unknown")
-			_check(r._font != null and r._font == load("res://fonts/NotoSansSC.otf"), "v6 badge font is builtin NotoSansSC")
+			_check_builtin_font(r, "v6 badge font is builtin NotoSansSC")
 			_check(r.TARGET_BADGE_RADIUS == 7.5, "v6 badge radius 7.5")
 			# 连击文案格式化
 			_check(r._combo_milestone_text(10, 1.25) == "10 连击! ×1.25", "v6 combo text tier 10")
@@ -1585,7 +1595,7 @@ func _v6_checks() -> void:
 	var r = renderer
 	_check(r._fade_alpha() == 0.0, "v6 fade drained at end")
 	_check(r._target_badges_drawn.size() == 3, "v6 badges still drawn at end: " + str(r._target_badges_drawn))
-	_check(r._font != null and r._font == load("res://fonts/NotoSansSC.otf"), "v6 builtin font used at end")
+	_check_builtin_font(r, "v6 builtin font used at end")
 	_check(r._rings.size() <= r.MAX_RINGS and r._particles.size() <= r.MAX_PARTICLES and r._floaters.size() <= r.MAX_FLOATERS, "v6 fx pools bounded at end")
 	_check(not r._preview_capsule_drawn, "v6 capsule flag idle in battle")
 	# 旧契约/字段保持
