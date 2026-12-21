@@ -6,14 +6,15 @@
     python3 tests/gen_audio.py
 
 输出：
-    项目根目录 audio/ 下的 30 个 wav：
-    29 个音效 + music.wav（20 秒无缝循环背景音乐）。
+    项目根目录 audio/ 下的 34 个 wav：
+    33 个音效 + music.wav（20 秒无缝循环背景音乐）。
     格式：22050 Hz / 16-bit PCM / 单声道。
 
 v4 响度统一：每个 wav 不再按固定峰值归一化，而是按 TARGET_RMS_DB 表统一 RMS（感知响度近似）：
     - 同类音效（10 个塔射击 / 击杀类 / UI 类）目标完全一致，互相差异为 0 dB；
     - hit / click 这类高频短音效仍略轻（比击杀类低 4~5 dB），但不再小到听不见；
     - Boss 三件套整体最响，audio.gd 的 SFX_VOLUME_TRIM 再给 +2~+3 dB 层次；
+    - v5 UI 音效：hover -23 dBFS（明显轻于 click 的 -20），select -15，panel_open/close -16；
     - 若按目标 RMS 放大后峰值超过 PEAK_CEIL，用软拐点限幅器压住峰值，仍保证 RMS 命中目标。
 music.wav 保持独立循环，不参与音效目标表。
 """
@@ -174,6 +175,11 @@ TARGET_RMS_DB = {
     # 受击 / 点击：高频短音，比击杀类轻但清晰可闻
     "hit": -19.0,
     "click": -20.0,
+    # v5 UI 交互：悬停很轻（明显低于 click），panel 开合同档
+    "hover": -23.0,
+    "select": -15.0,
+    "panel_open": -16.0,
+    "panel_close": -16.0,
     # 击杀 / 战斗反馈类（统一 -15.0）
     "kill": -15.0,
     "splash": -15.0,
@@ -658,6 +664,57 @@ def make_mutation():
     finish("mutation", buf)
 
 
+# ── v5 新增音效（显微荧光 UI 交互：悬停 / 选择 / 面板开合）──────
+
+def make_hover():
+    # 很轻的玻璃悬停“嘀”（0.06s）：短促柔和的玻璃小音，目标 -23 dBFS（明显轻于 click）
+    dur = 0.06
+    buf = new_buf(dur)
+    add_tone(buf, 0.0, dur, sweep(1480.0, 1660.0, dur, 0.8), "sine", amp=0.42, attack=0.004, release=0.022, decay=40.0)
+    add_tone(buf, 0.0, 0.050, 2960.0, "sine", amp=0.12, attack=0.003, release=0.018, decay=60.0)
+    add_tone(buf, 0.0, 0.040, 740.0, "triangle", amp=0.16, attack=0.004, release=0.018, decay=50.0, lp=0.5)
+    finish("hover", buf, fade_in=0.001, fade_out=0.008)
+
+
+def make_select():
+    # 选择塔/地图/难度/模式（0.14s）：轻快玻璃双音上行 E6 -> A6 + 高八度荧光泛音
+    dur = 0.14
+    buf = new_buf(dur)
+    for t0, f, a in [(0.0, 1318.5, 0.46), (0.055, 1760.0, 0.56)]:
+        d = dur - t0
+        add_tone(buf, t0, d, f, "sine", amp=a, attack=0.002, release=0.035, decay=22.0)
+        add_tone(buf, t0, d, f * 2.0, "sine", amp=a * 0.22, attack=0.002, release=0.030, decay=32.0)
+        add_tone(buf, t0, d, f * 0.5, "triangle", amp=a * 0.18, attack=0.003, release=0.030, decay=26.0, lp=0.45)
+    add_noise(buf, 0.0, 0.012, amp=0.12, attack=0.0006, release=0.008, decay=120.0, lp=0.7)
+    finish("select", buf)
+
+
+def make_panel_open():
+    # 面板出现（0.20s）：短促上扬的玻璃滑音 + 逐渐变亮的柔和噪声“唰” + 尾端高音闪光
+    dur = 0.20
+    buf = new_buf(dur)
+    sw = sweep(587.33, 1568.0, dur, 0.70)
+    add_tone(buf, 0.0, dur, sw, "sine", amp=0.42, attack=0.012, release=0.050, decay=7.0)
+    add_tone(buf, 0.0, dur, lambda t: sw(t) * 2.0, "sine", amp=0.17, attack=0.012, release=0.045, decay=9.0)
+    add_tone(buf, 0.0, dur, lambda t: sw(t) * 0.5, "triangle", amp=0.08, attack=0.014, release=0.050, decay=8.0, lp=0.4)
+    add_noise(buf, 0.0, dur, amp=0.30, attack=0.020, release=0.060, decay=9.0,
+              lp=lambda t: 0.18 + 0.52 * (t / dur) ** 1.2)
+    add_tone(buf, dur - 0.09, 0.085, 2093.0, "sine", amp=0.17, attack=0.004, release=0.030, decay=26.0)
+    finish("panel_open", buf)
+
+
+def make_panel_close():
+    # 面板关闭（0.17s）：短促下落滑音 + 低通收暗的柔和噪声
+    dur = 0.17
+    buf = new_buf(dur)
+    sw = sweep(880.0, 293.66, dur, 0.85)
+    add_tone(buf, 0.0, dur, sw, "sine", amp=0.46, attack=0.004, release=0.055, decay=8.0)
+    add_tone(buf, 0.0, dur, lambda t: sw(t) * 0.5, "triangle", amp=0.24, attack=0.004, release=0.050, decay=9.0, lp=0.30)
+    add_noise(buf, 0.0, dur, amp=0.26, attack=0.006, release=0.070, decay=15.0,
+              lp=lambda t: 0.24 - 0.20 * (t / dur))
+    finish("panel_close", buf, fade_out=0.012)
+
+
 # ── 背景音乐（20 秒无缝循环）──────────────────────────────
 # 所有声部循环写入 20s 缓冲；首尾交叉淡化 + 周期 LFO + 量化频率，
 # 接缝处波形连续，可无限循环。
@@ -800,6 +857,10 @@ MAKERS = [
     make_shoot_frost,
     make_boss_kill,
     make_mutation,
+    make_hover,
+    make_select,
+    make_panel_open,
+    make_panel_close,
     make_music,
 ]
 

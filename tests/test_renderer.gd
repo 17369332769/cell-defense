@@ -330,10 +330,11 @@ class MockGame extends RefCounted:
 				z.ttl = maxf(0.0, float(z.ttl) - dt)
 
 
-enum Phase { PETRI_MENU, PETRI_PLAY, VESSEL_MENU, VESSEL_PLAY, MARROW_MENU, MARROW_PLAY, LYMPH_MENU, LYMPH_PLAY, DIRTY, ENDED, V4_PLAY }
+enum Phase { PETRI_MENU, PETRI_PLAY, VESSEL_MENU, VESSEL_PLAY, MARROW_MENU, MARROW_PLAY, LYMPH_MENU, LYMPH_PLAY, DIRTY, ENDED, V4_PLAY, V5_PLAY }
 
 const V4_START_FRAME := 86
 const V4_END_FRAME := 106
+const V5_END_FRAME := 122
 
 var renderer
 var mock
@@ -345,6 +346,7 @@ var _perf_sum_ms: float = 0.0
 var _perf_n: int = 0
 var _perf_max_ms: float = 0.0
 var _verbose_perf: bool = false
+var _v5_synth_tex: ImageTexture = null
 
 
 func _check(cond: bool, label: String) -> void:
@@ -650,9 +652,16 @@ func _process(delta: float) -> bool:
 				phase = Phase.V4_PLAY
 		Phase.V4_PLAY:
 			_v4_frame()
+		Phase.V5_PLAY:
+			_v5_frame()
 
 	if phase == Phase.V4_PLAY and frames >= V4_END_FRAME:
 		_v4_checks()
+		_start_v5()
+		phase = Phase.V5_PLAY
+
+	if phase == Phase.V5_PLAY and frames >= V5_END_FRAME:
+		_v5_checks()
 		var avg_ms: float = _perf_sum_ms / float(maxi(_perf_n, 1))
 		print("[test] perf avg_ms=%.2f max_ms=%.2f samples=%d" % [avg_ms, _perf_max_ms, _perf_n])
 		print("[test] PASS frames=", frames, " fails=", fails)
@@ -1099,3 +1108,211 @@ func _v4_checks() -> void:
 		var md: Dictionary = Data.mutation_def(key)
 		_check(not md.is_empty() and str(md.get("icon", "")) != "" and md.has("color"), "mutation def " + key)
 	_check(not renderer._preview_stats.is_empty(), "preview stats captured during render")
+
+
+# ══════════════════════════════════════════════════════════
+# v5 新增覆盖：地图背景素材接入（有图 / 缺图回退两条路径，不依赖素材存在）、
+# 场景/重开淡入过渡、路线预览流动虚线、荧光外晕 / 描边 / 氛围绘制不崩
+# ══════════════════════════════════════════════════════════
+
+func _start_v5() -> void:
+	var r = renderer
+	r._bg_tex_override_enabled = false
+	r._bg_tex_override = null
+	mock.towers.clear()
+	mock.enemies.clear()
+	mock.zones.clear()
+	mock.set_map(0)
+	mock.state = "fighting"
+	mock.gold = 999
+	mock.health = 18
+	mock.wave = 6
+	mock.wave_mutation = "swift"
+	mock.wave_mutation_info = Data.mutation_def("swift")
+	mock.auto_towers(_showcase_want(0))
+	_spawn_all()
+	_add_zones()
+	r.hover_enabled = false
+	r.selected_tower = {}
+	r.build_type = "nk"
+	r.mouse_pos = Data.cell_center(Vector2i(12, 5))
+	r.on_event("restart", {})
+
+
+func _v5_frame() -> void:
+	var r = renderer
+	var f: int = frames - V4_END_FRAME
+	match f:
+		1:
+			# 背景来源：有素材走 art，缺素材走 fallback（测试不断言素材存在）
+			var real_tex: Texture2D = Data.UI_THEME.map_bg_art("petri")
+			var expect_src: String = "art" if real_tex != null else "fallback"
+			_check(r._bg_tex_source == expect_src, "bg source matches asset presence: " + str(r._bg_tex_source))
+			_check(r._bg_tex_source == "art" or r._bg_tex_source == "fallback", "bg source known")
+			# 四张地图的素材 key 映射
+			for i in range(Data.MAPS.size()):
+				var mp: Dictionary = Data.MAPS[i]
+				var style: String = str(mp.get("bg_style", ""))
+				_check(r._map_art_key(mp, style) == str(mp.get("id", "")), "map art key " + str(mp.get("id", "")))
+			_check(r._map_art_key({}, "unknown_style") == "petri", "map art key fallback")
+			# cover 裁切：1144×484 铺进 1152×504 战场区，不拉伸、不越界
+			var ts := Vector2(1144.0, 484.0)
+			var ds := Vector2(1152.0, Data.FIELD_BOTTOM - Data.FIELD_TOP)
+			var src: Rect2 = r._cover_src_rect(ts, ds)
+			_check(absf((src.size.x / maxf(src.size.y, 0.001)) - (ds.x / ds.y)) < 0.001, "cover keeps aspect")
+			_check(src.position.x >= -0.01 and src.position.y >= -0.01 and src.end.x <= ts.x + 0.01 and src.end.y <= ts.y + 0.01, "cover src in bounds")
+			_check(src.size.x > 1.0 and src.size.y > 1.0, "cover src non-empty")
+			var tall: Rect2 = r._cover_src_rect(Vector2(400.0, 800.0), Vector2(1000.0, 500.0))
+			_check(absf((tall.size.x / maxf(tall.size.y, 0.001)) - 2.0) < 0.001 and tall.position.y > 0.0, "cover crops vertically")
+			# 入口/器官方向辅助：返回单位向量
+			var ed: Vector2 = r._route_end_dir(mock.map, false)
+			var xd: Vector2 = r._route_end_dir(mock.map, true)
+			_check(absf(ed.length() - 1.0) < 0.02, "entry dir unit")
+			_check(absf(xd.length() - 1.0) < 0.02, "exit dir unit")
+			# 重开淡入：触发 → 衰减到 0
+			r.on_event("restart", {})
+			_check(r._fade_alpha() > 0.5, "restart starts fade-in")
+			for i in range(6):
+				r._process(0.05)
+			_check(r._fade_alpha() == 0.0, "fade-in finishes")
+			# 合成纹理（不依赖磁盘素材）验证有图路径
+			var img: Image = Image.create(64, 32, false, Image.FORMAT_RGBA8)
+			img.fill(Color(0.2, 0.5, 0.7, 1.0))
+			_v5_synth_tex = ImageTexture.create_from_image(img)
+			_check(_v5_synth_tex != null and _v5_synth_tex.get_size() == Vector2(64, 32), "synthetic texture ready")
+			r._bg_tex_override_enabled = true
+			r._bg_tex_override = _v5_synth_tex
+		2:
+			_check(r._bg_tex_source == "art", "bg art path with synthetic texture")
+			# 强制 null：走缺图程序化回退
+			r._bg_tex_override = null
+		3:
+			_check(r._bg_tex_source == "fallback", "bg fallback path when texture null")
+			r._bg_tex_override_enabled = false
+			r._bg_tex_override = null
+		4:
+			_check(r._bg_tex_source == "art" or r._bg_tex_source == "fallback", "bg restored to real asset path")
+			# 切换地图（场景切换）触发淡入
+			mock.set_map(1)
+		5:
+			_check(r._fade_alpha() > 0.0, "map switch starts fade-in")
+			for i in range(6):
+				r._process(0.05)
+			_check(r._fade_alpha() == 0.0, "map switch fade-in finishes")
+			mock.set_map(2)
+		6:
+			mock.set_map(3)
+		7:
+			# 回到培养皿 + 双缺口地图，准备路线预览（战斗中 + 金币加成，用来验证旧自由文字被胶囊抑制）
+			mock.map = _v4_two_gap_map()
+			mock._recalc_route()
+			mock.state = "fighting"
+			mock.route_gold_bonus = 0.31
+			mock.towers.clear()
+			mock.enemies.clear()
+			mock.zones.clear()
+			r.selected_tower = {}
+			r.hover_enabled = true
+			r.build_type = "nk"
+			r.mouse_pos = Data.cell_center(Vector2i(12, 5))
+			for i in range(6):
+				r._process(0.05)
+		8:
+			# 变长预览：渲染器读到统计 + 流动虚线路径
+			_check(not r._preview_stats.is_empty() and bool(r._preview_stats.get("valid", false)) and float(r._preview_stats.get("delta_length", 0.0)) > 9.0, "v5 preview longer drawn")
+			_check(r._preview_route.size() >= 2, "v5 preview route cells captured")
+			# v5 追加：胶囊存在时旧的路线金币加成自由文字不再绘制（无重影）
+			_check(r._preview_capsule_pending("fighting"), "capsule pending during hover preview")
+			_check(r._preview_capsule_drawn, "capsule drawn during hover preview")
+			_check(not r._route_annotation_drawn, "route annotation hidden while capsule shown")
+			_check(not r._preview_capsule_pending("menu"), "no capsule pending in menu")
+			# _path_sample 端点 / 中点 / 越界夹取
+			var pts := PackedVector2Array([Vector2(0.0, 0.0), Vector2(100.0, 0.0)])
+			var cum := PackedFloat32Array([0.0, 100.0])
+			_check(r._path_sample(pts, cum, 50.0).is_equal_approx(Vector2(50.0, 0.0)), "path sample mid")
+			_check(r._path_sample(pts, cum, -20.0).is_equal_approx(Vector2.ZERO), "path sample clamp low")
+			_check(r._path_sample(pts, cum, 500.0).is_equal_approx(Vector2(100.0, 0.0)), "path sample clamp high")
+			# 切到拆塔预览（变短）
+			var tw: Dictionary = mock.add_tower("neutrophil", Vector2i(12, 5), "", 1)
+			r.selected_tower = tw
+			r.hover_enabled = false
+			r.mouse_pos = Data.cell_center(Vector2i(12, 5))
+		9:
+			_check(not r._preview_stats.is_empty() and bool(r._preview_stats.get("valid", false)) and float(r._preview_stats.get("delta_length", 0.0)) < -9.0, "v5 preview shorter drawn")
+			_check(r._preview_route.size() >= 2, "v5 remove preview route captured")
+			# v5 追加：悬停已有塔（拆塔预览）时同样只保留胶囊，旧自由文字不画
+			_check(r._preview_capsule_pending("fighting"), "capsule pending during tower hover")
+			_check(r._preview_capsule_drawn, "capsule drawn during tower hover")
+			_check(not r._route_annotation_drawn, "route annotation hidden during tower hover")
+			# 6 种塔 + 变异/狂化敌人 + 受击白闪 / 荧光描边 + 淡入叠加
+			mock.towers.clear()
+			mock.set_map(0)
+			mock.state = "fighting"
+			mock.wave_mutation = "frenzy"
+			mock.wave_mutation_info = Data.mutation_def("frenzy")
+			mock.auto_towers(_showcase_want(0))
+			mock.route_gold_bonus = 0.31
+			_v4_spawn_mutants()
+			r.selected_tower = {}
+			r.hover_enabled = false
+			r.on_event("restart", {})
+			for i in range(6):
+				r._process(0.05)
+		10:
+			# v5 追加：无预览时旧路线加成自由文字回退显示（且胶囊未画）
+			_check(not r._preview_capsule_drawn, "capsule not drawn without preview")
+			_check(r._route_annotation_drawn, "route annotation fallback drawn without capsule")
+			_check(not r._preview_capsule_pending("fighting"), "capsule not pending without preview")
+			for i in range(mock.enemies.size()):
+				var e: Dictionary = mock.enemies[i]
+				if not e.has("pos"):
+					continue
+				var kd: Dictionary = Data.ENEMIES.get(str(e.get("kind", "")), {})
+				r.on_event("hit", {"pos": e.pos, "amount": 9.0 + float(i), "color": kd.get("color", Color(1.0, 0.9, 0.8))})
+			# 路线为空时入口/器官方向安全回退
+			var saved_route: Array = mock.route.duplicate()
+			mock.route = []
+			_check(r._route_end_dir(mock.map, false) == Vector2.RIGHT, "entry dir fallback right")
+			_check(r._route_end_dir(mock.map, true) == Vector2.RIGHT, "exit dir fallback right")
+			mock.route = saved_route
+		11:
+			# 重开淡入与 Boss 转阶段全屏演出叠加不崩
+			r.on_event("restart", {})
+			var bpos: Vector2 = mock.enemies[7].pos if mock.enemies.size() > 7 and mock.enemies[7].has("pos") else Vector2(600, 300)
+			r.on_event("boss_skill", {"skill": "enrage", "pos": bpos})
+			_check(r._fade_alpha() > 0.5, "fade + boss fx active together")
+			for i in range(6):
+				r._process(0.05)
+			_check(r._fade_alpha() == 0.0, "fade drained after boss fx")
+		12:
+			# 氛围/外晕连续帧 + 菜单态背景
+			mock.state = "menu"
+			r.on_event("restart", {})
+		13:
+			mock.state = "fighting"
+			r.on_event("wave_start", {"wave": 9, "mutation": "swift"})
+			for i in range(6):
+				r._process(0.05)
+			_check(r._fade_alpha() == 0.0, "fade drained after menu restart")
+		14:
+			pass
+		15:
+			pass
+		16:
+			pass
+
+
+func _v5_checks() -> void:
+	var r = renderer
+	_check(r._bg_tex_override_enabled == false, "v5 override restored")
+	_check(r._bg_tex_source == "art" or r._bg_tex_source == "fallback", "v5 bg source valid at end")
+	_check(r._fade_alpha() == 0.0, "v5 fade drained at end")
+	_check(r._last_map_key == "petri", "v5 last map key")
+	# 旧语义保持：预览文字与配色
+	var f_long: String = r._format_preview_stats({"valid": true, "delta_length": 3.2, "delta_bonus": 0.08})
+	_check(f_long == "路线 +3.2 格 · 击杀金币 +8%", "v5 format unchanged: " + f_long)
+	var c_long: Color = r._preview_stats_color({"valid": true, "delta_length": 3.2, "delta_bonus": 0.08})
+	var c_short: Color = r._preview_stats_color({"valid": true, "delta_length": -2.0, "delta_bonus": -0.05})
+	_check(c_long.g > c_long.r and c_short.r > c_short.g, "v5 preview colors unchanged")
+	# 主题令牌未被破坏
+	_check(Data.PALETTE.has("bg") and Data.PALETTE.has("accent"), "v5 palette intact")

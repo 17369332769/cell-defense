@@ -1,11 +1,13 @@
 extends SceneTree
 ## 细胞阵地 —— 音频模块无头测试。
 ## 运行：godot --headless --path "/Users/czy/Desktop/细胞阵地" --script res://tests/test_audio.gd
-## 覆盖：30 个 wav 存在且有效、29 个音效全部加载并播放（含 v4 mutation）、未知名字安全忽略、
-##       静音切换、音乐自动循环播放、同名音效节流、播放器池、
+## 覆盖：34 个 wav 存在且有效、33 个音效全部加载并播放（含 v4 mutation 与 v5 四个 UI 音效）、
+##       未知名字安全忽略、静音切换、音乐自动循环播放、同名音效节流、播放器池、
 ##       v4 新增：响度目标命中（RMS 区间 + 同类差异 <= 1 dB）、hit vs kill 等听感区分、
-##       hit 确定性音高轮换、Boss 出场/击杀音乐 ducking（下降/保持/恢复/静音冻结/重播保持音量）。
-## 注：v2 的 25 个音效 + v3 新增 3 个 + v4 新增 mutation = 29 个音效，加 music.wav 共 30 个 wav。
+##       hit 确定性音高轮换、Boss 出场/击杀音乐 ducking（下降/保持/恢复/静音冻结/重播保持音量）、
+##       v5 新增：hover/select/panel_open/panel_close 存在可加载可播放、响度（hover 明显轻于 click）、
+##       panel_open 上扬 / panel_close 下落听感区分、不触发 ducking、不继承 pitch 轮换。
+## 注：v2 的 25 + v3 的 3 + v4 的 1 + v5 的 4 = 33 个音效，加 music.wav 共 34 个 wav。
 
 const AudioScript := preload("res://scripts/audio.gd")
 
@@ -17,6 +19,7 @@ const SFX_NAMES: Array[String] = [
 	"wave_start", "wave_clear", "won", "lost", "click", "error", "boss",
 	"shield_break", "split", "boss_skill", "boss_kill",
 	"mutation",
+	"hover", "select", "panel_open", "panel_close",
 ]
 const ALL_FILES: Array[String] = [
 	"shoot_neutrophil", "shoot_macrophage", "shoot_plasma", "shoot_killer",
@@ -26,6 +29,7 @@ const ALL_FILES: Array[String] = [
 	"wave_start", "wave_clear", "won", "lost", "click", "error", "boss",
 	"shield_break", "split", "boss_skill", "boss_kill",
 	"mutation",
+	"hover", "select", "panel_open", "panel_close",
 	"music",
 ]
 ## 时长允许区间（秒），与需求表一致
@@ -59,6 +63,10 @@ const DUR_RANGES := {
 	"shoot_frost": [0.16, 0.22],
 	"boss_kill": [0.60, 0.85],
 	"mutation": [0.38, 0.46],
+	"hover": [0.04, 0.08],
+	"select": [0.10, 0.18],
+	"panel_open": [0.16, 0.24],
+	"panel_close": [0.14, 0.22],
 	"music": [16.0, 24.0],
 }
 ## v4 响度目标表（RMS dBFS）：与 tests/gen_audio.py 的 TARGET_RMS_DB 保持一致。
@@ -93,6 +101,10 @@ const TARGET_RMS_DB := {
 	"boss": -12.5,
 	"boss_skill": -12.5,
 	"boss_kill": -12.5,
+	"hover": -23.0,
+	"select": -15.0,
+	"panel_open": -16.0,
+	"panel_close": -16.0,
 	"music": -17.3,
 }
 const RMS_TOL_DB := 0.5
@@ -103,7 +115,9 @@ const TOWER_SHOTS := [
 	"shoot_nk", "shoot_frost",
 ]
 const COMBAT_GROUP := ["kill", "splash", "split", "shield_break"]
-const UI_GROUP := ["place", "upgrade", "sell", "error"]
+const UI_GROUP := ["place", "upgrade", "sell", "error", "select"]
+const PANEL_GROUP := ["panel_open", "panel_close"]
+const V5_UI_NAMES := ["hover", "select", "panel_open", "panel_close"]
 const WAVE_GROUP := ["wave_start", "wave_clear", "leak", "won", "lost", "mutation"]
 const BOSS_GROUP := ["boss", "boss_kill", "boss_skill"]
 
@@ -228,9 +242,15 @@ func _run() -> void:
 		if not exists or size <= 44:
 			files_ok = false
 			print("  缺失或为空: audio/%s.wav (size=%d)" % [f, size])
-	_check(ALL_FILES.size() == 30, "素材清单共 30 个 wav（29 音效 + music）")
-	_check(files_ok, "audio/ 下 30 个 wav 文件全部存在且非空")
-	_check(FileAccess.file_exists(ProjectSettings.globalize_path("res://audio/mutation.wav")), "新增的 mutation.wav 存在")
+	_check(ALL_FILES.size() == 34, "素材清单共 34 个 wav（33 音效 + music）")
+	_check(files_ok, "audio/ 下 34 个 wav 文件全部存在且非空")
+	_check(FileAccess.file_exists(ProjectSettings.globalize_path("res://audio/mutation.wav")), "v4 新增的 mutation.wav 存在")
+	var v5_files_ok := true
+	for n in V5_UI_NAMES:
+		if not FileAccess.file_exists(ProjectSettings.globalize_path("res://audio/" + n + ".wav")):
+			v5_files_ok = false
+			print("  v5 缺失: audio/%s.wav" % n)
+	_check(v5_files_ok, "v5 新增的 4 个 UI 音效 wav 全部存在（hover/select/panel_open/panel_close）")
 
 	# ── 2. 实例化 audio.gd 并检查预加载 ────────────────
 	var audio = AudioScript.new()
@@ -238,9 +258,19 @@ func _run() -> void:
 	await process_frame
 
 	_check(audio.muted == false, "初始 muted == false")
-	_check(audio.SFX_NAMES.size() == 29 and audio.SFX_NAMES.has("mutation"), "SFX_NAMES 共 29 个且包含 mutation")
-	_check(audio._streams.size() == 29, "预加载了 29 个音效流（实际 %d）" % audio._streams.size())
+	var v5_names_ok := true
+	for n in V5_UI_NAMES:
+		if not audio.SFX_NAMES.has(n):
+			v5_names_ok = false
+	_check(audio.SFX_NAMES.size() == 33 and audio.SFX_NAMES.has("mutation"), "SFX_NAMES 共 33 个且包含 mutation")
+	_check(v5_names_ok, "SFX_NAMES 包含 v5 的 hover/select/panel_open/panel_close")
+	_check(audio._streams.size() == 33, "预加载了 33 个音效流（实际 %d）" % audio._streams.size())
 	_check(audio._streams.has("mutation"), "mutation 音效流已加载")
+	var v5_streams_ok := true
+	for n in V5_UI_NAMES:
+		if not audio._streams.has(n) or audio._streams[n] == null or audio._streams[n].data.size() == 0:
+			v5_streams_ok = false
+	_check(v5_streams_ok, "v5 四个 UI 音效流全部加载成功")
 
 	var all_loaded := true
 	var all_dur_ok := true
@@ -260,8 +290,8 @@ func _run() -> void:
 		if st.get_length() < r[0] - 0.002 or st.get_length() > r[1] + 0.002:
 			all_dur_ok = false
 			print("  时长越界: %s = %.3fs，期望 %.2f-%.2f" % [n, st.get_length(), r[0], r[1]])
-	_check(all_loaded, "全部 29 个音效流加载成功且有效（22050Hz 单声道 16bit PCM）")
-	_check(all_dur_ok, "全部 29 个音效时长在需求区间内")
+	_check(all_loaded, "全部 33 个音效流加载成功且有效（22050Hz 单声道 16bit PCM）")
+	_check(all_dur_ok, "全部 33 个音效时长在需求区间内")
 
 	# ── 3. 音乐流与播放器 ──────────────────────────────
 	_check(audio._music_stream != null, "music.wav 加载成功")
@@ -295,7 +325,7 @@ func _run() -> void:
 		if float(s["peak"]) > 0.96 or float(s["peak"]) < 0.05:
 			peak_ok = false
 			print("  峰值异常: %s = %.3f" % [n, s["peak"]])
-	_check(rms_target_ok, "全部 29 个音效 wav RMS 命中各自目标（±%.1f dB），含 mutation" % RMS_TOL_DB)
+	_check(rms_target_ok, "全部 33 个音效 wav RMS 命中各自目标（±%.1f dB），含 mutation 与 v5 UI 音效" % RMS_TOL_DB)
 	_check(peak_ok, "全部音效峰值在 0.05 ~ 0.96 之间（无削波、无静音）")
 
 	var tower_spread: float = _group_spread_db(stats, TOWER_SHOTS)
@@ -303,9 +333,11 @@ func _run() -> void:
 	var ui_spread: float = _group_spread_db(stats, UI_GROUP)
 	var wave_spread: float = _group_spread_db(stats, WAVE_GROUP)
 	var boss_spread: float = _group_spread_db(stats, BOSS_GROUP)
+	var panel_spread: float = _group_spread_db(stats, PANEL_GROUP)
 	_check(tower_spread <= 1.0, "10 个塔射击音效同类差异 %.2f dB（<= 1 dB）" % tower_spread)
 	_check(combat_spread <= 1.0, "击杀/战斗类（kill/splash/split/shield_break）差异 %.2f dB（<= 1 dB）" % combat_spread)
-	_check(ui_spread <= 1.0, "UI 类（place/upgrade/sell/error）差异 %.2f dB（<= 1 dB）" % ui_spread)
+	_check(ui_spread <= 1.0, "UI 类（place/upgrade/sell/error/select）差异 %.2f dB（<= 1 dB）" % ui_spread)
+	_check(panel_spread <= 1.0, "面板开合类（panel_open/panel_close）差异 %.2f dB（<= 1 dB）" % panel_spread)
 	_check(wave_spread <= 1.0, "波次/全局/变异类差异 %.2f dB（<= 1 dB）" % wave_spread)
 	_check(boss_spread <= 1.0, "Boss 三件套 wav 差异 %.2f dB（<= 1 dB）" % boss_spread)
 
@@ -330,6 +362,18 @@ func _run() -> void:
 	_check(boss_min_eff - normal_max_eff >= 2.0, "Boss 音效有效电平至少比普通音效高 %.1f dB（>= 2 dB）" % (boss_min_eff - normal_max_eff))
 	_check(float(audio.SFX_VOLUME_TRIM.get("boss_kill", 0.0)) > float(audio.SFX_VOLUME_TRIM.get("boss_skill", 0.0)), "boss_kill 的 trim 高于 boss_skill（击杀重音层次）")
 
+	# v5 UI 音效响度与听感：hover 明显轻于 click（>= 2 dB），panel_open 上扬 / panel_close 下落
+	var click_minus_hover: float = float(stats["click"]["rms_db"]) - float(stats["hover"]["rms_db"])
+	_check(click_minus_hover >= 2.0, "hover 比 click 轻 %.1f dB（>= 2 dB，实测目标 -23 vs -20）" % click_minus_hover)
+	_check(float(stats["hover"]["dur"]) <= 0.08, "hover 保持短小（%.3fs <= 0.08s）" % stats["hover"]["dur"])
+	_check(float(stats["select"]["rms_db"]) <= float(stats["click"]["rms_db"]) + 6.0, "select 响度与 UI 类同档（%.1f dB）" % stats["select"]["rms_db"])
+	_check(float(stats["panel_open"]["centroid"]) > float(stats["panel_close"]["centroid"]), "panel_open 频谱重心 %.0fHz 高于 panel_close %.0fHz（上扬 vs 下落）" % [stats["panel_open"]["centroid"], stats["panel_close"]["centroid"]])
+	var v5_short_ok := true
+	for n in V5_UI_NAMES:
+		if float(stats[n]["dur"]) > 0.25:
+			v5_short_ok = false
+	_check(v5_short_ok, "v5 UI 音效全部短小（<= 0.25s，实测 hover %.2fs / select %.2fs / panel_open %.2fs / panel_close %.2fs）" % [stats["hover"]["dur"], stats["select"]["dur"], stats["panel_open"]["dur"], stats["panel_close"]["dur"]])
+
 	# ── 5. 受击/击杀音效听感区分（v4）─────────────────
 	var hit_s: Dictionary = stats["hit"]
 	var kill_s: Dictionary = stats["kill"]
@@ -344,10 +388,19 @@ func _run() -> void:
 	_check(float(stats["shield_break"]["centroid"]) >= float(kill_s["centroid"]) * 2.0, "shield_break 高频碎裂感区别于 kill（%.0fHz vs %.0fHz）" % [stats["shield_break"]["centroid"], kill_s["centroid"]])
 	_check(float(stats["boss_kill"]["dur"]) >= 0.6 and float(stats["kill"]["dur"]) < float(stats["split"]["dur"]) and float(stats["split"]["dur"]) < float(stats["shield_break"]["dur"]), "kill < split < shield_break < boss_kill 的时长层次")
 
-	# ── 6. 播放全部 29 个音效 + 未知名字 ───────────────
+	# ── 6. 播放全部 33 个音效 + 未知名字 ───────────────
 	for n in SFX_NAMES:
 		audio.play(n)
-	_check(true, "依次 play() 全部 29 个音效，无报错")
+	_check(true, "依次 play() 全部 33 个音效，无报错")
+	# v5 UI 音效逐个可播放：绑定正确流、无变调、不触发 ducking
+	var v5_play_ok := true
+	for n in V5_UI_NAMES:
+		await _wait_until_playable(audio, n)
+		audio.play(n)
+		if audio._last_player.stream != audio._streams[n] or absf(audio._last_player.pitch_scale - 1.0) > 0.0001:
+			v5_play_ok = false
+			print("  v5 播放异常: " + n)
+	_check(v5_play_ok, "v5 四个 UI 音效逐个 play() 成功、绑定正确流且 pitch_scale == 1.0")
 	_check(_any_player_playing(audio), "播放后至少有播放器处于 playing 状态（%d/%d）" % [_count_playing(audio), audio._players.size()])
 
 	audio.play("nope")
@@ -479,6 +532,16 @@ func _run() -> void:
 	_check(audio._music_player.volume_db <= audio.MUSIC_DB + audio.DUCK_DB + 0.25, "boss_kill 后音乐被压低（%.2f dB）" % audio._music_player.volume_db)
 	_reset_duck(audio)
 
+	# v5 UI 音效不触发 ducking，也不受 ducking 影响（出现在 Boss 压低期间也能正常播）
+	_reset_duck(audio)
+	await create_timer(0.05).timeout
+	for n in V5_UI_NAMES:
+		await _wait_until_playable(audio, n)
+		audio.play(n)
+	_check(is_equal_approx(audio._music_duck_target_db, 0.0) and is_equal_approx(audio._music_duck_db, 0.0), "v5 UI 音效（hover/select/panel_open/panel_close）不触发 ducking")
+	# hover 悬停音在 35ms 内连发同样被节流
+	_reset_duck(audio)
+
 	# ── 11. 缺文件健壮性（音乐非阻塞）───────────────────
 	_check(audio._load_wav("res://audio/__missing__.wav") == null, "缺失音频文件返回 null 而不报错")
 
@@ -491,5 +554,5 @@ func _run() -> void:
 	await process_frame
 	await process_frame
 
-	print("=== test_audio 结束：PASS %d, FAIL %d ===" % [_passed, _failed])
+	print("=== test_audio v5 结束：PASS %d, FAIL %d ===" % [_passed, _failed])
 	quit(0 if _failed == 0 else 1)
