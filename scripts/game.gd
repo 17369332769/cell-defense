@@ -41,12 +41,22 @@ var towers: Array = []
 var spawn_queue: Array = []
 var zones: Array = []
 var route: Array = []
+var route_length: float = 0.0
+var route_base: float = 0.0
+var route_ratio: float = 1.0
+var route_gold_bonus: float = 0.0
+var wave_mutation: String = ""
+var wave_mutation_info: Dictionary = {}
+var elapsed_time: float = 0.0
+var combo: int = 0
 var stats: Dictionary = {
 	"kills": 0,
 	"gold_earned": 0,
 	"towers_built": 0,
 	"damage_dealt": 0.0,
 	"leaks": 0,
+	"max_combo": 0,
+	"wave_log": [],
 }
 
 # ── 内部状态 ──
@@ -54,6 +64,12 @@ var spawn_timer: float = 0.0
 var _next_id: int = 1
 var _wave_hp_scale: float = 1.0
 var _dot_timer: float = 0.0
+var _combo_timer: float = 0.0
+var _wave_active: bool = false
+var _wave_snap_score: int = 0
+var _wave_snap_kills: int = 0
+var _wave_snap_leaks: int = 0
+var _wave_snap_mutation: String = ""
 var _flow: PackedFloat32Array = PackedFloat32Array()
 var _wall: PackedByteArray = PackedByteArray()
 var _base_wall: PackedByteArray = PackedByteArray()
@@ -180,19 +196,31 @@ func _reset_runtime() -> void:
 	towers.clear()
 	spawn_queue.clear()
 	zones.clear()
-	if stats == null:
-		stats = {"kills": 0, "gold_earned": 0, "towers_built": 0, "damage_dealt": 0.0, "leaks": 0}
+	if stats == null or not (stats is Dictionary):
+		stats = {"kills": 0, "gold_earned": 0, "towers_built": 0, "damage_dealt": 0.0, "leaks": 0, "max_combo": 0, "wave_log": []}
 	else:
 		stats.kills = 0
 		stats.gold_earned = 0
 		stats.towers_built = 0
 		stats.damage_dealt = 0.0
 		stats.leaks = 0
+		stats["max_combo"] = 0
+		stats["wave_log"] = []
 	_next_id = 1
 	_wave_hp_scale = 1.0
 	_dot_timer = 0.0
 	spawn_timer = 0.0
 	_tower_cells.clear()
+	wave_mutation = ""
+	wave_mutation_info = {}
+	elapsed_time = 0.0
+	combo = 0
+	_combo_timer = 0.0
+	_wave_active = false
+	_wave_snap_score = 0
+	_wave_snap_kills = 0
+	_wave_snap_leaks = 0
+	_wave_snap_mutation = ""
 
 
 # ── 最高分存取 ──────────────────────────────────────────
@@ -257,12 +285,24 @@ func update(delta: float) -> void:
 		return
 	if paused or delta <= 0.0:
 		return
+	elapsed_time += delta
 	var dt: float = delta * speed
+	# 连击计时（战斗 dt，倍速缩放后）
+	if _combo_timer > 0.0:
+		_combo_timer = maxf(0.0, _combo_timer - dt)
+		if _combo_timer <= 0.0:
+			combo = 0
 
 	# 每帧衰减 + 敌人计时
 	for t in towers:
 		t.fire_flash = maxf(0.0, t.fire_flash - dt)
 	for e in enemies:
+		if not e.has("mutation"):
+			e["mutation"] = ""
+		if not e.has("frenzy"):
+			e["frenzy"] = false
+		if not e.has("regen_pause"):
+			e["regen_pause"] = 0.0
 		e.flash = maxf(0.0, e.flash - dt)
 		e.age += dt
 		if e.slow_timer > 0.0:
@@ -281,6 +321,14 @@ func update(delta: float) -> void:
 			e.burn_timer = maxf(0.0, e.burn_timer - dt)
 			if e.burn_timer <= 0.0:
 				e.burn_dps = 0.0
+		# 再生变异：受伤后暂停，计时结束且未满血时按最大生命百分比回血
+		var mkey: String = str(e["mutation"])
+		if mkey != "":
+			var mdef: Dictionary = Data.mutation_def(mkey)
+			if mdef.has("regen_pct"):
+				e["regen_pause"] = maxf(0.0, float(e["regen_pause"]) - dt)
+				if float(e["regen_pause"]) <= 0.0 and float(e.hp) > 0.0 and float(e.hp) < float(e.max_hp):
+					e.hp = minf(float(e.max_hp), float(e.hp) + float(e.max_hp) * float(mdef.regen_pct) * dt)
 
 	# 区域 TTL
 	for i in range(zones.size() - 1, -1, -1):
@@ -357,6 +405,7 @@ func update(delta: float) -> void:
 		stats.gold_earned += bonus
 		score += Data.SCORE_PER_WAVE * wave
 		zones.clear()
+		_log_current_wave()
 		event.emit("wave_clear", {"wave": wave, "bonus": bonus})
 		sfx.emit("wave_clear")
 		if mode == "normal" and wave >= Data.TOTAL_WAVES:
@@ -394,6 +443,7 @@ func _handle_leak(e: Dictionary) -> bool:
 
 ## 结算：计算星级/评级、更新最高分与 result。won 仅在普通模式通关时为 true。
 func _finish(won: bool) -> void:
+	_log_current_wave()
 	var stars: int = 1
 	var grade: String = "C"
 	if mode == "normal":
@@ -434,19 +484,26 @@ func _finish(won: bool) -> void:
 	var prev = highscores.get(key, {}) if highscores is Dictionary else {}
 	var prev_score: int = 0
 	var prev_wave: int = 0
+	var prev_stars: int = 0
 	if prev is Dictionary:
 		prev_score = int(prev.get("score", 0))
 		prev_wave = int(prev.get("wave", 0))
-	var new_record: bool = score > prev_score
+		prev_stars = int(prev.get("stars", 0))
+	var score_refreshed: bool = score > prev_score
+	var new_record: bool = score_refreshed or (mode == "endless" and wave > prev_wave)
 	var best_score: int = prev_score
 	var best_wave: int = prev_wave
 	if new_record:
-		highscores[key] = {"score": score, "wave": wave, "stars": stars}
+		best_score = maxi(score, prev_score)
+		best_wave = maxi(wave, prev_wave)
+		var stars_val: int = stars if score_refreshed else prev_stars
+		highscores[key] = {"score": best_score, "wave": best_wave, "stars": stars_val}
 		_save_highscores()
-		best_score = score
-		best_wave = wave
 	rating_stars = stars
 	rating_grade = grade
+	var wl: Array = []
+	if stats.has("wave_log") and stats["wave_log"] is Array:
+		wl = (stats["wave_log"] as Array).duplicate(true)
 	result = {
 		"score": score,
 		"stars": stars,
@@ -460,13 +517,35 @@ func _finish(won: bool) -> void:
 		"difficulty_name": str(difficulty.name),
 		"mode": mode,
 		"won": won,
+		"time": elapsed_time,
+		"max_combo": int(stats.get("max_combo", 0)),
+		"wave_log": wl,
 	}
+
+
+## 结束当前进行中的波并追加一条波次成绩（wave_log）；重复调用不重复追加。
+func _log_current_wave() -> void:
+	if not _wave_active:
+		return
+	_wave_active = false
+	if not stats.has("wave_log") or not (stats["wave_log"] is Array):
+		stats["wave_log"] = []
+	var entry: Dictionary = {
+		"wave": wave,
+		"score": score - _wave_snap_score,
+		"kills": int(stats.get("kills", 0)) - _wave_snap_kills,
+		"leaks": int(stats.get("leaks", 0)) - _wave_snap_leaks,
+		"mutation": _wave_snap_mutation,
+	}
+	(stats["wave_log"] as Array).append(entry)
 
 
 ## 单个敌人的移动（地面沿流场格心 / 飞行直线飞向出口）+ 冲刺/狂暴/漏怪。
 ## 返回 true 表示已判负（调用方应立即 return）。
 func _update_enemy_movement(e: Dictionary, dt: float) -> bool:
 	var def: Dictionary = Data.ENEMIES[e.kind]
+	var mut_key: String = str(e.get("mutation", ""))
+	var mdef: Dictionary = Data.mutation_def(mut_key) if mut_key != "" else {}
 	# 1. 冲刺计时
 	if def.has("sprint"):
 		var sdef: Dictionary = def.sprint
@@ -482,14 +561,25 @@ func _update_enemy_movement(e: Dictionary, dt: float) -> bool:
 		if e.enraged and not was:
 			event.emit("boss_skill", {"skill": "enrage", "pos": e.pos})
 			sfx.emit("boss_skill")
+	# 2b. 狂化变异：血量比例 ≤ 阈值后进入 frenzy
+	if mdef.has("enrage_threshold"):
+		e["frenzy"] = (float(e.hp) / float(e.max_hp)) <= float(mdef.enrage_threshold) if float(e.max_hp) > 0.0 else false
+	else:
+		e["frenzy"] = false
 	# 3. 实际速度
 	var sp: float = e.speed
 	if e.slow_timer > 0.0:
-		sp *= 1.0 - e.slow_factor
+		var slow_mult: float = float(mdef.get("slow_mult", 1.0))
+		sp *= maxf(0.0, 1.0 - float(e.slow_factor) * slow_mult)
 	if def.has("sprint") and e.sprint_timer > 0.0:
 		sp *= float(def.sprint.mult)
+	# Boss 狂暴与狂化变异可能同时触发：取较大倍率，不叠乘
+	var enrage_mult: float = 1.0
 	if e.enraged and def.has("enrage_mult"):
-		sp *= float(def.enrage_mult)
+		enrage_mult = maxf(enrage_mult, float(def.enrage_mult))
+	if bool(e.get("frenzy", false)) and mdef.has("enrage_speed_mult"):
+		enrage_mult = maxf(enrage_mult, float(mdef.enrage_speed_mult))
+	sp *= enrage_mult
 	# 4. 飞行：无视迷宫/障碍，直线飞向出口
 	if _is_flying(e.kind):
 		var exit_pos: Vector2 = Data.cell_center(map.exit)
@@ -540,8 +630,10 @@ func _update_enemy_movement(e: Dictionary, dt: float) -> bool:
 
 func _spawn_from_queue(kind: String) -> void:
 	var def: Dictionary = Data.ENEMIES[kind]
+	var mut: String = _enemy_mutation(kind)
+	var mdef: Dictionary = Data.mutation_def(mut) if mut != "" else {}
 	var hp: float = float(def.hp) * _wave_hp_scale
-	var spd: float = float(def.speed) * (1.0 + Data.ENEMY_SPEED_PER_WAVE * float(wave - 1))
+	var spd: float = float(def.speed) * (1.0 + Data.ENEMY_SPEED_PER_WAVE * float(wave - 1)) * float(mdef.get("speed_mult", 1.0))
 	var reward: int = int(round(float(def.reward) * float(map.gold_mult) * float(difficulty.reward_mult)))
 	var cell: Vector2i = map.entry
 	var pos: Vector2 = Data.cell_center(cell)
@@ -581,6 +673,9 @@ func _spawn_from_queue(kind: String) -> void:
 		"vulnerable_bonus": 0.0,
 		"enraged": false,
 		"summoned": 0,
+		"mutation": mut,
+		"frenzy": false,
+		"regen_pause": 0.0,
 	}
 	enemies.append(e)
 	if def.is_boss:
@@ -588,12 +683,23 @@ func _spawn_from_queue(kind: String) -> void:
 		sfx.emit("boss")
 
 
+## 该种敌人在当前波是否带变异（变异为空或 applies_to 不含该 kind 时为空串）。
+func _enemy_mutation(kind: String) -> String:
+	if wave_mutation == "":
+		return ""
+	if not Data.mutation_applies(wave_mutation, kind):
+		return ""
+	return wave_mutation
+
+
 ## 在 parent 位置/格/进度上生成 count 个 kind 敌人（Boss 召唤 / 分裂）。
-func _summon_children(parent: Dictionary, kind: String, count: int, hp_ratio: float = 1.0) -> void:
+func _summon_children(parent: Dictionary, kind: String, count: int, hp_ratio: float = 1.0, speed_mult: float = 1.0) -> void:
 	var child_def: Dictionary = Data.ENEMIES[kind]
+	var child_mut: String = _enemy_mutation(kind)
+	var child_mdef: Dictionary = Data.mutation_def(child_mut) if child_mut != "" else {}
 	var child_flying: bool = _is_flying(kind)
 	var child_hp: float = float(child_def.hp) * _wave_hp_scale * hp_ratio
-	var child_speed: float = float(child_def.speed) * (1.0 + Data.ENEMY_SPEED_PER_WAVE * float(wave - 1))
+	var child_speed: float = float(child_def.speed) * (1.0 + Data.ENEMY_SPEED_PER_WAVE * float(wave - 1)) * float(child_mdef.get("speed_mult", 1.0)) * speed_mult
 	var child_reward: int = int(round(float(child_def.reward) * float(map.gold_mult) * float(difficulty.reward_mult)))
 	var child_shield: float = float(child_def.get("shield", 0.0))
 	var child_sprint_cd: float = float(child_def.sprint.cd) if child_def.has("sprint") else 0.0
@@ -641,6 +747,9 @@ func _summon_children(parent: Dictionary, kind: String, count: int, hp_ratio: fl
 			"vulnerable_bonus": 0.0,
 			"enraged": false,
 			"summoned": 0,
+			"mutation": child_mut,
+			"frenzy": false,
+			"regen_pause": 0.0,
 		}
 		enemies.append(child)
 
@@ -656,7 +765,15 @@ func call_next_wave() -> bool:
 		event.emit("early_bonus", {"amount": bonus})
 	wave += 1
 	var wave_def: Dictionary = Data.wave_def(wave)
+	wave_mutation = str(wave_def.get("mutation", ""))
+	var minfo = wave_def.get("mutation_info", {})
+	wave_mutation_info = minfo if (minfo is Dictionary) else {}
 	_wave_hp_scale = float(wave_def.hp_scale) * float(map.hp_mult) * float(difficulty.hp_mult)
+	_wave_snap_score = score
+	_wave_snap_kills = int(stats.get("kills", 0))
+	_wave_snap_leaks = int(stats.get("leaks", 0))
+	_wave_snap_mutation = wave_mutation
+	_wave_active = true
 	for group in wave_def.groups:
 		var count: int = int(group.count)
 		for i in range(count):
@@ -667,8 +784,10 @@ func call_next_wave() -> bool:
 	spawn_timer = 0.0
 	ready_timer = 0.0
 	state = "fighting"
-	event.emit("wave_start", {"wave": wave})
+	event.emit("wave_start", {"wave": wave, "mutation": wave_mutation})
 	sfx.emit("wave_start")
+	if wave_mutation != "":
+		sfx.emit(Data.MUTATION_SFX)
 	return true
 
 
@@ -688,13 +807,17 @@ func emit_sfx(sound_name: String) -> void:
 
 # ── 流场寻路 ────────────────────────────────────────────
 func _compute_flow(extra_idx: int = -1) -> PackedFloat32Array:
+	return _compute_flow_with_walls(_wall, extra_idx)
+
+
+## 用给定墙表算从各格到出口的最短距离（8 邻域 + 对角不切墙角，正交 1 / 对角 DIAG_COST）。
+func _compute_flow_with_walls(walls: PackedByteArray, extra_idx: int = -1) -> PackedFloat32Array:
 	var cols: int = Data.GRID_COLS
 	var rows: int = Data.GRID_ROWS
 	var n: int = cols * rows
 	var dist := PackedFloat32Array()
 	dist.resize(n)
 	dist.fill(INF_DIST)
-	var walls: PackedByteArray = _wall
 	var exit_cell: Vector2i = map.exit
 	var exit_idx: int = exit_cell.y * cols + exit_cell.x
 	if exit_idx == extra_idx:
@@ -803,7 +926,8 @@ func _next_hop(cell: Vector2i) -> Vector2i:
 	var c: int = cell.x
 	var r: int = cell.y
 	var best: Vector2i = cell
-	var best_d: float = INF_DIST
+	var best_cost: float = INF_DIST
+	var best_flow: float = INF_DIST
 	for i in range(8):
 		var dir: Vector2i = NEIGHBORS[i]
 		var nc: int = c + dir.x
@@ -816,9 +940,15 @@ func _next_hop(cell: Vector2i) -> Vector2i:
 		if i >= 4:
 			if _wall[r * cols + nc] != 0 or _wall[nr * cols + c] != 0:
 				continue
-		var d: float = _flow[nidx]
-		if d < best_d:
-			best_d = d
+		var f: float = _flow[nidx]
+		if f >= INF_DIST:
+			continue
+		var step: float = float(Data.DIAG_COST) if i >= 4 else 1.0
+		var cost: float = step + f
+		# 只在最短路边上选下一跳；同代价时沿用旧规则取流场距离最小者（优先对角推进）
+		if cost < best_cost - 0.001 or (absf(cost - best_cost) <= 0.001 and f < best_flow):
+			best_cost = cost
+			best_flow = f
 			best = Vector2i(nc, nr)
 	return best
 
@@ -837,6 +967,7 @@ func _rebuild_flow() -> void:
 	_wall[ex.y * cols + ex.x] = 0
 	_flow = _compute_flow(-1)
 	_rebuild_route()
+	_compute_route_metrics()
 	for e in enemies:
 		if _is_flying(e.kind):
 			continue  # 飞行敌人不走流场
@@ -865,6 +996,70 @@ func _rebuild_route() -> void:
 		cell = nxt
 	if cell != goal_cell:
 		route.clear()
+
+
+## 当前迷宫路线的可见化指标：沿 route 相邻格心累计长度（格）、直线基准、绕行系数与金币加成。
+func _compute_route_metrics() -> void:
+	route_length = 0.0
+	for i in range(1, route.size()):
+		var a: Vector2i = route[i - 1]
+		var b: Vector2i = route[i]
+		if a.x != b.x and a.y != b.y:
+			route_length += float(Data.DIAG_COST)
+		else:
+			route_length += 1.0
+	route_base = Vector2(map.exit - map.entry).length()
+	if route.is_empty() or route_base <= 0.0:
+		route_ratio = 1.0
+	else:
+		route_ratio = route_length / route_base
+	route_gold_bonus = Data.route_gold_bonus_for_ratio(route_ratio)
+
+
+## 预览：假设在 cell 放塔（remove=false）或拆掉已有塔（remove=true）后的路线指标。
+## 返回 {valid, length, ratio, bonus, delta_length, delta_bonus}；无效/不可达时 valid=false 且数值为 0。
+func preview_route_stats(cell: Vector2i, remove: bool = false) -> Dictionary:
+	var zero: Dictionary = {
+		"valid": false,
+		"length": 0.0,
+		"ratio": 0.0,
+		"bonus": 0.0,
+		"delta_length": 0.0,
+		"delta_bonus": 0.0,
+	}
+	if not Data.cell_in_bounds(cell):
+		return zero
+	var cols: int = Data.GRID_COLS
+	var idx: int = cell.y * cols + cell.x
+	var walls: PackedByteArray = _wall.duplicate()
+	if remove:
+		var found: bool = false
+		for t in towers:
+			if t.cell == cell:
+				found = true
+				break
+		if not found:
+			return zero
+		walls[idx] = 0
+	else:
+		if cell == map.entry or cell == map.exit or walls[idx] != 0:
+			return zero
+		walls[idx] = 1
+	var flow: PackedFloat32Array = _compute_flow_with_walls(walls, -1)
+	var entry_cell: Vector2i = map.entry
+	var d: float = flow[entry_cell.y * cols + entry_cell.x]
+	if d >= INF_DIST:
+		return zero
+	var ratio: float = d / route_base if route_base > 0.0 else 1.0
+	var bonus: float = Data.route_gold_bonus_for_ratio(ratio)
+	return {
+		"valid": true,
+		"length": d,
+		"ratio": ratio,
+		"bonus": bonus,
+		"delta_length": d - route_length,
+		"delta_bonus": bonus - route_gold_bonus,
+	}
 
 
 # ── 放置与合法性 ────────────────────────────────────────
@@ -1362,8 +1557,15 @@ func _fire_tower(tower: Dictionary, target: Dictionary, eff: Dictionary) -> void
 func _damage(enemy: Dictionary, amount: float, tower, silent: bool = false) -> void:
 	if _find_enemy(enemy) < 0:
 		return
+	var mut_key: String = str(enemy.get("mutation", ""))
+	var mdef: Dictionary = Data.mutation_def(mut_key) if mut_key != "" else {}
 	if enemy.vulnerable_timer > 0.0:
 		amount *= 1.0 + enemy.vulnerable_bonus
+	if not mdef.is_empty():
+		if silent:
+			amount *= float(mdef.get("dot_taken_mult", 1.0))
+		else:
+			amount *= float(mdef.get("direct_taken_mult", 1.0))
 	var absorbed: float = 0.0
 	if enemy.shield > 0.0:
 		absorbed = minf(enemy.shield, amount)
@@ -1373,6 +1575,8 @@ func _damage(enemy: Dictionary, amount: float, tower, silent: bool = false) -> v
 			enemy.shield = 0.0
 			event.emit("shield_break", {"pos": enemy.pos})
 			sfx.emit("shield_break")
+	if amount + absorbed > 0.0 and mdef.has("regen_delay"):
+		enemy["regen_pause"] = float(mdef.get("regen_delay", 0.0))
 	if amount > 0.0:
 		enemy.hp -= amount
 		enemy.flash = 0.1
@@ -1392,21 +1596,36 @@ func _damage(enemy: Dictionary, amount: float, tower, silent: bool = false) -> v
 			sfx.emit("boss_skill")
 	# 死亡
 	if enemy.hp <= 0.0 and _find_enemy(enemy) >= 0:
-		var rwd: int = int(enemy.reward)
+		var rwd: int = int(round(float(enemy.reward) * (1.0 + route_gold_bonus)))
 		gold += rwd
 		stats.gold_earned += rwd
 		stats.kills += 1
 		score += rwd * Data.SCORE_PER_GOLD
 		if tower != null:
 			tower.kills += 1
-		event.emit("kill", {"pos": enemy.pos, "kind": enemy.kind, "reward": enemy.reward})
+		# 连击：距上次击杀 ≤ COMBO_WINDOW 秒则递增
+		if _combo_timer > 0.0:
+			combo += 1
+		else:
+			combo = 1
+		_combo_timer = Data.COMBO_WINDOW
+		if combo > int(stats.get("max_combo", 0)):
+			stats["max_combo"] = combo
+		event.emit("kill", {"pos": enemy.pos, "kind": enemy.kind, "reward": enemy.reward, "gold": rwd})
 		if bool(def.is_boss):
 			sfx.emit("boss_kill")
 		else:
 			sfx.emit("kill")
 		if def.has("split"):
 			var sp: Dictionary = def.split
-			_summon_children(enemy, str(sp.into), int(sp.count), float(sp.hp_ratio))
+			var split_count: int = int(sp.count)
+			var split_ratio: float = float(sp.hp_ratio)
+			var split_speed: float = 1.0
+			if not mdef.is_empty() and mdef.has("split_count"):
+				split_count = int(mdef.split_count)
+				split_ratio = float(mdef.get("split_hp_ratio", split_ratio))
+				split_speed = float(mdef.get("split_speed_mult", 1.0))
+			_summon_children(enemy, str(sp.into), split_count, split_ratio, split_speed)
 			event.emit("split", {"pos": enemy.pos, "kind": str(sp.into)})
 			sfx.emit("split")
 		_remove_enemy(enemy)
