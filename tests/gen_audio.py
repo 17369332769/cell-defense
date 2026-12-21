@@ -6,8 +6,8 @@
     python3 tests/gen_audio.py
 
 输出：
-    项目根目录 audio/ 下的 34 个 wav：
-    33 个音效 + music.wav（20 秒无缝循环背景音乐）。
+    项目根目录 audio/ 下的 36 个 wav：
+    35 个音效 + music.wav（20 秒无缝循环背景音乐）。
     格式：22050 Hz / 16-bit PCM / 单声道。
 
 v4 响度统一：每个 wav 不再按固定峰值归一化，而是按 TARGET_RMS_DB 表统一 RMS（感知响度近似）：
@@ -201,6 +201,9 @@ TARGET_RMS_DB = {
     "boss": -12.5,
     "boss_skill": -12.5,
     "boss_kill": -12.5,
+    # v6 战斗反馈：连击里程碑提示音 / 杀伤T 处决重击（audio.gd 再给 execute +1.5 dB）
+    "combo": -14.0,
+    "execute": -13.0,
     # 背景音乐单独定目标，保持与 v3 相同听感
     "music": -17.3,
 }
@@ -715,6 +718,48 @@ def make_panel_close():
     finish("panel_close", buf, fade_out=0.012)
 
 
+# ── v6 新增音效（连击里程碑提示 / 杀伤T 处决重击）────────────
+
+def make_combo():
+    # 连击里程碑提示音（0.28s）：清脆上行显微荧光三音玻璃和弦 C6 -> E6 -> G6
+    # 每个音用正弦基频 + 高八度荧光泛音 + 半频三角柔垫，末音叠高八度闪光与细小玻璃噪声
+    dur = 0.28
+    buf = new_buf(dur)
+    for t0, f, a in [(0.0, 1046.5, 0.40), (0.045, 1318.5, 0.46), (0.090, 1568.0, 0.54)]:
+        d = dur - t0
+        add_tone(buf, t0, d, f, "sine", amp=a, attack=0.002, release=0.055, decay=13.0)
+        add_tone(buf, t0, d, f * 2.0, "sine", amp=a * 0.26, attack=0.002, release=0.045, decay=18.0)
+        add_tone(buf, t0, d, f * 0.5, "triangle", amp=a * 0.18, attack=0.003, release=0.050, decay=14.0, lp=0.45)
+    add_tone(buf, 0.09, 0.19, 3136.0, "sine", amp=0.16, attack=0.003, release=0.07, decay=22.0)
+    add_noise(buf, 0.0, 0.018, amp=0.14, attack=0.0008, release=0.010, decay=100.0, lp=0.82)
+    add_noise(buf, 0.09, 0.020, amp=0.12, attack=0.0008, release=0.012, decay=90.0, lp=0.85)
+    finish("combo", buf)
+
+
+def make_execute():
+    # 杀伤T「处决」重击（0.34s）：锐利高频切片瞬态 + 饱满低频收束冲击
+    # 0-0.07s 高频切片：极短亮噪声 + 多路快速下扫高频正弦/锯波（提升高频占比，避免被低频淹没）
+    # 0.01s 起低频收束冲击：165->44Hz 下扫正弦 + 中低冲击噪声，尾段 55Hz 余震收束
+    dur = 0.34
+    buf = new_buf(dur)
+    add_noise(buf, 0.0, 0.035, amp=1.0, attack=0.0004, release=0.018, decay=55.0,
+              lp=lambda t: max(0.10, 0.95 - 24.0 * t))
+    add_noise(buf, 0.0, 0.070, amp=0.85, attack=0.0006, release=0.030, decay=34.0, lp=0.86)
+    add_tone(buf, 0.0, 0.050, sweep(3900.0, 1600.0, 0.050, 0.7), "sine", amp=0.48, attack=0.0008, release=0.022, decay=42.0)
+    add_tone(buf, 0.0, 0.055, sweep(2800.0, 950.0, 0.055, 0.7), "saw", amp=0.24, attack=0.0008, release=0.030, decay=30.0, lp=0.40)
+    add_tone(buf, 0.004, 0.045, sweep(5200.0, 2600.0, 0.045, 0.7), "sine", amp=0.26, attack=0.0008, release=0.020, decay=50.0)
+    add_tone(buf, 0.005, 0.10, sweep(1500.0, 340.0, 0.10, 0.75), "saw", amp=0.30, attack=0.0015, release=0.040, decay=20.0, lp=0.32)
+    t_imp = 0.010
+    rem = dur - t_imp
+    add_noise(buf, t_imp, 0.12, amp=0.60, attack=0.0015, release=0.060, decay=20.0, lp=0.45)
+    add_tone(buf, t_imp, rem, sweep(165.0, 44.0, rem, 0.72), "sine", amp=0.72, attack=0.003, release=0.13, decay=6.5)
+    add_tone(buf, t_imp, rem, sweep(120.0, 38.0, rem, 0.72), "triangle", amp=0.30, attack=0.004, release=0.12, decay=7.5, lp=0.22)
+    add_tone(buf, 0.0, 0.14, sweep(200.0, 72.0, 0.14, 0.8), "sine", amp=0.38, attack=0.002, release=0.055, decay=18.0)
+    add_noise(buf, t_imp, 0.15, amp=0.55, attack=0.002, release=0.080, decay=16.0, lp=0.12)
+    add_tone(buf, 0.14, dur - 0.14, 55.0, "sine", amp=0.16, attack=0.020, release=0.12, decay=8.0)
+    finish("execute", buf, fade_out=0.012)
+
+
 # ── 背景音乐（20 秒无缝循环）──────────────────────────────
 # 所有声部循环写入 20s 缓冲；首尾交叉淡化 + 周期 LFO + 量化频率，
 # 接缝处波形连续，可无限循环。
@@ -861,6 +906,8 @@ MAKERS = [
     make_select,
     make_panel_open,
     make_panel_close,
+    make_combo,
+    make_execute,
     make_music,
 ]
 

@@ -275,6 +275,18 @@ class HoverUI extends "res://scripts/ui.gd":
 		_apply_hover(hover_at(fake_mouse))
 
 
+# v6：带 cycle_tower_target_mode 的 mock（验证 UI 优先调用 game 方法分支）
+class CycleMock extends MockGame:
+	var cycle_calls: int = 0
+
+	func cycle_tower_target_mode(tower: Dictionary) -> String:
+		cycle_calls += 1
+		var cur: String = str(tower.get("target_mode", "first"))
+		var nxt: String = Data.next_target_priority(cur)
+		tower["target_mode"] = nxt
+		return nxt
+
+
 var _pass_count: int = 0
 var _fail_count: int = 0
 var _ui
@@ -396,8 +408,9 @@ func _run() -> void:
 	_test_v5_logic()
 	await _test_v5_sounds()
 	await _test_v5_draw_and_anim()
+	await _test_v6_ui()
 
-	print("=== test_ui v5 结束：PASS=%d FAIL=%d ===" % [_pass_count, _fail_count])
+	print("=== test_ui v6 结束：PASS=%d FAIL=%d ===" % [_pass_count, _fail_count])
 	root.remove_child(_ui)
 	_ui.queue_free()
 	if FileAccess.file_exists(tut_path):
@@ -3040,4 +3053,361 @@ func _test_v4_tutorial() -> void:
 	_mock.wave = 0
 	_mock.gold = 150
 	_mock.ready_timer = 3.0
+	await _wait_frames(2)
+
+func _test_v6_ui() -> void:
+	print("-- v6：索敌优先级 / 缺金抖动与提示 / 金币弹跳·掉血红闪 / 连击胶囊 / 顶栏 Tooltip --")
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.gold = 500
+	_mock.health = Data.MAX_HEALTH
+	_mock.speed = 1.0
+	_mock.combo = 0
+	_mock.towers.clear()
+	_mock.enemies.clear()
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_ui.tutorial_done = true
+	_ui.tutorial_active = false
+	_ui.tutorial_step = 0
+	_ui.selected_tower = {}
+	_ui.selected_build_type = "neutrophil"
+	_ui.muted = false
+	_ui.fake_mouse = Vector2(-1, -1)
+	_ui._clear_feedback_state()
+
+	# ── 1. 布局几何 ──────────────────────────────────
+	var p: Rect2 = _ui.selected_panel_rect()
+	var tr: Rect2 = _ui.selected_target_rect()
+	_eq(p, Rect2(860, 66, 280, 196), "v6 面板矩形仍为 (860,66,280,196)")
+	_eq(_ui.selected_sell_rect(), Rect2(1030, 222, 98, 28), "v6 出售按钮矩形不变")
+	_eq(tr, Rect2(872, 222, 148, 28), "selected_target_rect == (872,222,148,28)")
+	_check(p.encloses(tr), "目标按钮完全在面板内")
+	var sell: Rect2 = _ui.selected_sell_rect()
+	_eq(sell.position.x - tr.end.x, 10.0, "目标按钮与出售按钮间距 10")
+	_check(not tr.intersects(sell), "目标按钮不与出售按钮重叠")
+	_check(not tr.intersects(_ui.selected_branch_rect(0)) and not tr.intersects(_ui.selected_branch_rect(1)), "目标按钮不与分支按钮重叠")
+	_check(not tr.intersects(_ui.selected_upgrade_rect()) and not tr.intersects(_ui.selected_maxed_rect()), "目标按钮不与升级/满级区重叠")
+
+	var cr: Rect2 = _ui.combo_badge_rect()
+	_eq(cr.position.x, 14.0, "连击胶囊 x = 14")
+	_eq(cr.size, Vector2(176, 28), "连击胶囊 176×28")
+	var route_chip_end_y: float = _ui._route_chip_rect().end.y
+	_eq(cr.position.y, maxf(102.0, route_chip_end_y + 8.0), "连击胶囊 y = max(102, 路线胶囊底边 + 8)")
+	_check(cr.position.y > route_chip_end_y, "连击胶囊严格位于路线胶囊下方")
+	_check(not cr.intersects(_ui._route_chip_rect()), "连击胶囊不与路线胶囊重叠")
+	_check(cr.position.y > 56.0, "连击胶囊在顶栏下方")
+	_check(cr.end.x < 316.0, "连击胶囊不侵入波次预告区 (x>=316)")
+	_check(cr.end.x < 346.0, "连击胶囊不侵入 Boss 警告区 (x>=346)")
+	_check(not cr.intersects(_ui.selected_panel_rect()), "连击胶囊不与详情面板重叠")
+	_check(cr.end.y < _ui.tutorial_panel_rect().position.y, "连击胶囊在引导面板 (y>=462) 上方")
+
+	# ── 2. 索敌优先级切换（非光环塔）────────────────
+	var t: Dictionary = _spawn_tower("neutrophil", 1, "")
+	_ui.selected_tower = t
+	_eq(_ui.hover_at(tr.get_center()), "target_mode", "非光环塔: hover_at(目标胶囊) == target_mode")
+	_eq(_ui.hover_at(Vector2(tr.position.x - 4.0, tr.get_center().y)), "", "非光环塔: 目标胶囊左侧面板空白 hover == 空")
+	_eq(_ui.hover_at(_ui.selected_sell_rect().get_center()), "sell", "非光环塔: 出售仍可悬停")
+	_eq(_ui.hover_at(_ui.selected_branch_rect(0).get_center()), "branch_0", "非光环塔: 分支仍可悬停")
+	_mock.sfx.clear()
+	_check(_ui.handle_click(tr.get_center()), "非光环塔: 点目标胶囊返回 true")
+	_eq(str(t.get("target_mode", "")), "strong", "首次点击 first → strong")
+	_eq(_ui._press_id, "target_mode", "点击触发按下动效 target_mode")
+	_eq(_mock.sfx, ["select"], "无 cycle 方法回退：发 select 音效")
+	_ui.handle_key_target_mode()
+	_eq(str(t.get("target_mode", "")), "weak", "T 键: strong → weak")
+	_ui.handle_key_target_mode()
+	_eq(str(t.get("target_mode", "")), "flying", "T 键: weak → flying")
+	_ui.handle_key_target_mode()
+	_eq(str(t.get("target_mode", "")), "first", "T 键: flying → first")
+	_mock.sfx.clear()
+	_ui.fake_mouse = tr.get_center()
+	await _wait_frames(2)
+	_eq(_ui._hover_id, "target_mode", "悬停目标胶囊: _hover_id == target_mode")
+	await _wait_frames(1)
+	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(1)
+
+	# 光环塔（树突细胞）：隐藏且不响应
+	var aura: Dictionary = _spawn_tower("dendritic", 1, "")
+	_ui.selected_tower = aura
+	_eq(_ui.hover_at(tr.get_center()), "", "光环塔: 目标胶囊 hover 为空")
+	_mock.sfx.clear()
+	_check(_ui.handle_click(tr.get_center()), "光环塔: 点目标区域仍被面板消费返回 true")
+	_eq(aura.has("target_mode"), false, "光环塔: 不写入 target_mode")
+	_ui.handle_key_target_mode()
+	_eq(aura.has("target_mode"), false, "光环塔: handle_key_target_mode 无效")
+	_eq(_mock.sfx, [], "光环塔: 切换不发音效")
+
+	# 有 cycle_tower_target_mode 的 game：走 game 方法分支
+	var cm: CycleMock = CycleMock.new()
+	cm.state = "ready"
+	cm.gold = 500
+	var cui = HoverUI.new()
+	cui.game = cm
+	cui.tutorial_done = true
+	cui._tutorial_loaded = true
+	cui.tutorial_active = false
+	cui.tutorial_step = 0
+	root.add_child(cui)
+	await _wait_frames(1)
+	var ct: Dictionary = {"id": 99001, "type": "plasma", "level": 1, "branch": "", "cell": Vector2i(3, 3), "target_mode": "first"}
+	cm.towers.append(ct)
+	cui.selected_tower = ct
+	cui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(2)
+	cm.sfx.clear()
+	cui.handle_key_target_mode()
+	_eq(cm.cycle_calls, 1, "有 cycle_tower_target_mode: 调用 game 方法")
+	_eq(str(ct.get("target_mode", "")), "strong", "game 方法更新 target_mode")
+	_eq(cm.sfx, [], "走 game 方法分支时 UI 不重复发 select")
+	root.remove_child(cui)
+	cui.queue_free()
+	await _wait_frames(1)
+
+	# ── 3. 缺金抖动 + 差额漂浮提示 ────────────────────
+	var t1: Dictionary = _spawn_tower("neutrophil", 1, "")
+	_ui.selected_tower = t1
+	_mock.gold = 0
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.selected_branch_rect(0).get_center()), "缺金: 点分支仍返回 true")
+	_eq(_mock.sfx, ["error"], "缺金: 仍只发 error")
+	_eq(_ui._shake_id, "branch_0", "缺金: _shake_id == branch_0")
+	_check(is_equal_approx(_ui._shake_t, 0.28), "缺金: _shake_t == 0.28")
+	var bcost: int = _ui._upgrade_cost_for(t1, "neutrophil", "burst", 0)
+	_eq(_ui._toast_text, "还差 %d 金" % bcost, "缺金: 分支差额文案")
+	_check(is_equal_approx(_ui._toast_t, 1.15), "缺金: _toast_t == 1.15")
+	_check(_ui._toast_pos.x > 0.0 and _ui._toast_pos.x < Data.VIEW_SIZE.x and _ui._toast_pos.y > 0.0 and _ui._toast_pos.y < Data.VIEW_SIZE.y, "缺金: 分支提示位置在屏内")
+
+	var t2: Dictionary = _spawn_tower("macrophage", 2, "pool")
+	_ui.selected_tower = t2
+	_mock.gold = 0
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.selected_upgrade_rect().get_center()), "缺金: 点升级仍返回 true")
+	_eq(_mock.sfx, ["error"], "缺金: 升级仍只发 error")
+	_eq(_ui._shake_id, "upgrade", "缺金: _shake_id == upgrade")
+	var ucost: int = _ui._upgrade_cost_for(t2, "macrophage", "pool", 1)
+	_eq(_ui._toast_text, "还差 %d 金" % ucost, "缺金: 升级差额文案")
+
+	# 建造栏点击缺金卡：保持 select_build（select 音效），同时触发反馈
+	_ui.selected_tower = {}
+	_ui.selected_build_type = "neutrophil"
+	_mock.gold = 0
+	_mock.sfx.clear()
+	var ci: int = Data.TOWER_ORDER.find("plasma")
+	var card_r: Rect2 = _ui.card_rect(ci)
+	var card_cost: int = int(Data.TOWERS["plasma"]["cost"])
+	_check(_ui.handle_click(card_r.get_center()), "缺金: 点建造卡返回 true")
+	_eq(_ui.selected_build_type, "plasma", "缺金: 仍保持 select_build 选中该塔")
+	_eq(_mock.sfx, ["select"], "缺金: 建造卡点击仍发 select")
+	_eq(_ui._shake_id, "card_%d" % ci, "缺金: _shake_id == card_N")
+	_eq(_ui._toast_text, "还差 %d 金" % card_cost, "缺金: 卡片差额文案")
+	_eq(_ui._toast_pos, card_r.get_center() - Vector2(0, 46), "缺金: 卡片提示锚点为卡片上方 46px")
+	_ui.selected_build_type = "neutrophil"
+
+	# 锚点钳制与默认锚点
+	_ui.notify_insufficient_gold("card_%d" % ci, 5, Vector2(-500, -999))
+	_check(_ui._toast_pos.x > 0.0 and _ui._toast_pos.x < Data.VIEW_SIZE.x and _ui._toast_pos.y > 0.0 and _ui._toast_pos.y < Data.VIEW_SIZE.y, "提示锚点左侧/上方越界被钳制")
+	_ui.notify_insufficient_gold("card_%d" % ci, 5, Vector2(9999, 9999))
+	_check(_ui._toast_pos.x < Data.VIEW_SIZE.x and _ui._toast_pos.y < Data.VIEW_SIZE.y, "提示锚点右侧/下方越界被钳制")
+	_ui.notify_insufficient_gold("card_%d" % ci, 0)
+	_eq(_ui._toast_text, "还差 1 金", "missing_gold=0 时文案至少为还差 1 金")
+	_eq(_ui._toast_pos, Vector2(card_r.position.x + card_r.size.x * 0.5, card_r.position.y - 6.0), "未传锚点时取对应按钮上方居中")
+
+	# 抖动偏移公式与计时
+	_ui._shake_id = "branch_0"
+	_ui._shake_t = 0.28
+	_check(is_equal_approx(_ui._shake_offset("branch_0"), sin(0.28 * 48.0) * 4.5), "抖动偏移 = sin(t*48)*4.5*(t/0.28)")
+	_eq(_ui._shake_offset("upgrade"), 0.0, "非抖动控件偏移为 0")
+	_ui._shake_t = 0.2
+	_ui._toast_t = 0.3
+	_ui._process(0.3)
+	_eq(_ui._shake_t, 0.0, "抖动计时递减到 0")
+	_eq(_ui._shake_id, "", "抖动结束清空 _shake_id")
+	_eq(_ui._toast_t, 0.0, "提示计时递减到 0")
+
+	# 抖动/提示状态下多帧绘制无错
+	_mock.gold = 0
+	_ui.selected_tower = _spawn_tower("neutrophil", 1, "")
+	_ui.notify_insufficient_gold("branch_0", 45)
+	_ui.fake_mouse = _ui.selected_target_rect().get_center()
+	await _wait_frames(2)
+	_ui.fake_mouse = Vector2(-1, -1)
+	_ui.selected_tower = {}
+	await _wait_frames(1)
+
+	# restart / back_to_menu 清空状态
+	_ui.notify_insufficient_gold("card_0", 10)
+	_ui.request_restart()
+	_eq(_ui._shake_t, 0.0, "request_restart 清空 _shake_t")
+	_eq(_ui._shake_id, "", "request_restart 清空 _shake_id")
+	_eq(_ui._toast_t, 0.0, "request_restart 清空 _toast_t")
+	_eq(_ui._toast_text, "", "request_restart 清空 _toast_text")
+	_ui.notify_insufficient_gold("upgrade", 10)
+	_ui._back_to_menu()
+	_eq(_ui._shake_t, 0.0, "back_to_menu 清空 _shake_t")
+	_eq(_ui._toast_t, 0.0, "back_to_menu 清空 _toast_t")
+	_eq(_ui._toast_text, "", "back_to_menu 清空 _toast_text")
+
+	# ── 4. 金币弹跳 / 器官掉血红闪 ────────────────────
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.gold = 500
+	_mock.health = Data.MAX_HEALTH
+	_mock.combo = 0
+	_mock.towers.clear()
+	_ui.selected_tower = {}
+	_ui._clear_feedback_state()
+	_ui._process(0.0)
+	_eq(_ui._gold_baseline, 500, "首次同步记录金币基线")
+	_eq(_ui._hp_baseline, Data.MAX_HEALTH, "首次同步记录器官基线")
+	_eq(_ui._gold_pop_t, 0.0, "首次同步不触发金币弹跳")
+	_eq(_ui._hp_flash_t, 0.0, "首次同步不触发掉血红闪")
+	_mock.gold = 560
+	_ui._process(0.0)
+	_eq(_ui._gold_pop_t, 0.24, "金币上涨 → _gold_pop_t = 0.24")
+	_eq(_ui._hp_flash_t, 0.0, "金币上涨不触发红闪")
+	_ui._process(0.5)
+	_eq(_ui._gold_pop_t, 0.0, "金币弹跳 0.24 秒后衰减完")
+	_mock.gold = 400
+	_ui._process(0.0)
+	_eq(_ui._gold_pop_t, 0.0, "金币下降不触发弹跳")
+	_mock.health = 8
+	_ui._process(0.0)
+	_eq(_ui._hp_flash_t, 0.36, "器官掉血 → _hp_flash_t = 0.36")
+	_eq(_ui._gold_pop_t, 0.0, "掉血不触发金币弹跳")
+	_ui._process(0.5)
+	_eq(_ui._hp_flash_t, 0.0, "掉血红闪 0.36 秒后衰减完")
+	_mock.health = 12
+	_ui._process(0.0)
+	_eq(_ui._hp_flash_t, 0.0, "器官回血不触发红闪")
+	# 弹跳/红闪激活时绘制若干帧无错
+	_mock.health = 8
+	_mock.gold = 520
+	_ui._process(0.0)
+	_ui.queue_redraw()
+	await _wait_frames(2)
+	# restart 后重置基线，不因回血/金币重置误触发
+	_mock.gold = 999
+	_ui._process(0.0)
+	_mock.health = 2
+	_ui._process(0.0)
+	_check(_ui._hp_flash_t > 0.0, "掉血红闪已激活（restart 前）")
+	_ui.request_restart()
+	_eq(_ui._gold_baseline, -1, "restart 重置金币基线")
+	_eq(_ui._hp_baseline, -1, "restart 重置器官基线")
+	_eq(_ui._hp_flash_t, 0.0, "restart 清除红闪计时")
+	_ui._process(0.0)
+	_eq(_ui._gold_baseline, int(_mock.gold), "restart 后首帧同步新金币基线")
+	_eq(_ui._hp_baseline, int(_mock.health), "restart 后首帧同步新器官基线")
+	_eq(_ui._gold_pop_t, 0.0, "restart 后不误触金币弹跳")
+	_eq(_ui._hp_flash_t, 0.0, "restart 后不误触掉血红闪")
+
+	# ── 5. 实时连击胶囊 ──────────────────────────────
+	_mock.state = "fighting"
+	_mock.paused = false
+	_mock.combo = 0
+	_ui._combo_alpha = 0.0
+	_ui._combo_display = 0
+	_ui._process(0.2)
+	_eq(_ui.combo_badge_visible(), false, "combo=0 不显示连击胶囊")
+	_eq(_ui.combo_badge_text(), "", "combo<3 文案为空")
+	_mock.combo = 2
+	_ui._process(0.2)
+	_eq(_ui.combo_badge_visible(), false, "combo=2 不显示连击胶囊")
+	_mock.combo = 3
+	_ui._process(0.05)
+	_check(_ui.combo_badge_visible(), "combo=3 显示连击胶囊")
+	_eq(_ui.combo_badge_text(), "3 连击", "combo=3 文案为 3 连击")
+	_mock.combo = 5
+	_ui._process(0.05)
+	_eq(_ui.combo_badge_text(), "5 连击 · 得分 ×1.1", "combo=5 追加得分 ×1.1")
+	_mock.combo = 10
+	_ui._process(0.05)
+	_eq(_ui.combo_badge_text(), "10 连击 · 得分 ×1.25", "combo=10 追加得分 ×1.25")
+	_mock.combo = 20
+	_ui._process(0.05)
+	_eq(_ui.combo_badge_text(), "20 连击 · 得分 ×1.5", "combo=20 追加得分 ×1.5")
+	_ui.queue_redraw()
+	await _wait_frames(2)
+	# 淡出（不消费点击）
+	_mock.combo = 0
+	_ui._process(0.08)
+	_check(_ui._combo_alpha > 0.0 and _ui._combo_alpha < 1.0, "连击归零后快速淡出中")
+	_eq(_ui.combo_badge_text(), "20 连击 · 得分 ×1.5", "淡出期间保留上次连击文案")
+	_check(_ui.handle_click(_ui.combo_badge_rect().get_center()) == false, "连击胶囊区域不消费点击")
+	_ui._process(0.3)
+	_eq(_ui._combo_alpha, 0.0, "连击胶囊淡出完成")
+	_eq(_ui.combo_badge_visible(), false, "淡出后不显示连击胶囊")
+	_eq(_ui.combo_badge_text(), "", "淡出后文案清空")
+	_eq(_ui._combo_display, 0, "淡出后 _combo_display 归零")
+	# 非战斗状态不显示
+	_mock.combo = 8
+	_mock.state = "menu"
+	_ui._process(0.2)
+	_eq(_ui.combo_badge_visible(), false, "标题页不显示连击胶囊")
+	_mock.state = "fighting"
+	_mock.combo = 0
+	_ui._process(0.3)
+
+	# ── 6. 顶栏图标 Tooltip ───────────────────────────
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.speed = 1.0
+	_ui.muted = false
+	_eq(_ui.top_icon_tooltip_text("speed"), "倍速 ×1 [F]", "speed Tooltip: ×1")
+	_mock.speed = 2.0
+	_eq(_ui.top_icon_tooltip_text("speed"), "倍速 ×2 [F]", "speed Tooltip: ×2")
+	_mock.speed = 3.0
+	_eq(_ui.top_icon_tooltip_text("speed"), "倍速 ×3 [F]", "speed Tooltip: ×3")
+	_mock.speed = 1.0
+	_eq(_ui.top_icon_tooltip_text("pause"), "暂停 [P]", "pause Tooltip: 未暂停显示暂停")
+	_mock.paused = true
+	_eq(_ui.top_icon_tooltip_text("pause"), "继续 [P]", "pause Tooltip: 已暂停显示继续")
+	_mock.paused = false
+	_eq(_ui.top_icon_tooltip_text("mute"), "静音 [M]", "mute Tooltip: 未静音显示静音")
+	_ui.muted = true
+	_eq(_ui.top_icon_tooltip_text("mute"), "取消静音 [M]", "mute Tooltip: 已静音显示取消静音")
+	_ui.muted = false
+	_eq(_ui.top_icon_tooltip_text("call_wave"), "", "非图标按钮无 Tooltip 文案")
+	_eq(_ui.top_icon_tooltip_rect("call_wave"), Rect2(), "非图标按钮 Tooltip 矩形为空")
+	for tid in ["speed", "pause", "mute"]:
+		var tip: Rect2 = _ui.top_icon_tooltip_rect(tid)
+		_check(tip.size.x > 0.0 and tip.size.y > 0.0, "%s Tooltip 矩形有效" % tid)
+		_check(tip.end.x <= 1144.0, "%s Tooltip 右边缘 <= 1144" % tid)
+		_check(tip.position.y > 46.0, "%s Tooltip 在按钮下方" % tid)
+	# 悬停三态绘制多帧无错
+	_ui.selected_tower = {}
+	_ui.fake_mouse = _ui.speed_rect().get_center()
+	await _wait_frames(2)
+	_eq(_ui._hover_id, "speed", "悬停倍速 → 显示 Tooltip")
+	_ui.fake_mouse = _ui.pause_rect().get_center()
+	await _wait_frames(2)
+	_eq(_ui._hover_id, "pause", "悬停暂停 → 显示 Tooltip")
+	_ui.fake_mouse = _ui.mute_rect().get_center()
+	await _wait_frames(2)
+	_eq(_ui._hover_id, "mute", "悬停静音 → 显示 Tooltip")
+	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(1)
+	var null_ui = UIScript.new()
+	_eq(null_ui.top_icon_tooltip_text("speed"), "", "game==null: Tooltip 文案为空")
+	null_ui.free()
+
+	# 快捷键说明补充 T 切目标
+	_check(str(UIScript.MENU_HOTKEY_HINT).find("T 切目标") >= 0, "标题页快捷键提示含 T 切目标")
+	_check(str(UIScript.PAUSE_HOTKEY_HINT).find("T 切目标") >= 0, "暂停页快捷键提示含 T 切目标")
+
+	# 恢复初始态
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.gold = 150
+	_mock.health = Data.MAX_HEALTH
+	_mock.speed = 1.0
+	_mock.combo = 0
+	_mock.towers.clear()
+	_mock.enemies.clear()
+	_ui.selected_tower = {}
+	_ui.selected_build_type = "neutrophil"
+	_ui.fake_mouse = Vector2(-1, -1)
+	_ui._clear_feedback_state()
 	await _wait_frames(2)

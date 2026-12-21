@@ -12,11 +12,12 @@ const ALLOWED_SFX := [
 	"hit", "kill", "splash", "leak", "place", "upgrade", "sell",
 	"wave_start", "wave_clear", "won", "lost", "click", "error",
 	"boss", "shield_break", "split", "boss_skill", "mutation",
+	"combo", "execute", "select",
 ]
 const ALLOWED_EVENTS := [
 	"restart", "wave_start", "early_bonus", "boss_spawn", "shot", "splash",
 	"hit", "kill", "leak", "place", "upgrade", "sell", "wave_clear", "won", "lost",
-	"shield_break", "split", "boss_skill",
+	"shield_break", "split", "boss_skill", "combo_milestone", "target_mode",
 ]
 const EVENT_REQUIRED_KEYS := {
 	"restart": [],
@@ -25,8 +26,8 @@ const EVENT_REQUIRED_KEYS := {
 	"boss_spawn": ["pos", "id"],
 	"shot": ["type", "branch", "shape", "from", "targets", "color", "burst"],
 	"splash": ["pos", "radius", "color", "branch"],
-	"hit": ["pos", "amount", "color"],
-	"kill": ["pos", "kind", "reward", "gold"],
+	"hit": ["pos", "amount", "color", "heavy", "execute"],
+	"kill": ["pos", "kind", "reward", "gold", "combo", "combo_mult"],
 	"leak": ["pos", "kind", "leak"],
 	"place": ["pos", "type"],
 	"upgrade": ["pos", "type", "level", "branch"],
@@ -37,6 +38,8 @@ const EVENT_REQUIRED_KEYS := {
 	"shield_break": ["pos"],
 	"split": ["pos", "kind"],
 	"boss_skill": ["skill", "pos"],
+	"combo_milestone": ["combo", "mult", "pos"],
+	"target_mode": ["pos", "mode"],
 }
 const ENEMY_KEYS := [
 	"id", "kind", "pos", "hp", "max_hp", "speed", "radius", "cell", "target_cell",
@@ -81,6 +84,7 @@ func _initialize() -> void:
 	_test_17_v4_mutations()
 	_test_18_v4_maze_route()
 	_test_19_v4_settlement()
+	_test_20_v6_tactics_and_juice()
 	_test_09_allowlists_payloads()
 	_test_10_perf_smoke()
 	_remove_file(_tmp_score_default)
@@ -2164,6 +2168,382 @@ func _test_08_full_playthrough() -> void:
 	check(e3.reward == 18, "第 3 波 bacteria reward = round(16*1.1) = 18")
 
 
+# ── 20. v6：索敌优先级 / 持续伤害闭环 / 连击阶梯 / 无尽护盾 ──
+func _test_20_v6_tactics_and_juice() -> void:
+	_test_20a_target_priority()
+	_test_20b_dot_aura_attribution_pool_cap()
+	_test_20c_combo_tiers_milestones_heavy_execute()
+	_test_20d_endless_shield_scaling()
+
+
+func _test_20a_target_priority() -> void:
+	_clear_logs()
+	var g = _new_game(0, true)
+	g.gold = 1000000
+	check(g.try_place_tower(Data.cell_center(Vector2i(5, 4)), "neutrophil"), "[v6/target] 放置白细胞")
+	var t: Dictionary = g.towers[0]
+	check(str(t.get("target_mode", "")) == "first", "[v6/target] 新塔默认 target_mode=first")
+	check(g.try_place_tower(Data.cell_center(Vector2i(4, 4)), "dendritic"), "[v6/target] 放置树突细胞（光环）")
+	var aura: Dictionary = g.towers[1]
+
+	# set_tower_target_mode 校验
+	_clear_logs()
+	check(g.set_tower_target_mode({}, "strong") == false, "[v6/target] 空字典设置失败")
+	var fake: Dictionary = {"type": "neutrophil", "pos": t.pos, "target_mode": "first"}
+	check(g.set_tower_target_mode(fake, "strong") == false, "[v6/target] 不在场塔（副本）设置失败")
+	check(g.set_tower_target_mode(t, "boss") == false, "[v6/target] 非法模式设置失败")
+	check(str(t.target_mode) == "first", "[v6/target] 失败不改原值")
+	check(g.set_tower_target_mode(aura, "strong") == false, "[v6/target] 光环塔不可设置索敌")
+	check(g.set_tower_target_mode(t, "strong") == true, "[v6/target] 合法设置 strong 成功")
+	check(str(t.target_mode) == "strong", "[v6/target] target_mode 更新为 strong")
+	check(_count_events("target_mode") == 1 and _events_of("target_mode")[0].mode == "strong" and _events_of("target_mode")[0].pos == t.pos, "[v6/target] 发 target_mode 事件 {pos, mode}")
+	check(_count_sfx("select") == 1, "[v6/target] 设置成功发 select 音效")
+
+	# cycle_tower_target_mode 循环顺序
+	_clear_logs()
+	check(g.cycle_tower_target_mode(t) == "weak", "[v6/target] strong → weak")
+	check(g.cycle_tower_target_mode(t) == "flying", "[v6/target] weak → flying")
+	check(g.cycle_tower_target_mode(t) == "first", "[v6/target] flying → first")
+	check(g.cycle_tower_target_mode(t) == "strong", "[v6/target] first → strong")
+	check(g.cycle_tower_target_mode(aura) == "", "[v6/target] 光环塔 cycle 返回空串")
+	check(g.cycle_tower_target_mode(fake) == "", "[v6/target] 不在场塔 cycle 返回空串")
+	check(str(t.target_mode) == "strong" and _count_events("target_mode") == 4 and _count_sfx("select") == 4, "[v6/target] 4 次切换各发 1 事件 1 音效")
+	check(g.set_tower_target_mode(t, "first") == true, "[v6/target] 复位 first")
+
+	# _find_target 四种模式
+	var g2 = _new_game(0, true)
+	g2.gold = 1000000
+	_start_clean_wave(g2)
+	var tp: Vector2 = Data.cell_center(Vector2i(5, 4))
+	g2.try_place_tower(tp, "neutrophil")
+	var e_first = _make_enemy(g2, "virus", Vector2i(5, 5), {"hp": 100.0, "max_hp": 100.0, "remaining": 5.0, "progress": 10.0})
+	var e_strong = _make_enemy(g2, "virus", Vector2i(5, 3), {"hp": 250.0, "max_hp": 250.0, "shield": 30.0, "remaining": 20.0, "progress": 0.0})
+	var e_weak = _make_enemy(g2, "virus", Vector2i(6, 4), {"hp": 20.0, "max_hp": 200.0, "remaining": 30.0, "progress": 0.0})
+	var e_fly = _make_enemy(g2, "aerosol", Vector2i(4, 4), {"hp": 100.0, "max_hp": 100.0, "remaining": 40.0, "progress": 0.0})
+	check(is_same(g2._find_target(tp, 96.0, false), e_first), "[v6/target] 缺省（first）选最靠前")
+	check(is_same(g2._find_target(tp, 96.0, false, "first"), e_first), "[v6/target] first 选 remaining 最小")
+	check(is_same(g2._find_target(tp, 96.0, false, "strong"), e_strong), "[v6/target] strong 选 hp+shield 最大（250+30）")
+	check(is_same(g2._find_target(tp, 96.0, false, "weak"), e_weak), "[v6/target] weak 选血量比例最小（20/200=0.1）")
+	check(is_same(g2._find_target(tp, 96.0, false, "flying"), e_fly), "[v6/target] flying 选飞行敌人")
+	check(is_same(g2._find_target(tp, 96.0, false, "unknown"), e_first), "[v6/target] 未知模式回退 first")
+	g2._remove_enemy(e_fly)
+	check(is_same(g2._find_target(tp, 96.0, false, "flying"), e_first), "[v6/target] 射程内无飞行 → flying 回退最靠前")
+	check(g2._find_target(tp, 10.0, false, "strong").is_empty(), "[v6/target] 射程内无敌人返回空字典")
+
+	# 平手规则：strong/weak 同值时 remaining 小优先，再比 progress 大
+	var gt = _new_game(0, true)
+	_start_clean_wave(gt)
+	var tpt: Vector2 = Data.cell_center(Vector2i(5, 4))
+	var ta = _make_enemy(gt, "virus", Vector2i(4, 4), {"hp": 100.0, "max_hp": 100.0, "remaining": 20.0, "progress": 0.0})
+	var tb = _make_enemy(gt, "virus", Vector2i(6, 4), {"hp": 100.0, "max_hp": 100.0, "remaining": 10.0, "progress": 0.0})
+	check(is_same(gt._find_target(tpt, 200.0, false, "strong"), tb), "[v6/target] strong 同值：remaining 小优先")
+	check(is_same(gt._find_target(tpt, 200.0, false, "weak"), tb), "[v6/target] weak 同比例：remaining 小优先")
+	var tc = _make_enemy(gt, "virus", Vector2i(5, 5), {"hp": 100.0, "max_hp": 100.0, "remaining": 10.0, "progress": 7.0})
+	check(is_same(gt._find_target(tpt, 200.0, false, "strong"), tc), "[v6/target] strong 同值同 remaining：progress 大优先")
+	check(is_same(gt._find_target(tpt, 200.0, false, "weak"), tc), "[v6/target] weak 同比例同 remaining：progress 大优先")
+	# "first" 模式 prefer_boss 仍生效
+	var gb = _new_game(0, true)
+	_start_clean_wave(gb)
+	var bpt: Vector2 = Data.cell_center(Vector2i(5, 4))
+	var b_normal = _make_enemy(gb, "virus", Vector2i(5, 5), {"hp": 100.0, "max_hp": 100.0, "remaining": 2.0, "progress": 10.0})
+	var b_boss = _make_enemy(gb, "boss", Vector2i(5, 3), {"hp": 100.0, "max_hp": 100.0, "remaining": 20.0, "progress": 0.0})
+	check(is_same(gb._find_target(bpt, 96.0, true, "first"), b_boss), "[v6/target] first + prefer_boss 优先首领")
+	# weak + prefer_boss 不强制首领，按残血比例
+	b_normal.hp = 10.0
+	b_boss.hp = 100.0
+	check(is_same(gb._find_target(bpt, 96.0, true, "weak"), b_normal), "[v6/target] weak + prefer_boss：严格按残血比例选普通怪")
+
+	# 攻击循环把 target_mode 传入：strong 改打硬目标，weak 改打残血目标
+	var cg = _combat_game("neutrophil", Vector2i(5, 4), 1, "")
+	var ga = cg[0]
+	var tower: Dictionary = cg[1]
+	var a = _make_enemy(ga, "virus", Vector2i(5, 5), {"hp": 500.0, "max_hp": 500.0, "remaining": 5.0, "progress": 10.0})
+	var b = _make_enemy(ga, "virus", Vector2i(5, 3), {"hp": 800.0, "max_hp": 800.0, "remaining": 20.0, "progress": 0.0})
+	_clear_logs()
+	ga.update(0.001)
+	check(_count_events("shot") == 1 and _events_of("shot")[0].targets[0] == a.pos, "[v6/target] 塔开火默认 first 打最靠前")
+	tower.cooldown = 0.0
+	g_set_mode(ga, tower, "strong")
+	_clear_logs()
+	ga.update(0.001)
+	check(_count_events("shot") == 1 and _events_of("shot")[0].targets[0] == b.pos, "[v6/target] 切 strong 后开火打血更厚的 b")
+	tower.cooldown = 0.0
+	a.hp = 40.0
+	g_set_mode(ga, tower, "weak")
+	_clear_logs()
+	ga.update(0.001)
+	check(_count_events("shot") == 1 and _events_of("shot")[0].targets[0] == a.pos, "[v6/target] 切 weak 后开火打残血的 a")
+
+
+func g_set_mode(g, tower: Dictionary, mode_key: String) -> void:
+	g.set_tower_target_mode(tower, mode_key)
+
+
+func _test_20b_dot_aura_attribution_pool_cap() -> void:
+	# 毒雾：树突光环增伤 ×1.10 → poison_dps 10*1.1=11，记录来源塔
+	_clear_logs()
+	var g = _new_game(0, true)
+	g.gold = 1000000
+	_start_clean_wave(g)
+	g.try_place_tower(Data.cell_center(Vector2i(5, 4)), "dendritic")
+	g.try_place_tower(Data.cell_center(Vector2i(6, 4)), "macrophage")
+	var tox: Dictionary = g.towers[1]
+	check(g.upgrade_tower(tox, "toxin"), "[v6/dot] 准备 L2 毒素巨噬细胞")
+	var e_tox = _make_enemy(g, "virus", Vector2i(5, 5), {"hp": 500.0, "remaining": 10.0})
+	_clear_logs()
+	g.update(0.001)
+	check(approx(e_tox.poison_dps, 11.0, 0.001) and approx(e_tox.poison_timer, 3.0), "[v6/dot] 毒素受光环加成：poison_dps=10*1.1=11", "dps=%f" % e_tox.poison_dps)
+	check(is_same(e_tox.get("poison_source", null), tox), "[v6/dot] 敌人记录 poison_source 为施毒塔")
+	check(approx(e_tox.hp, 500.0 - 20.0 * 1.1, 0.001), "[v6/dot] 毒素直伤同样吃光环：20*1.1=22", "hp=%f" % e_tox.hp)
+	tox.cooldown = 1e9
+	var hp_before_tick: float = e_tox.hp
+	g.update(0.3)
+	check(approx(hp_before_tick - e_tox.hp, 11.0 * 0.3, 0.001), "[v6/dot] 毒跳伤按加成后 dps 结算：11*0.3=3.3", "drop=%f" % (hp_before_tick - e_tox.hp))
+
+	# 无光环时倍率 1.0，旧数值不变，且毒伤击杀归属施毒塔
+	var cg = _combat_game("macrophage", Vector2i(5, 4), 2, "toxin")
+	var gk = cg[0]
+	var tk: Dictionary = cg[1]
+	var ek = _make_enemy(gk, "virus", Vector2i(5, 5), {"hp": 1000.0, "remaining": 10.0})
+	_clear_logs()
+	gk.update(0.001)
+	check(approx(ek.poison_dps, 10.0) and is_same(ek.get("poison_source", null), tk), "[v6/dot] 无光环 poison_dps=10 且记录来源")
+	tk.cooldown = 1e9
+	ek.hp = 1.0
+	for _i in range(8):
+		if gk._find_enemy(ek) >= 0:
+			gk.update(0.05)
+	check(gk._find_enemy(ek) < 0 and tk.kills == 1 and int(gk.stats.kills) == 1, "[v6/dot] 毒伤击杀归属来源塔：tower.kills=1", "kills=%d stats=%d" % [tk.kills, int(gk.stats.kills)])
+
+	# 出售来源塔后：毒伤仍结算，击杀不归属、不报错
+	var cs = _combat_game("macrophage", Vector2i(5, 4), 2, "toxin")
+	var gs = cs[0]
+	var ts: Dictionary = cs[1]
+	var es = _make_enemy(gs, "virus", Vector2i(5, 5), {"hp": 1000.0, "remaining": 10.0})
+	_clear_logs()
+	gs.update(0.001)
+	check(is_same(es.get("poison_source", null), ts) and approx(es.poison_dps, 10.0), "[v6/dot] 出售前记录来源塔")
+	check(gs.sell_tower(ts), "[v6/dot] 卖掉来源塔")
+	es.hp = 1.0
+	for _i in range(8):
+		if gs._find_enemy(es) >= 0:
+			gs.update(0.05)
+	check(gs._find_enemy(es) < 0 and int(gs.stats.kills) == 1 and ts.kills == 0, "[v6/dot] 来源塔已卖：毒伤照常击杀，不归属已卖塔、不报错", "kills=%d" % ts.kills)
+
+	# 灼烧：树突光环 ×1.10 → burn_dps 8*1.1=8.8，记录 burn_source
+	_clear_logs()
+	var gf = _new_game(0, true)
+	gf.gold = 1000000
+	_start_clean_wave(gf)
+	check(gf.try_place_tower(Data.cell_center(Vector2i(6, 4)), "dendritic"), "[v6/dot] 准备光环塔")
+	check(gf.try_place_tower(Data.cell_center(Vector2i(5, 4)), "nk"), "[v6/dot] 准备 NK 塔")
+	var nk: Dictionary = gf.towers[1]
+	check(gf.upgrade_tower(nk, "flame"), "[v6/dot] 升级烈焰分支")
+	var ef = _make_enemy(gf, "virus", Vector2i(5, 5), {"hp": 500.0, "remaining": 10.0})
+	_clear_logs()
+	gf.update(0.001)
+	check(approx(ef.burn_dps, 8.0 * 1.1, 0.001) and approx(ef.burn_timer, 3.0), "[v6/dot] 烈焰受光环加成：burn_dps=8*1.1=8.8", "dps=%f" % ef.burn_dps)
+	check(is_same(ef.get("burn_source", null), nk), "[v6/dot] 敌人记录 burn_source 为烈焰塔")
+	nk.cooldown = 1e9
+	var hp_before_burn: float = ef.hp
+	gf.update(0.3)
+	check(approx(hp_before_burn - ef.hp, 8.8 * 0.3, 0.001), "[v6/dot] 灼烧跳伤按加成后 dps 结算：8.8*0.3=2.64", "drop=%f" % (hp_before_burn - ef.hp))
+
+	# 腐蚀池：光环加成到 pool_dps，记录 source；池伤击杀归属来源塔
+	var cp = _new_game(0, true)
+	cp.gold = 1000000
+	_start_clean_wave(cp)
+	cp.try_place_tower(Data.cell_center(Vector2i(5, 4)), "dendritic")
+	cp.try_place_tower(Data.cell_center(Vector2i(6, 4)), "macrophage")
+	var pm: Dictionary = cp.towers[1]
+	cp.upgrade_tower(pm, "pool")
+	var ep = _make_enemy(cp, "virus", Vector2i(5, 5), {"hp": 1000.0, "remaining": 10.0})
+	_clear_logs()
+	cp.update(0.001)
+	check(cp.zones.size() == 1 and approx(cp.zones[0].dps, 14.0 * 1.1, 0.001), "[v6/dot] 腐蚀池 dps 吃光环：14*1.1=15.4", "dps=%f" % (cp.zones[0].dps if cp.zones.size() > 0 else -1.0))
+	check(cp.zones.size() == 1 and is_same(cp.zones[0].get("source", null), pm), "[v6/dot] 腐蚀池记录 source 为来源塔")
+	pm.cooldown = 1e9
+	ep.hp = 1.0
+	for _i in range(8):
+		if cp._find_enemy(ep) >= 0:
+			cp.update(0.05)
+	check(cp._find_enemy(ep) < 0 and pm.kills == 1, "[v6/dot] 腐蚀池伤害击杀归属来源塔", "kills=%d" % pm.kills)
+
+	# 腐蚀池叠层上限：同点最多 3 个，第 4 次只刷新 TTL 最短的池子
+	var ccap = _combat_game("macrophage", Vector2i(6, 4), 2, "pool")
+	var gc = ccap[0]
+	var tc: Dictionary = ccap[1]
+	var ec = _make_enemy(gc, "virus", Vector2i(5, 5), {"hp": 100000.0, "max_hp": 100000.0, "remaining": 10.0})
+	_clear_logs()
+	tc.cooldown = 0.0
+	gc.update(0.001)
+	tc.cooldown = 0.0
+	gc.update(0.001)
+	tc.cooldown = 0.0
+	gc.update(0.001)
+	check(gc.zones.size() == 3, "[v6/pool] 同点连续命中 3 次生成 3 个腐蚀池")
+	gc.zones[0].ttl = 0.4
+	gc.zones[0].ttl_max = 3.0
+	gc.zones[0].dps = 5.0
+	gc.zones[0].radius = 30.0
+	gc.zones[1].ttl = 2.2
+	gc.zones[2].ttl = 2.8
+	tc.cooldown = 0.0
+	gc.update(0.001)
+	check(gc.zones.size() == 3, "[v6/pool] 第 4 次命中不新增池子（上限 3）")
+	check(approx(gc.zones[0].ttl, 3.0, 0.01) and approx(gc.zones[0].ttl_max, 3.0, 0.01), "[v6/pool] 刷新 TTL 最短的池子：ttl/ttl_max 回到 3.0", "ttl=%f" % gc.zones[0].ttl)
+	check(approx(gc.zones[0].dps, 14.0, 0.001) and approx(gc.zones[0].radius, 60.0, 0.001), "[v6/pool] 刷新池子取 max(dps)/max(radius)", "dps=%f r=%f" % [gc.zones[0].dps, gc.zones[0].radius])
+	check(approx(gc.zones[1].ttl, 2.2, 0.01) and approx(gc.zones[2].ttl, 2.8, 0.01), "[v6/pool] 其余池子不被打扰")
+	check(is_same(gc.zones[0].source, tc), "[v6/pool] 刷新后 source 指向本次来源塔")
+
+	# 非重叠池不计数：远处已有一个池子 → 同点仍可再放 3 个
+	var cfar = _combat_game("macrophage", Vector2i(6, 4), 2, "pool")
+	var gfz = cfar[0]
+	var tfz: Dictionary = cfar[1]
+	var far_pos: Vector2 = Data.cell_center(Vector2i(6, 4)) + Vector2(100.0, 0.0)
+	gfz.zones.append({"pos": far_pos, "radius": 60.0, "ttl": 2.9, "ttl_max": 3.0, "kind": "pool", "color": Color(0.55, 1.0, 0.35, 1.0), "dps": 14.0})
+	_make_enemy(gfz, "virus", Vector2i(5, 5), {"hp": 100000.0, "max_hp": 100000.0, "remaining": 10.0})
+	for _i in range(4):
+		tfz.cooldown = 0.0
+		gfz.update(0.001)
+	check(gfz.zones.size() == 4, "[v6/pool] 距离 > 32 的池子不占叠层名额：远处 1 + 同点 3 = 4", "zones=%d" % gfz.zones.size())
+	check(approx(gfz.zones[0].ttl, 2.9, 0.01), "[v6/pool] 远处池子不被刷新")
+
+
+func _test_20c_combo_tiers_milestones_heavy_execute() -> void:
+	# 连击阶梯得分：1~4 杀 ×1.0，5 杀 ×1.10，10 杀 ×1.25，20 杀 ×1.50
+	var g = _new_game(0, true)
+	_start_clean_wave(g)
+	g.score = 0
+	var mobs: Array = []
+	for _i in range(20):
+		mobs.append(_make_enemy(g, "virus", Vector2i(5, 5), {"hp": 1.0, "remaining": 10.0}))
+	_clear_logs()
+	g._damage(mobs[0], 100.0, null, false)
+	g._damage(mobs[1], 100.0, null, false)
+	g._damage(mobs[2], 100.0, null, false)
+	g._damage(mobs[3], 100.0, null, false)
+	check(g.combo == 4 and g.score == 400, "[v6/combo] 1~4 杀倍率 ×1.0：每杀 100 分", "combo=%d score=%d" % [g.combo, g.score])
+	g._damage(mobs[4], 100.0, null, false)
+	check(g.combo == 5 and g.score == 400 + 110, "[v6/combo] 第 5 杀 ×1.10：+110（round(100*1.1)）", "score=%d" % g.score)
+	var kills5: Array = _events_of("kill")
+	check(kills5.size() == 5 and int(kills5[4].combo) == 5 and approx(float(kills5[4].combo_mult), 1.10, 0.001), "[v6/combo] kill 事件带 combo=5 / combo_mult=1.10")
+	check(int(kills5[0].combo) == 1 and approx(float(kills5[0].combo_mult), 1.0, 0.001), "[v6/combo] kill 事件带 combo=1 / combo_mult=1.0")
+	var ms5: Array = _events_of("combo_milestone")
+	check(ms5.size() == 1 and int(ms5[0].combo) == 5 and approx(float(ms5[0].mult), 1.10, 0.001) and ms5[0].pos is Vector2, "[v6/combo] 5 连里程碑事件 {combo, mult, pos}")
+	check(_count_sfx("combo") == 1, "[v6/combo] 5 连里程碑发 combo 音效")
+	for i in range(5, 9):
+		g._damage(mobs[i], 100.0, null, false)
+	check(g.combo == 9 and g.score == 510 + 4 * 110, "[v6/combo] 6~9 杀仍 ×1.10：每次 +110", "score=%d" % g.score)
+	g._damage(mobs[9], 100.0, null, false)
+	check(g.combo == 10 and g.score == 950 + 125, "[v6/combo] 第 10 杀 ×1.25：+125", "score=%d" % g.score)
+	check(_events_of("combo_milestone").size() == 2 and int(_events_of("combo_milestone")[1].combo) == 10 and approx(float(_events_of("combo_milestone")[1].mult), 1.25, 0.001), "[v6/combo] 10 连里程碑 mult=1.25")
+	for i in range(10, 19):
+		g._damage(mobs[i], 100.0, null, false)
+	check(g.combo == 19 and g.score == 1075 + 9 * 125, "[v6/combo] 11~19 杀 ×1.25：每次 +125", "score=%d" % g.score)
+	g._damage(mobs[19], 100.0, null, false)
+	check(g.combo == 20 and g.score == 2200 + 150, "[v6/combo] 第 20 杀 ×1.50：+150", "score=%d" % g.score)
+	var ms_all: Array = _events_of("combo_milestone")
+	check(ms_all.size() == 3 and int(ms_all[2].combo) == 20 and approx(float(ms_all[2].mult), 1.50, 0.001), "[v6/combo] 20 连里程碑 mult=1.50")
+	check(_count_sfx("combo") == 3, "[v6/combo] 里程碑共 3 次 combo 音效")
+	var k20: Array = _events_of("kill")
+	check(int(k20[19].combo) == 20 and approx(float(k20[19].combo_mult), 1.50, 0.001), "[v6/combo] 第 20 杀 kill 事件 combo=20 / combo_mult=1.50")
+	check(int(g.stats.max_combo) == 20 and _count_events("combo_milestone") == 3, "[v6/combo] max_combo=20，非里程碑连击不发事件")
+	# 连击窗口超时后回到 ×1.0
+	g.update(2.6)
+	check(g.combo == 0, "[v6/combo] 2.6s 后 combo 归零")
+
+	# hit 重击/处决标记
+	var gh = _new_game(0, true)
+	var eh = _make_enemy(gh, "virus", Vector2i(5, 5), {"hp": 10000.0, "max_hp": 10000.0})
+	_clear_logs()
+	gh._damage(eh, 54.0, null, false)
+	gh._damage(eh, 55.0, null, false)
+	gh._damage(eh, 30.0, null, false)
+	gh._damage(eh, 30.0, null, false, true)
+	var hits: Array = _events_of("hit")
+	check(hits.size() == 4 and hits[0].heavy == false and hits[0].execute == false, "[v6/hit] 54 伤：heavy=false execute=false")
+	check(hits[1].heavy == true and hits[1].execute == false, "[v6/hit] 55 伤（阈值边界）：heavy=true execute=false")
+	check(hits[2].heavy == false and hits[2].execute == false, "[v6/hit] 30 伤：heavy=false")
+	check(hits[3].heavy == true and hits[3].execute == true, "[v6/hit] 处决：heavy=true execute=true")
+	check(_count_sfx("execute") == 1, "[v6/hit] 处决发 execute 音效")
+	# 护盾吸收计入重击判定：absorbed + amount
+	var eh2 = _make_enemy(gh, "virus", Vector2i(6, 5), {"hp": 10000.0, "max_hp": 10000.0, "shield": 60.0})
+	_clear_logs()
+	gh._damage(eh2, 50.0, null, false)
+	gh._damage(eh2, 60.0, null, false)
+	var shits: Array = _events_of("hit")
+	check(shits.size() == 2 and approx(shits[0].amount, 50.0) and shits[0].heavy == false, "[v6/hit] 50 伤全吃盾：amount=50 heavy=false")
+	check(approx(eh2.shield, 0.0) and approx(eh2.hp, 9950.0), "[v6/hit] 第二击 60：吸收 10 + 扣血 50")
+	check(approx(shits[1].amount, 60.0) and shits[1].heavy == true, "[v6/hit] 护盾吸收计入重击：absorbed(10)+amount(50)=60 ≥ 55 → heavy=true")
+	check(_count_sfx("execute") == 0, "[v6/hit] 非处决不额外发 execute 音效")
+
+	# 杀伤 T 处决路径端到端：execute 标记与音效由塔开火触发
+	var cg = _combat_game("killer_t", Vector2i(5, 4), 2, "execute")
+	var ge = cg[0]
+	var te: Dictionary = cg[1]
+	var ee = _make_enemy(ge, "virus", Vector2i(5, 5), {"hp": 400.0, "max_hp": 2000.0, "remaining": 10.0})
+	_clear_logs()
+	ge.update(0.001)
+	check(_count_events("hit") == 1 and _events_of("hit")[0].execute == true and _events_of("hit")[0].heavy == true, "[v6/hit] 杀伤 T 处决：hit.execute=true heavy=true")
+	check(_count_sfx("execute") == 1, "[v6/hit] 杀伤 T 处决发 execute 音效")
+	te.cooldown = 0.0
+	ee.hp = 600.0
+	_clear_logs()
+	ge.update(0.001)
+	check(_count_events("hit") == 1 and _events_of("hit")[0].execute == false and _events_of("hit")[0].heavy == true, "[v6/hit] 未达处决阈值：execute=false，伤害 85 ≥ 55 仍 heavy=true")
+	check(_count_sfx("execute") == 0, "[v6/hit] 未处决不触发 execute 音效")
+
+
+func _test_20d_endless_shield_scaling() -> void:
+	var g = _new_game(0, true)
+	_start_clean_wave(g)
+	# 12 波及之前：护盾完全不变
+	g.wave = 12
+	g._spawn_from_queue("shield")
+	var s12: Dictionary = g.enemies[g.enemies.size() - 1]
+	check(approx(s12.shield, 80.0) and approx(s12.shield_max, 80.0), "[v6/endless] 第 12 波护盾不变：80")
+	# 第 13 波：80 * 1.10^1 = 88
+	g.wave = 13
+	g._spawn_from_queue("shield")
+	var s13: Dictionary = g.enemies[g.enemies.size() - 1]
+	check(approx(s13.shield, 88.0, 0.001) and approx(s13.shield_max, 88.0, 0.001), "[v6/endless] 第 13 波护盾 80*1.1=88", "shield=%f" % s13.shield)
+	# 第 15 波：80 * 1.10^3 = 106.48
+	g.wave = 15
+	g._spawn_from_queue("shield")
+	var s15: Dictionary = g.enemies[g.enemies.size() - 1]
+	check(approx(s15.shield, 80.0 * pow(1.10, 3.0), 0.001) and approx(s15.shield_max, 80.0 * pow(1.10, 3.0), 0.001), "[v6/endless] 第 15 波护盾 80*1.1^3=106.48", "shield=%f" % s15.shield)
+	# 无盾敌人不受影响
+	g._spawn_from_queue("virus")
+	var v15: Dictionary = g.enemies[g.enemies.size() - 1]
+	check(v15.shield == 0.0 and v15.shield_max == 0.0, "[v6/endless] 无盾敌人护盾仍为 0")
+	# 第 12 波：保持不变
+	g.wave = 12
+	g._spawn_from_queue("boss")
+	var b12: Dictionary = g.enemies[g.enemies.size() - 1]
+	check(approx(b12.shield, 150.0), "[v6/endless] 第 12 波 boss 护盾不变：150")
+
+	# _summon_children 同步缩放：wave 14 → 80 * 1.10^2 = 96.8
+	var parent: Dictionary = s13
+	g.wave = 14
+	var before_n: int = g.enemies.size()
+	g._summon_children(parent, "shield", 2)
+	check(g.enemies.size() == before_n + 2, "[v6/endless] _summon_children 生成 2 个盾兵")
+	var c0: Dictionary = g.enemies[before_n]
+	var c1: Dictionary = g.enemies[before_n + 1]
+	check(approx(c0.shield, 80.0 * pow(1.10, 2.0), 0.001) and approx(c1.shield_max, 80.0 * pow(1.10, 2.0), 0.001), "[v6/endless] 召唤盾兵护盾按波次缩放：80*1.1^2=96.8", "shield=%f" % c0.shield)
+	g.wave = 12
+	var before_n2: int = g.enemies.size()
+	g._summon_children(parent, "shield", 1)
+	var c12: Dictionary = g.enemies[before_n2]
+	check(approx(c12.shield, 80.0), "[v6/endless] 第 12 波召唤盾兵护盾不变：80")
+	g.wave = 14
+	var before_n3: int = g.enemies.size()
+	g._summon_children(parent, "virus", 1)
+	var cv: Dictionary = g.enemies[before_n3]
+	check(cv.shield == 0.0 and cv.shield_max == 0.0, "[v6/endless] 无尽波召唤无盾敌人不受影响")
+
+
 # ── 9. 白名单 / payload / 覆盖度 ────────────────────────
 func _test_09_allowlists_payloads() -> void:
 	_clear_logs()
@@ -2189,12 +2569,12 @@ func _test_09_allowlists_payloads() -> void:
 	for s in ALLOWED_SFX:
 		if not _all_sfx_seen.has(s):
 			missing_sfx.append(s)
-	check(missing_sfx.is_empty(), "29 个允许音效全部被触发过", "missing=%s" % str(missing_sfx))
+	check(missing_sfx.is_empty(), "32 个允许音效全部被触发过", "missing=%s" % str(missing_sfx))
 	var missing_ev: Array = []
 	for k in ALLOWED_EVENTS:
 		if not _all_events_seen.has(k):
 			missing_ev.append(k)
-	check(missing_ev.is_empty(), "18 个允许事件全部被触发过", "missing=%s" % str(missing_ev))
+	check(missing_ev.is_empty(), "20 个允许事件全部被触发过", "missing=%s" % str(missing_ev))
 
 	# 抽检部分关键事件 payload 内容
 	var shot_ok := true

@@ -12,11 +12,19 @@ extends Node
 ##
 ## v5 改动：新增 4 个显微荧光 UI 交互音效（hover / select / panel_open / panel_close），
 ##   合计 33 个音效；响度由 wav 目标表统一（hover -23 / panel_open·close -16 / select -15）。
+##
+## v6 改动：
+##   1. 新增 combo（连击里程碑提示）与 execute（杀伤T 处决重击）音效，合计 35 个；
+##      execute 额外 +1.5 dB trim 强化处决重击层次。
+##   2. 确定性音高轮换扩展到 hit 与 kill：hit 用 0.94/1.0/1.06，kill 用 0.96/1.0/1.05/1.10。
+##   3. 音乐 ducking 分级：boss/boss_kill 强压低 -7.0 dB 保持 1.4s；
+##      wave_start/wave_clear/won/lost 轻压低 -3.5 dB 保持 0.55s；
+##      轻压低不会拉浅正在进行的 deeper ducking（目标取更深值、保持时间取更长值）。
 
 const AUDIO_DIR := "res://audio/"
 const MUSIC_NAME := "music"
 
-## 音效名全集（与 audio/<name>.wav 一一对应，共 33 个：v4 的 29 个 + v5 的 4 个 UI 交互音效）
+## 音效名全集（与 audio/<name>.wav 一一对应，共 35 个：v5 的 33 个 + v6 的 combo / execute）
 const SFX_NAMES: Array[String] = [
 	"shoot_neutrophil", "shoot_macrophage", "shoot_plasma", "shoot_killer",
 	"shoot_laser", "shoot_toxin", "shoot_weaken", "shoot_rail",
@@ -26,6 +34,7 @@ const SFX_NAMES: Array[String] = [
 	"shield_break", "split", "boss_skill", "boss_kill",
 	"mutation",
 	"hover", "select", "panel_open", "panel_close",
+	"combo", "execute",
 ]
 
 const POOL_SIZE := 12              # 同时可叠加的音效播放器数量
@@ -34,25 +43,30 @@ const SFX_BASE_DB := -6.0          # 音效基础音量
 const MUSIC_DB := -17.0            # 背景音乐音量（明显低于音效）
 
 ## 个体音量微调（dB）。wav 本身已按感知响度统一（见 tests/gen_audio.py 的 TARGET_RMS_DB）：
-##   塔射击 -16 / 击杀·战斗·UI·select -15 / panel_open·close -16 / 波次·全局·变异 -14 /
-##   Boss 三件套 -12.5 / hit -19 / click -20 / hover -23（明显轻于 click）。
-## 这里只给 Boss 家族加一点层次，让它们在压低音乐时更突出；其余音效（含 v5 UI 音效）trim 均为 0。
+##   塔射击 -16 / 击杀·战斗·UI·select -15 / panel_open·close -16 / 波次·全局·变异·combo -14 /
+##   execute -13 / Boss 三件套 -12.5 / hit -19 / click -20 / hover -23（明显轻于 click）。
+## 这里给 Boss 家族 +2~+3 dB、给 execute +1.5 dB 强化重击层次；其余音效（含 v5 UI 音效）trim 均为 0。
 const SFX_VOLUME_TRIM := {
 	"boss": 2.0,
 	"boss_kill": 3.0,
 	"boss_skill": 2.0,
+	"execute": 1.5,
 }
 
 ## 高频重复音效的确定性音高轮换（避免机械重复）；未列出的音效 pitch_scale 恒为 1.0。
-const PITCH_VARY_NAMES: Array[String] = ["hit"]
+const PITCH_VARY_NAMES: Array[String] = ["hit", "kill"]
 const PITCH_CYCLE := [0.94, 1.0, 1.06]
+const KILL_PITCH_CYCLE := [0.96, 1.0, 1.05, 1.10]
 
-## Boss 出场/击杀时压低音乐（ducking）
-const DUCK_DB := -7.0              # 音乐被压低的幅度
-const DUCK_DOWN_SEC := 0.15        # 从 MUSIC_DB 压到 MUSIC_DB+DUCK_DB 所需时间
-const DUCK_HOLD_SEC := 1.4         # 触发后保持压低的总时长（含下降段，之后开始恢复）
+## 音乐 ducking：Boss 出场/击杀强压低；波次/胜负节点轻压低
+const DUCK_DB := -7.0              # Boss 强压低幅度
+const DUCK_DOWN_SEC := 0.15        # 从 MUSIC_DB 压到目标所需时间（按最大幅度折算速率）
+const DUCK_HOLD_SEC := 1.4         # Boss 触发后保持压低的总时长（含下降段，之后开始恢复）
 const DUCK_UP_SEC := 0.45          # 从压低平滑恢复到 MUSIC_DB 所需时间
 const DUCK_TRIGGER_NAMES: Array[String] = ["boss", "boss_kill"]
+const LIGHT_DUCK_DB := -3.5        # 节奏节点轻压低幅度
+const LIGHT_DUCK_HOLD_SEC := 0.55  # 轻压低保持时长
+const LIGHT_DUCK_TRIGGER_NAMES: Array[String] = ["wave_start", "wave_clear", "won", "lost"]
 
 var muted: bool = false
 
@@ -161,10 +175,16 @@ func _apply_music_volume() -> void:
 	_music_player.volume_db = MUSIC_DB + _music_duck_db
 
 
-## 触发/续期 ducking：从当前音量在 DUCK_DOWN_SEC 内压到 DUCK_DB，保持 DUCK_HOLD_SEC 后恢复。
-func _trigger_duck() -> void:
-	_music_duck_target_db = DUCK_DB
-	_music_duck_hold_left = DUCK_HOLD_SEC
+## 触发/续期 ducking：depth_db 为压低幅度（负值，越负越深），hold_sec 为保持时长。
+## 若当前已有更深的压低 / 更长的保持（如 Boss 期间触发 wave_start），不会被拉浅或缩短：
+## 目标取更深值（minf），保持剩余时间取更大值（maxf）。
+func _trigger_duck(depth_db: float = DUCK_DB, hold_sec: float = DUCK_HOLD_SEC) -> void:
+	if _music_duck_hold_left > 0.0:
+		_music_duck_target_db = minf(_music_duck_target_db, depth_db)
+		_music_duck_hold_left = maxf(_music_duck_hold_left, hold_sec)
+	else:
+		_music_duck_target_db = depth_db
+		_music_duck_hold_left = hold_sec
 
 
 ## 每帧平滑推进 ducking。静音（音乐暂停）期间冻结计时与音量，不破坏状态。
@@ -173,8 +193,9 @@ func _update_ducking(delta: float) -> void:
 		return
 	if _music_duck_hold_left > 0.0:
 		_music_duck_hold_left = maxf(0.0, _music_duck_hold_left - delta)
-		_music_duck_target_db = DUCK_DB if _music_duck_hold_left > 0.0 else 0.0
-	else:
+		if _music_duck_hold_left <= 0.0:
+			_music_duck_target_db = 0.0
+	elif _music_duck_target_db != 0.0:
 		_music_duck_target_db = 0.0
 	if _music_duck_db > _music_duck_target_db:
 		var rate_down: float = absf(DUCK_DB) / DUCK_DOWN_SEC
@@ -186,7 +207,8 @@ func _update_ducking(delta: float) -> void:
 
 
 ## 播放音效。未知名字安全忽略；静音时不播；同名 35ms 内节流。
-## "boss" / "boss_kill" 会触发音乐 ducking；hit 等重复音效做确定性音高轮换。
+## "boss" / "boss_kill" 触发强 ducking；wave_start / wave_clear / won / lost 触发轻 ducking；
+## hit / kill 做确定性音高轮换。
 func play(sound_name: String) -> void:
 	if muted:
 		return
@@ -201,7 +223,9 @@ func play(sound_name: String) -> void:
 		return
 	_last_play_msec[sound_name] = now
 	if DUCK_TRIGGER_NAMES.has(sound_name):
-		_trigger_duck()
+		_trigger_duck(DUCK_DB, DUCK_HOLD_SEC)
+	elif LIGHT_DUCK_TRIGGER_NAMES.has(sound_name):
+		_trigger_duck(LIGHT_DUCK_DB, LIGHT_DUCK_HOLD_SEC)
 	var player := _pick_player()
 	if player == null:
 		return
@@ -213,13 +237,14 @@ func play(sound_name: String) -> void:
 	player.play()
 
 
-## 确定性音高轮换：对 PITCH_VARY_NAMES 中的音效按 0.94 / 1.0 / 1.06 循环，其余恒为 1.0。
+## 确定性音高轮换：hit 按 0.94/1.0/1.06，kill 按 0.96/1.0/1.05/1.10 循环，其余恒为 1.0。
 func _next_pitch_scale(sound_name: String) -> float:
 	if not PITCH_VARY_NAMES.has(sound_name):
 		return 1.0
+	var cycle: Array = KILL_PITCH_CYCLE if sound_name == "kill" else PITCH_CYCLE
 	var idx: int = int(_pitch_index.get(sound_name, 0))
 	_pitch_index[sound_name] = idx + 1
-	return float(PITCH_CYCLE[idx % PITCH_CYCLE.size()])
+	return float(cycle[idx % cycle.size()])
 
 
 func _pick_player() -> AudioStreamPlayer:

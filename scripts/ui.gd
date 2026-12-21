@@ -27,6 +27,15 @@ const RESULT_RESTART_RECT := Rect2(369, 444, 200, 46)
 const RESULT_MENU_RECT := Rect2(583, 444, 200, 46)
 const BOSS_WARN_RECT := Rect2(346, 76, 460, 60)
 const BOSS_WARN_DURATION := 2.6
+# ── v6：手感反馈计时常量 ───────────────────────────────
+const SHAKE_DUR := 0.28           # 缺金抖动时长（秒）
+const TOAST_DUR := 1.15           # 缺金差额漂浮提示时长（秒）
+const GOLD_POP_DUR := 0.24        # 顶栏金币弹跳高亮时长（秒）
+const HP_FLASH_DUR := 0.36        # 器官掉血红闪时长（秒）
+const COMBO_FADE_IN := 0.10       # 连击胶囊淡入时长（秒）
+const COMBO_FADE_OUT := 0.16      # 连击归零后淡出时长（秒）
+const MENU_HOTKEY_HINT := "左键放塔 · 点已放置的塔升级/出售 · 1-6 切换塔 · 空格 召唤 · F 倍速 · P 暂停 · M 静音 · T 切目标"
+const PAUSE_HOTKEY_HINT := "P / Esc 继续 · F 切换倍速 · U 升级 · S 出售 · T 切目标"
 
 var game
 var selected_build_type: String = "neutrophil"   # 当前待放置的塔类型 key（main 每帧读取）
@@ -43,6 +52,19 @@ var _panel_anim_t: Dictionary = {"selected": 0.0, "pause": 0.0, "result": 0.0, "
 var _prev_selected_ref = null                    # 上一帧选中的塔引用（用于“选中已放塔”音效去抖）
 var _press_id: String = ""                       # 正在播放按下动效的按钮 id
 var _press_t: float = 0.0
+
+# ── v6：实时战斗反馈状态 ────────────────────────────────
+var _shake_id: String = ""                       # 正在抖动/红闪的控件 id（card_N / branch_N / upgrade）
+var _shake_t: float = 0.0
+var _toast_text: String = ""                     # 缺金差额漂浮提示文案
+var _toast_t: float = 0.0
+var _toast_pos: Vector2 = Vector2.ZERO           # 提示锚点（已钳制在屏幕内）
+var _gold_pop_t: float = 0.0                     # 顶栏金币弹跳高亮剩余时间
+var _hp_flash_t: float = 0.0                     # 顶栏器官掉血红闪剩余时间
+var _gold_baseline: int = -1                     # 上一帧金币（-1 = 尚未同步，首帧不触发弹跳）
+var _hp_baseline: int = -1                       # 上一帧器官血量（-1 = 尚未同步）
+var _combo_alpha: float = 0.0                    # 连击胶囊当前透明度（淡入/快速淡出用）
+var _combo_display: int = 0                      # 正在展示的连击数（淡出期间保留）
 
 # ── v4：静音状态（main 每帧同步 audio.muted 到 muted）────────
 var muted: bool = false
@@ -125,6 +147,74 @@ func handle_key_sell() -> void:
 	_handle_sell_click()
 
 
+## v6：快捷键 T / 点击「目标」胶囊 → 循环切换已选塔的索敌优先级（光环塔不支持）
+func handle_key_target_mode() -> void:
+	if game == null or selected_tower.is_empty():
+		return
+	if _selected_is_aura():
+		return
+	_flash_press("target_mode")
+	if game.has_method("cycle_tower_target_mode"):
+		game.cycle_tower_target_mode(selected_tower)
+	else:
+		# 旧 mock / 旧 game 兼容回退：直接改塔字典并播放选中音
+		var cur: String = str(selected_tower.get("target_mode", "first"))
+		selected_tower["target_mode"] = Data.next_target_priority(cur)
+		_sfx("select")
+
+
+## v6：缺金手感反馈 —— 对应按钮抖动 + 红边高光 + 差额漂浮提示。
+## target_id: card_N / branch_N / upgrade；anchor_pos 为零向量时取对应按钮上方居中。
+func notify_insufficient_gold(target_id: String, missing_gold: int, anchor_pos: Vector2 = Vector2.ZERO) -> void:
+	var txt: String = "还差 %d 金" % maxi(1, missing_gold)
+	var pos: Vector2 = anchor_pos
+	if pos == Vector2.ZERO:
+		pos = _gold_toast_anchor(target_id)
+	# 钳制在屏幕可视区内（按提示胶囊半宽 + 边距）
+	var half_w: float = (_text_w(txt, 12) + 24.0) * 0.5
+	pos.x = clampf(pos.x, 8.0 + half_w, Data.VIEW_SIZE.x - 8.0 - half_w)
+	pos.y = clampf(pos.y, 30.0, Data.VIEW_SIZE.y - 12.0)
+	_shake_id = target_id
+	_shake_t = SHAKE_DUR
+	_toast_text = txt
+	_toast_t = TOAST_DUR
+	_toast_pos = pos
+
+
+## 缺金提示默认锚点：对应按钮上方居中
+func _gold_toast_anchor(target_id: String) -> Vector2:
+	if target_id.begins_with("card_"):
+		var ci: int = int(target_id.substr(5))
+		if ci >= 0 and ci < Data.TOWER_ORDER.size():
+			var cr: Rect2 = card_rect(ci)
+			return Vector2(cr.position.x + cr.size.x * 0.5, cr.position.y - 6.0)
+	if target_id == "upgrade":
+		var ur: Rect2 = selected_upgrade_rect()
+		return Vector2(ur.position.x + ur.size.x * 0.5, ur.position.y - 4.0)
+	if target_id.begins_with("branch_"):
+		var bi: int = int(target_id.substr(7))
+		var br: Rect2 = selected_branch_rect(bi)
+		return Vector2(br.position.x + br.size.x * 0.5, br.position.y - 4.0)
+	if target_id == "target_mode":
+		var tr: Rect2 = selected_target_rect()
+		return Vector2(tr.position.x + tr.size.x * 0.5, tr.position.y - 4.0)
+	return Vector2(Data.VIEW_SIZE.x * 0.5, Data.FIELD_TOP + 34.0)
+
+
+func _clear_feedback_state() -> void:
+	_shake_id = ""
+	_shake_t = 0.0
+	_toast_text = ""
+	_toast_t = 0.0
+	_toast_pos = Vector2.ZERO
+	_gold_pop_t = 0.0
+	_hp_flash_t = 0.0
+	_gold_baseline = -1
+	_hp_baseline = -1
+	_combo_alpha = 0.0
+	_combo_display = 0
+
+
 func request_restart() -> void:
 	if game == null:
 		return
@@ -132,6 +222,7 @@ func request_restart() -> void:
 	selected_tower = {}
 	selected_build_type = "neutrophil"
 	_boss_warn_t = 0.0
+	_clear_feedback_state()
 	game.emit_sfx("click")
 
 
@@ -141,6 +232,7 @@ func on_event(kind: String, data: Dictionary) -> void:
 		_boss_warn_t = BOSS_WARN_DURATION
 	elif kind == "restart":
 		_boss_warn_t = 0.0
+		_clear_feedback_state()
 
 
 func handle_click(pos: Vector2) -> bool:
@@ -233,7 +325,11 @@ func handle_click(pos: Vector2) -> bool:
 	if pos.y >= Data.FIELD_BOTTOM:
 		for i in range(Data.TOWER_ORDER.size()):
 			if card_rect(i).has_point(pos):
-				select_build(Data.TOWER_ORDER[i])
+				var type_key: String = Data.TOWER_ORDER[i]
+				select_build(type_key)
+				var cost: int = int(Data.TOWERS.get(type_key, {}).get("cost", 0))
+				if int(game.gold) < cost:
+					notify_insufficient_gold("card_%d" % i, cost - int(game.gold), card_rect(i).get_center() - Vector2(0, 46))
 				break
 		return true
 
@@ -333,6 +429,56 @@ func selected_sell_rect() -> Rect2:
 	return Rect2(p.position.x + p.size.x - 12.0 - 98.0, p.position.y + 156.0, 98.0, 28.0)
 
 
+## v6：索敌优先级切换胶囊（面板底行左侧，148×28；与出售按钮间距 10，不改变面板尺寸）
+func selected_target_rect() -> Rect2:
+	var p: Rect2 = selected_panel_rect()
+	return Rect2(p.position.x + 12.0, p.position.y + 156.0, 148.0, 28.0)
+
+
+## v6：实时连击胶囊（战场左上，严格位于路线加成胶囊下方；不消费点击）
+func combo_badge_rect() -> Rect2:
+	var route_end_y: float = _route_chip_rect().end.y
+	return Rect2(14.0, maxf(102.0, route_end_y + 8.0), 176.0, 28.0)
+
+
+## 顶栏 36×36 图标按钮的 Tooltip 文案（非图标按钮返回空）
+func top_icon_tooltip_text(btn_id: String) -> String:
+	if game == null:
+		return ""
+	match btn_id:
+		"speed":
+			return "倍速 ×%d [F]" % int(round(float(game.speed)))
+		"pause":
+			return "继续 [P]" if bool(game.paused) else "暂停 [P]"
+		"mute":
+			return "取消静音 [M]" if muted else "静音 [M]"
+		_:
+			return ""
+
+
+## 顶栏图标 Tooltip 矩形（按钮正下方，右边缘钳制 <= 1144；无文案返回空矩形）
+func top_icon_tooltip_rect(btn_id: String) -> Rect2:
+	var txt: String = top_icon_tooltip_text(btn_id)
+	if txt == "":
+		return Rect2()
+	var btn: Rect2 = Rect2()
+	match btn_id:
+		"speed":
+			btn = speed_rect()
+		"pause":
+			btn = pause_rect()
+		"mute":
+			btn = mute_rect()
+		_:
+			return Rect2()
+	var fs: int = 11
+	var w: float = _text_w(txt, fs) + 22.0
+	var h: float = 26.0
+	var x: float = clampf(btn.position.x + btn.size.x * 0.5 - w * 0.5, 8.0, 1144.0 - w)
+	var y: float = maxf(btn.end.y + 6.0, Data.TOP_BAR_HEIGHT + 2.0)
+	return Rect2(x, y, w, h)
+
+
 func boss_warn_rect() -> Rect2:
 	return BOSS_WARN_RECT
 
@@ -378,6 +524,9 @@ func tutorial_skip_rect() -> Rect2:
 func _handle_panel_click(pos: Vector2) -> void:
 	if selected_tower.is_empty():
 		return
+	if not _selected_is_aura() and selected_target_rect().has_point(pos):
+		handle_key_target_mode()
+		return
 	var level: int = clampi(int(selected_tower.get("level", 1)), 1, Data.MAX_TOWER_LEVEL)
 	if level <= 1:
 		for i in range(2):
@@ -412,6 +561,9 @@ func _handle_branch_click(branch_index: int) -> void:
 		game.emit_sfx("click")
 	else:
 		# 金币不足 / 其他失败原因
+		var bcost: int = _upgrade_cost_for(selected_tower, key, branch_key, 0)
+		if bcost >= 0 and int(game.gold) < bcost:
+			notify_insufficient_gold("branch_%d" % branch_index, bcost - int(game.gold))
 		game.emit_sfx("error")
 
 
@@ -422,11 +574,15 @@ func _handle_upgrade_click() -> void:
 	if int(selected_tower.get("level", 1)) != 2:
 		return
 	var branch_key: String = str(selected_tower.get("branch", ""))
+	var key: String = _tower_key(selected_tower)
 	_flash_press("upgrade")
 	var ok: bool = bool(game.upgrade_tower(selected_tower, branch_key))
 	if ok:
 		game.emit_sfx("click")
 	else:
+		var ucost: int = _upgrade_cost_for(selected_tower, key, branch_key, 1)
+		if ucost >= 0 and int(game.gold) < ucost:
+			notify_insufficient_gold("upgrade", ucost - int(game.gold))
 		game.emit_sfx("error")
 
 
@@ -449,6 +605,7 @@ func _back_to_menu() -> void:
 	selected_tower = {}
 	selected_build_type = "neutrophil"
 	_boss_warn_t = 0.0
+	_clear_feedback_state()
 	if game.has_method("back_to_menu"):
 		game.back_to_menu()
 	game.emit_sfx("click")
@@ -462,6 +619,16 @@ func _process(delta: float) -> void:
 		_press_t = maxf(0.0, _press_t - delta)
 		if _press_t <= 0.0:
 			_press_id = ""
+	if _shake_t > 0.0:
+		_shake_t = maxf(0.0, _shake_t - delta)
+		if _shake_t <= 0.0:
+			_shake_id = ""
+	if _toast_t > 0.0:
+		_toast_t = maxf(0.0, _toast_t - delta)
+	if _gold_pop_t > 0.0:
+		_gold_pop_t = maxf(0.0, _gold_pop_t - delta)
+	if _hp_flash_t > 0.0:
+		_hp_flash_t = maxf(0.0, _hp_flash_t - delta)
 	if game == null:
 		return
 	_ensure_tutorial_loaded()
@@ -491,8 +658,36 @@ func _process(delta: float) -> void:
 	else:
 		_prev_selected_ref = null
 	_update_panel_transitions(delta)
+	_sync_hud_feedback(delta)
 	_update_hover()
 	queue_redraw()
+
+
+## v6：监测金币/器官血量变化触发顶栏弹跳/红闪，并推进连击胶囊淡入淡出
+func _sync_hud_feedback(delta: float) -> void:
+	var g: int = int(game.gold)
+	var h: int = int(game.health)
+	if _gold_baseline < 0 or _hp_baseline < 0:
+		# 首次同步 / 重开 / 返回标题后只记录基线，不触发闪动
+		_gold_baseline = g
+		_hp_baseline = h
+	else:
+		if g > _gold_baseline:
+			_gold_pop_t = GOLD_POP_DUR
+		if h < _hp_baseline:
+			_hp_flash_t = HP_FLASH_DUR
+		_gold_baseline = g
+		_hp_baseline = h
+	var state: String = str(game.state)
+	var in_battle: bool = state == "ready" or state == "fighting"
+	var combo_now: int = int(_game_get("combo", 0))
+	if in_battle and not bool(game.paused) and combo_now >= 3:
+		_combo_display = combo_now
+		_combo_alpha = minf(1.0, _combo_alpha + delta / COMBO_FADE_IN)
+	else:
+		_combo_alpha = maxf(0.0, _combo_alpha - delta / COMBO_FADE_OUT)
+		if _combo_alpha <= 0.0:
+			_combo_display = 0
 
 
 ## 统一的音效出口（W4 新增 hover/select/panel_open/panel_close；game==null 安全）
@@ -624,6 +819,8 @@ func hover_at(pos: Vector2) -> String:
 		elif level == 2:
 			if selected_upgrade_rect().has_point(pos):
 				return "upgrade"
+		if not _selected_is_aura() and selected_target_rect().has_point(pos):
+			return "target_mode"
 		if selected_sell_rect().has_point(pos):
 			return "sell"
 	return ""
@@ -664,6 +861,8 @@ func _draw() -> void:
 	elif state == "ready" or state == "fighting":
 		_draw_hud(state)
 		_draw_build_bar()
+		if _combo_alpha > 0.0 and _combo_display >= 3 and not game.paused:
+			_draw_combo_badge()
 		if not game.paused and not selected_tower.is_empty():
 			_draw_selected_panel()
 		if ready_banner_visible():
@@ -674,6 +873,10 @@ func _draw() -> void:
 			var idx: int = int(_hover_id.substr(5))
 			if idx >= 0 and idx < Data.TOWER_ORDER.size():
 				_draw_build_tooltip(idx)
+		if not game.paused and (_hover_id == "speed" or _hover_id == "pause" or _hover_id == "mute"):
+			_draw_top_tooltip()
+		if _toast_t > 0.0 and not game.paused:
+			_draw_gold_toast()
 		if game.paused:
 			_draw_pause_overlay()
 	if _tutorial_visible_for_state():
@@ -1491,23 +1694,13 @@ func _draw_hud(state: String) -> void:
 	_text_spaced_left(15, 44, "CELL DEFENSE", 9, UI.a(c.cyan, 0.78), 1.6)
 	draw_line(Vector2(124, 14), Vector2(124, 42), UI.a(c.border, 0.55), 1.0)
 
-	# 金币
+	# 金币（v6：上涨时弹跳提亮 + 琥珀外光）
 	_draw_coin(Vector2(138, 28), 8.0)
-	_text_bold(Vector2(154, 34), "金币 %d" % int(game.gold), 16, c.gold, 1)
+	_draw_hud_gold()
 	draw_line(Vector2(226, 14), Vector2(226, 42), UI.a(c.border_soft, 1.0), 1.0)
 
-	# 器官血量（薄荷绿→金→红 + 玻璃进度条）
-	var hp: int = int(game.health)
-	var max_hp: int = Data.MAX_HEALTH
-	var ratio: float = clampf(float(hp) / float(max_hp), 0.0, 1.0)
-	var hcol: Color = UI.health_color(ratio)
-	var low_pulse: float = 0.0
-	if ratio <= 0.25:
-		low_pulse = 0.5 + 0.5 * sin(_time * 6.0)
-	_draw_heart(Vector2(250, 26), 8.5 + low_pulse * 1.2, hcol)
-	_text(Vector2(266, 25), "器官 %d/%d" % [hp, max_hp], 13, c.text)
-	var hp_bar := Rect2(266, 32, 96, 9)
-	UI.draw_bar(self, hp_bar, ratio, hcol, {"radius": 5, "alpha": _cur_alpha})
+	# 器官血量（薄荷绿→金→红 + 玻璃进度条；v6：掉血红闪）
+	_draw_hud_health()
 	draw_line(Vector2(374, 14), Vector2(374, 42), UI.a(c.border_soft, 1.0), 1.0)
 
 	# 波次（普通：X/12；无尽：X · 无尽）
@@ -1575,6 +1768,14 @@ func _draw_icon_button_v5(rect: Rect2, btn_id: String, icon_name: String, active
 		UI.draw_icon(self, icon_name, Vector2(rr.position.x + rr.size.x * 0.5, cy), 17.0, Color(icol.r, icol.g, icol.b, icol.a * _cur_alpha))
 
 
+## 顶栏下方左侧路线加成胶囊的矩形（连击胶囊按它的底边定位）
+func _route_chip_rect() -> Rect2:
+	var txt: String = route_bonus_text()
+	var fs: int = 11
+	var tw: float = _text_w(txt, fs)
+	return Rect2(10, 58, tw + 20.0, 19.0)
+
+
 ## 顶栏下方左侧的路线加成 chip（纯展示，不拦截战场点击）
 func _draw_status_strip() -> void:
 	if game == null:
@@ -1582,11 +1783,192 @@ func _draw_status_strip() -> void:
 	var c: Dictionary = UI.C
 	var txt: String = route_bonus_text()
 	var fs: int = 11
-	var tw: float = _text_w(txt, fs)
-	var pill := Rect2(10, 58, tw + 20.0, 19.0)
+	var pill: Rect2 = _route_chip_rect()
 	_chip(pill, c.cyan, false, false, true, 9)
 	draw_circle(Vector2(pill.position.x + 10.0, pill.position.y + 9.5), 2.4, c.mint)
 	_text_left_mid(pill.position.x + 16.0, pill.position.y + 9.5, txt, fs, Color(0.88, 0.97, 1.0, 0.96))
+
+
+## v6：顶栏金币弹跳高亮（上涨时轻微提亮 + 琥珀外光）
+func _draw_hud_gold() -> void:
+	var c: Dictionary = UI.C
+	var gold_txt: String = "金币 %d" % int(game.gold)
+	var gold_col: Color = c.gold
+	if _gold_pop_t > 0.0:
+		var gp: float = clampf(_gold_pop_t / GOLD_POP_DUR, 0.0, 1.0)
+		gold_col = c.gold.lerp(Color(1.0, 0.97, 0.80), 0.55 * gp)
+		UI.draw_text_glow(self, Vector2(154, 34), gold_txt, 16, Color(gold_col.r, gold_col.g, gold_col.b, _cur_alpha), Color(1.0, 0.80, 0.32, 0.78 * gp * _cur_alpha), 5)
+	_text_bold(Vector2(154, 34), gold_txt, 16, gold_col, 1)
+
+
+## v6：器官掉血红闪（短暂红色脉动：心形/文字/血条一起染红 + 顶栏红边）
+func _draw_hud_health() -> void:
+	var c: Dictionary = UI.C
+	var hp: int = int(game.health)
+	var max_hp: int = Data.MAX_HEALTH
+	var ratio: float = clampf(float(hp) / float(max_hp), 0.0, 1.0)
+	var hcol: Color = UI.health_color(ratio)
+	var low_pulse: float = 0.0
+	if ratio <= 0.25:
+		low_pulse = 0.5 + 0.5 * sin(_time * 6.0)
+	var flash: float = 0.0
+	if _hp_flash_t > 0.0:
+		var hpk: float = clampf(_hp_flash_t / HP_FLASH_DUR, 0.0, 1.0)
+		flash = hpk * (0.55 + 0.45 * sin(_time * 30.0))
+	var flash_col: Color = Color(1.0, 0.24, 0.30)
+	if flash > 0.001:
+		var area := Rect2(236.0, 8.0, 132.0, 42.0)
+		draw_style_box(_make_sb(Color(flash_col.r, flash_col.g, flash_col.b, 0.16 * flash), Color(flash_col.r, flash_col.g, flash_col.b, 0.85 * flash), 8, 1, Color(0, 0, 0, 0), 0), area)
+	_draw_heart(Vector2(250, 26), 8.5 + low_pulse * 1.2 + flash * 1.5, hcol.lerp(flash_col, flash * 0.85))
+	_text(Vector2(266, 25), "器官 %d/%d" % [hp, max_hp], 13, c.text.lerp(Color(1.0, 0.62, 0.62), flash * 0.9))
+	var hp_bar := Rect2(266, 32, 96, 9)
+	UI.draw_bar(self, hp_bar, ratio, hcol.lerp(Color(1.0, 0.30, 0.35), flash * 0.85), {"radius": 5, "alpha": _cur_alpha})
+
+
+## v6：顶栏 36×36 图标按钮悬停 Tooltip（按钮正下方，右边缘钳制 <= 1144）
+func _draw_top_tooltip() -> void:
+	var txt: String = top_icon_tooltip_text(_hover_id)
+	if txt == "":
+		return
+	var rect: Rect2 = top_icon_tooltip_rect(_hover_id)
+	var accent: Color = UI.C.cyan
+	var btn: Rect2 = speed_rect()
+	match _hover_id:
+		"speed":
+			accent = UI.C.gold
+			btn = speed_rect()
+		"pause":
+			accent = UI.C.cyan
+			btn = pause_rect()
+		"mute":
+			accent = UI.C.red
+			btn = mute_rect()
+	draw_style_box(_make_sb(Color(0, 0, 0, 0), Color(0, 0, 0, 0), 8, 0, _a(accent, 0.25), 8, Vector2(0, 1)), rect)
+	draw_style_box(_make_sb(Color(0.030, 0.052, 0.100, 0.97 * _cur_alpha), _a(accent, 0.82), 8, 1, Color(0, 0, 0, 0.35 * _cur_alpha), 5, Vector2(0, 2)), rect)
+	# 指向按钮的小三角
+	var ax: float = clampf(btn.position.x + btn.size.x * 0.5, rect.position.x + 10.0, rect.end.x - 10.0)
+	draw_colored_polygon(PackedVector2Array([
+		Vector2(ax - 5.0, rect.position.y + 1.0),
+		Vector2(ax + 5.0, rect.position.y + 1.0),
+		Vector2(ax, rect.position.y - 4.5),
+	]), Color(0.030, 0.052, 0.100, 0.97 * _cur_alpha))
+	_text_center_mid(rect.position.x + rect.size.x * 0.5, rect.position.y + rect.size.y * 0.5, txt, 11, Color(0.95, 0.98, 1.0, 0.98), true)
+
+
+## v6：缺金差额漂浮提示（短暂上浮 + 淡出，不消费点击）
+func _draw_gold_toast() -> void:
+	if _toast_text == "":
+		return
+	var age: float = TOAST_DUR - _toast_t
+	var fade_in: float = clampf(age / 0.08, 0.0, 1.0)
+	var fade_out: float = clampf(_toast_t / 0.35, 0.0, 1.0)
+	var fade: float = fade_in * fade_out
+	var rise: float = 14.0 * clampf(age / TOAST_DUR, 0.0, 1.0)
+	var fs: int = 12
+	var w: float = _text_w(_toast_text, fs) + 24.0
+	var h: float = 24.0
+	var top: float = _toast_pos.y - h - 4.0 - rise
+	var rect := Rect2(_toast_pos.x - w * 0.5, top, w, h)
+	var red: Color = Color(1.0, 0.36, 0.40)
+	draw_style_box(_make_sb(Color(0, 0, 0, 0), Color(0, 0, 0, 0), 12, 0, Color(red.r, red.g, red.b, 0.30 * fade), 8, Vector2(0, 1)), rect)
+	draw_style_box(_make_sb(Color(0.13, 0.035, 0.055, 0.94 * fade), Color(red.r, red.g, red.b, 0.90 * fade), 12, 1, Color(0, 0, 0, 0.30 * fade), 4, Vector2(0, 2)), rect)
+	_text_center_mid(rect.position.x + w * 0.5, rect.position.y + h * 0.5, _toast_text, fs, Color(1.0, 0.88, 0.78, fade), true)
+
+
+## v6：实时连击胶囊显隐条件（供绘制与测试共用）
+func combo_badge_visible() -> bool:
+	if game == null:
+		return false
+	var state: String = str(game.state)
+	if state != "ready" and state != "fighting":
+		return false
+	if bool(game.paused):
+		return false
+	return _combo_alpha > 0.01 and _combo_display >= 3
+
+
+## v6：连击胶囊文案（如 “5 连击 · 得分 ×1.1”）
+func combo_badge_text() -> String:
+	var c: int = _combo_display
+	if c < 3:
+		return ""
+	var txt: String = "%d 连击" % c
+	var label: String = Data.combo_tier_label(c)
+	if label != "":
+		txt += " · 得分 " + label
+	return txt
+
+
+## 圆角矩形轮廓点（顺时针，用于渐变描边）
+func _rounded_rect_points(rect: Rect2, radius: float, segments: int = 6) -> PackedVector2Array:
+	var pts := PackedVector2Array()
+	var r: float = minf(radius, minf(rect.size.x, rect.size.y) * 0.5)
+	var centers: Array = [
+		Vector2(rect.end.x - r, rect.position.y + r),
+		Vector2(rect.end.x - r, rect.end.y - r),
+		Vector2(rect.position.x + r, rect.end.y - r),
+		Vector2(rect.position.x + r, rect.position.y + r),
+	]
+	var starts: Array = [-PI * 0.5, 0.0, PI * 0.5, PI]
+	for ci in range(4):
+		var center: Vector2 = centers[ci]
+		var a0: float = float(starts[ci])
+		for i in range(segments + 1):
+			var ang: float = a0 + (PI * 0.5) * float(i) / float(segments)
+			pts.append(center + Vector2(cos(ang), sin(ang)) * r)
+	return pts
+
+
+## 圆角胶囊渐变描边（上琥珀金 → 下青）
+func _draw_gradient_pill_border(rect: Rect2, radius: float, col_top: Color, col_bot: Color, width: float, alpha: float) -> void:
+	var outer: PackedVector2Array = _rounded_rect_points(rect, radius, 6)
+	var inner: PackedVector2Array = _rounded_rect_points(rect.grow(-width), maxf(0.0, radius - width), 6)
+	var n: int = outer.size()
+	if inner.size() != n or n < 4:
+		return
+	var cy: float = rect.position.y + rect.size.y * 0.5
+	var half_h: float = maxf(1.0, rect.size.y * 0.5)
+	var cols: Array = []
+	for p in outer:
+		var k: float = clampf((p.y - cy) / half_h * 0.5 + 0.5, 0.0, 1.0)
+		var cc: Color = col_top.lerp(col_bot, k)
+		cols.append(Color(cc.r, cc.g, cc.b, cc.a * alpha))
+	for i in range(n):
+		var j: int = (i + 1) % n
+		var p0: Vector2 = outer[i]
+		var p1: Vector2 = outer[j]
+		var p2: Vector2 = inner[j]
+		var p3: Vector2 = inner[i]
+		var c0: Color = cols[i]
+		var c1: Color = cols[j]
+		draw_polygon(PackedVector2Array([p0, p1, p2]), PackedColorArray([c0, c1, c1]))
+		draw_polygon(PackedVector2Array([p0, p2, p3]), PackedColorArray([c0, c1, c0]))
+
+
+## v6：实时连击胶囊（琥珀金/青渐变边框 + 连击数 + 阶梯倍率）
+func _draw_combo_badge() -> void:
+	var rect: Rect2 = combo_badge_rect()
+	var a: float = _combo_alpha * _cur_alpha
+	if a <= 0.001:
+		return
+	var gold_col: Color = Color(1.0, 0.78, 0.34, 1.0)
+	var cyan_col: Color = Color(0.31, 0.89, 0.92, 1.0)
+	var pulse: float = 0.5 + 0.5 * sin(_time * 5.0)
+	# 外发光 + 深色玻璃底
+	draw_style_box(_make_sb(Color(0, 0, 0, 0), Color(0, 0, 0, 0), 14, 0, Color(gold_col.r, gold_col.g, gold_col.b, (0.18 + 0.12 * pulse) * a), 12, Vector2(0, 1)), rect)
+	draw_style_box(_make_sb(Color(0.062, 0.055, 0.115, 0.92 * a), Color(0, 0, 0, 0), 14, 0, Color(0, 0, 0, 0.30 * a), 4, Vector2(0, 2)), rect)
+	_draw_gradient_pill_border(rect, 14.0, gold_col, cyan_col, 1.8, 0.95 * a)
+	# 左侧火苗小圆点（连击越高越亮）
+	var dot_c: Vector2 = Vector2(rect.position.x + 16.0, rect.position.y + rect.size.y * 0.5)
+	draw_circle(dot_c, 5.6, Color(gold_col.r, gold_col.g, gold_col.b, (0.22 + 0.16 * pulse) * a))
+	draw_circle(dot_c, 3.0, Color(1.0, 0.86, 0.48, a))
+	# 文案
+	var txt: String = combo_badge_text()
+	if txt == "":
+		return
+	var tx_cx: float = rect.position.x + 24.0 + (rect.size.x - 30.0) * 0.5
+	var tcol: Color = Color(1.0, 0.94, 0.80, a)
+	_draw_text_fit_center(tx_cx, rect.position.y + rect.size.y * 0.5 + 4.0, txt, 13, tcol, rect.size.x - 40.0, true)
 
 
 func _draw_map_badge(pal: Dictionary) -> void:
@@ -1713,6 +2095,8 @@ func _draw_card(index: int) -> void:
 	var col: Color = def.color
 	var acc: Color = def.accent
 	var rect: Rect2 = card_rect(index)
+	var card_id: String = "card_%d" % index
+	rect.position.x += _shake_offset(card_id)
 	var is_sel: bool = selected_build_type == key
 	var is_hover: bool = _hover_id == ("card_%d" % index)
 	var cost: int = int(def.cost)
@@ -1767,6 +2151,27 @@ func _draw_card(index: int) -> void:
 	if is_sel:
 		draw_circle(Vector2(vr.position.x + vr.size.x - 12.0, vr.position.y + 12.0), 3.2, col)
 		draw_circle(Vector2(vr.position.x + vr.size.x - 12.8, vr.position.y + 11.2), 1.1, Color(1, 1, 1, 0.7))
+	# v6：缺金抖动红边高光
+	if _is_shaking(card_id):
+		_draw_shake_highlight(vr, 12)
+
+
+## v6：缺金抖动的水平偏移量（正弦衰减；t 从 SHAKE_DUR 递减到 0）
+func _shake_offset(control_id: String) -> float:
+	if _shake_t <= 0.0 or _shake_id != control_id:
+		return 0.0
+	return sin(_shake_t * 48.0) * 4.5 * (_shake_t / SHAKE_DUR)
+
+
+func _is_shaking(control_id: String) -> bool:
+	return _shake_t > 0.0 and _shake_id == control_id
+
+
+## 抖动中的控件红边高光
+func _draw_shake_highlight(rect: Rect2, radius: int) -> void:
+	var k: float = clampf(_shake_t / SHAKE_DUR, 0.0, 1.0)
+	var red: Color = Color(1.0, 0.32, 0.36)
+	draw_style_box(_make_sb(Color(0, 0, 0, 0), Color(red.r, red.g, red.b, 0.92 * k * _cur_alpha), radius, 2, Color(red.r, red.g, red.b, 0.32 * k * _cur_alpha), 8, Vector2(0, 0)), rect)
 
 
 ## 读取 UI 主题状态上浮量（保持与 UI.state_colors 一致）
@@ -1855,6 +2260,14 @@ func _tower_key(t: Dictionary) -> String:
 		if t.has(k) and Data.TOWERS.has(str(t[k])):
 			return str(t[k])
 	return "neutrophil"
+
+
+## 当前选中的是否为光环塔（树突细胞）：光环塔不显示/不响应索敌优先级切换
+func _selected_is_aura() -> bool:
+	if selected_tower.is_empty():
+		return false
+	var key: String = _tower_key(selected_tower)
+	return str(Data.TOWERS.get(key, {}).get("shape", "")) == "aura"
 
 
 func _hovered_branch_index() -> int:
@@ -2235,9 +2648,50 @@ func _draw_selected_panel() -> void:
 	else:
 		_draw_maxed_label(col)
 
+	if not is_aura:
+		_draw_target_button(t)
 	_draw_sell_button(t)
 	_cur_alpha = 1.0
 	draw_set_transform(Vector2.ZERO)
+
+
+## v6：索敌优先级切换胶囊（非光环塔）：左侧策略色圆点 +「目标:最前」+ 右侧 [T] 角标；
+## 悬停时在面板下方展示一行策略说明。命中矩形始终是 selected_target_rect()。
+func _draw_target_button(t: Dictionary) -> void:
+	var rect: Rect2 = selected_target_rect()
+	var hovered: bool = _hover_id == "target_mode"
+	var mode: String = str(t.get("target_mode", "first"))
+	if not Data.TARGET_PRIORITIES.has(mode):
+		mode = Data.TARGET_PRIORITIES[0]
+	var mcol: Color = Data.target_priority_color(mode)
+	var state: String = _btn_state("target_mode", hovered)
+	var vr: Rect2 = rect
+	if state == "pressed":
+		vr.position.y += UI.PRESS_SINK
+	elif hovered:
+		vr.position.y -= 1.0
+	_chip(vr, mcol, false, hovered, hovered, 9)
+	# 左侧策略色圆点（带柔光底）
+	var dot := Vector2(vr.position.x + 12.0, vr.position.y + vr.size.y * 0.5)
+	draw_circle(dot, 4.4, _a(mcol, 0.26))
+	draw_circle(dot, 2.7, mcol)
+	# 主文案
+	var label: String = "目标:" + Data.target_priority_name(mode)
+	var hk: String = "[T]"
+	var hk_w: float = _text_w(hk, 9)
+	_draw_text_fit(Vector2(vr.position.x + 21.0, vr.position.y + vr.size.y * 0.5 + 3.5), label, 11, Color(0.94, 0.98, 1.0, 0.97), vr.size.x - 21.0 - hk_w - 14.0, true)
+	_text_right(vr.end.x - 7.0, vr.position.y + vr.size.y * 0.5 + 3.0, hk, 9, UI.a(mcol, 0.90), true)
+	# 悬停：面板下方显示简短策略说明
+	if hovered:
+		var desc: String = Data.target_priority_desc(mode)
+		var dfs: int = 10
+		var dw: float = _text_w(desc, dfs) + 24.0
+		var pr: Rect2 = selected_panel_rect()
+		var dr := Rect2(pr.end.x - dw, pr.end.y + 4.0, dw, 24.0)
+		draw_style_box(_make_sb(Color(0, 0, 0, 0), Color(0, 0, 0, 0), 8, 0, _a(mcol, 0.22), 8, Vector2(0, 1)), dr)
+		draw_style_box(_make_sb(Color(0.035, 0.055, 0.105, 0.96 * _cur_alpha), _a(mcol, 0.80), 8, 1, Color(0, 0, 0, 0.32 * _cur_alpha), 4, Vector2(0, 2)), dr)
+		draw_circle(Vector2(dr.position.x + 12.0, dr.position.y + 12.0), 2.4, mcol)
+		_text_left_mid(dr.position.x + 19.0, dr.position.y + 12.0, desc, dfs, Color(0.93, 0.97, 1.0, 0.97))
 
 
 func branch_hotkey_text(index: int) -> String:
@@ -2270,13 +2724,17 @@ func _draw_branch_button(index: int, key: String, col: Color, acc: Color, t: Dic
 	var rect: Rect2 = selected_branch_rect(index)
 	if index < 0 or index >= branches.size():
 		return
+	var branch_id: String = "branch_%d" % index
+	rect.position.x += _shake_offset(branch_id)
 	var b: Dictionary = branches[index]
 	var bkey: String = str(b.get("key", ""))
-	var hovered: bool = _hover_id == ("branch_%d" % index)
+	var hovered: bool = _hover_id == branch_id
 	var cost: int = _upgrade_cost_for(t, key, bkey, 0)
 	var afford: bool = cost >= 0 and int(game.gold) >= cost
-	var state: String = _btn_state("branch_%d" % index, hovered, not afford)
+	var state: String = _btn_state(branch_id, hovered, not afford)
 	var vr: Rect2 = _draw_tinted_button(rect, state, acc, 10)
+	if _is_shaking(branch_id):
+		_draw_shake_highlight(vr, 10)
 	var cx: float = vr.position.x + vr.size.x * 0.5
 	var title: String = branch_button_title(index, str(b.get("name", bkey)))
 	var title_col: Color = Color(0.62, 0.68, 0.78, 0.85) if not afford else (acc.lerp(Color(1, 1, 1, 1), 0.30) if (hovered or state == "pressed") else Color(0.96, 0.99, 1.0))
@@ -2292,11 +2750,14 @@ func _draw_branch_button(index: int, key: String, col: Color, acc: Color, t: Dic
 
 func _draw_upgrade_button(key: String, branch_key: String, t: Dictionary) -> void:
 	var rect: Rect2 = selected_upgrade_rect()
+	rect.position.x += _shake_offset("upgrade")
 	var hovered: bool = _hover_id == "upgrade"
 	var cost: int = _upgrade_cost_for(t, key, branch_key, 1)
 	var afford: bool = cost >= 0 and int(game.gold) >= cost
 	var state: String = _btn_state("upgrade", hovered, not afford)
 	var vr: Rect2 = _glass_button(rect, state, "primary" if afford else "default", 10)
+	if _is_shaking("upgrade"):
+		_draw_shake_highlight(vr, 10)
 	var cx: float = vr.position.x + vr.size.x * 0.5
 	var fitted_lbl: Array = _fit_text(upgrade_button_label(cost), 12, vr.size.x - 10.0)
 	var ltxt: String = str(fitted_lbl[0])
@@ -2610,7 +3071,7 @@ func _draw_menu() -> void:
 
 	# 下方操作提示（精简为三行，不遮挡按钮）
 	var hint_col: Color = UI.a(pal.text_dim, 0.92)
-	_draw_text_fit_center(cx, 492, "左键放塔 · 点已放置的塔升级/出售 · 1-6 切换塔 · 空格 召唤 · F 倍速 · P 暂停 · M 静音", 11, hint_col, 820.0)
+	_draw_text_fit_center(cx, 492, MENU_HOTKEY_HINT, 11, hint_col, 820.0)
 	_draw_text_fit_center(cx, 514, "12 波入侵 · 超级细菌首领 · 树突细胞提供光环强化 · 防御塔 Lv.2 可选分支升级", 11, hint_col, 820.0)
 	_glass_panel(Rect2(cx - 238.0, 531.0, 476.0, 23.0), {"radius": 12, "level": 1, "accent": pal.accent, "glow": false})
 	_draw_text_fit_center(cx, 547, "按 空格 或 点击「开始防御」进入战场 · 器官失守即失败", 10, UI.a(UI.C.text_sub, 0.95), 456.0)
@@ -2800,7 +3261,7 @@ func _draw_pause_overlay() -> void:
 	_draw_action_button(PAUSE_RESUME_RECT, "继续 (P)", _hover_id == "resume", true, 19, "resume", "play")
 	_draw_action_button(PAUSE_RESTART_RECT, "重新开始", _hover_id == "pause_restart", false, 19, "pause_restart", "restart")
 	_draw_action_button(PAUSE_BACK_RECT, "返回标题", _hover_id == "pause_back", false, 19, "pause_back", "home")
-	_text_center(cx, py + 300, "P / Esc 继续 · F 切换倍速 · U 升级 · S 出售", 11, UI.a(UI.C.text_dim, 0.86))
+	_draw_text_fit_center(cx, py + 300, PAUSE_HOTKEY_HINT, 11, UI.a(UI.C.text_dim, 0.86), PAUSE_PANEL_RECT.size.x - 40.0)
 	draw_set_transform(Vector2.ZERO)
 	_cur_alpha = 1.0
 

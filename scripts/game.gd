@@ -367,16 +367,30 @@ func update(delta: float) -> void:
 			if _find_enemy(e) < 0:
 				continue
 			var dps: float = 0.0
+			var src = null
+			var top_dps: float = 0.0
 			if e.poison_timer > 0.0:
 				dps += e.poison_dps
+				if e.poison_dps > top_dps:
+					top_dps = e.poison_dps
+					src = e.get("poison_source", null)
 			if e.burn_timer > 0.0:
 				dps += e.burn_dps
+				if e.burn_dps > top_dps:
+					top_dps = e.burn_dps
+					src = e.get("burn_source", null)
 			if not zones.is_empty() and not _is_flying(e.kind):
 				for z in zones:
 					if e.pos.distance_to(z.pos) <= z.radius:
 						dps += z.dps
+						if z.dps > top_dps:
+							top_dps = z.dps
+							src = z.get("source", null)
 			if dps > 0.0:
-				_damage(e, dps * Data.DOT_TICK, null, true)
+				# 击杀归属：来源塔仍在场才计入，已卖则传 null（不报错、不归属）
+				if not (src is Dictionary) or _find_tower(src) < 0:
+					src = null
+				_damage(e, dps * Data.DOT_TICK, src, true)
 
 	# ④ 塔攻击
 	for t in towers:
@@ -390,7 +404,7 @@ func update(delta: float) -> void:
 			continue
 		var eff: Dictionary = tower_effective_stats(t)
 		var attack_range: float = float(eff.range)
-		var target: Dictionary = _find_target(t.pos, attack_range, t.type == "killer_t")
+		var target: Dictionary = _find_target(t.pos, attack_range, t.type == "killer_t", str(t.get("target_mode", "first")))
 		if target.is_empty():
 			continue
 		t.aim_angle = (target.pos - t.pos).angle()
@@ -638,6 +652,8 @@ func _spawn_from_queue(kind: String) -> void:
 	var cell: Vector2i = map.entry
 	var pos: Vector2 = Data.cell_center(cell)
 	var shield: float = float(def.get("shield", 0.0))
+	if wave > Data.TOTAL_WAVES and shield > 0.0:
+		shield *= pow(Data.ENDLESS_SHIELD_GROWTH, float(wave - Data.TOTAL_WAVES))
 	var flying: bool = _is_flying(kind)
 	var target_cell: Vector2i = cell if flying else _next_hop(cell)
 	var remaining: float = pos.distance_to(Data.cell_center(map.exit)) / Data.GRID if flying else _flow_dist(cell)
@@ -702,6 +718,8 @@ func _summon_children(parent: Dictionary, kind: String, count: int, hp_ratio: fl
 	var child_speed: float = float(child_def.speed) * (1.0 + Data.ENEMY_SPEED_PER_WAVE * float(wave - 1)) * float(child_mdef.get("speed_mult", 1.0)) * speed_mult
 	var child_reward: int = int(round(float(child_def.reward) * float(map.gold_mult) * float(difficulty.reward_mult)))
 	var child_shield: float = float(child_def.get("shield", 0.0))
+	if wave > Data.TOTAL_WAVES and child_shield > 0.0:
+		child_shield *= pow(Data.ENDLESS_SHIELD_GROWTH, float(wave - Data.TOTAL_WAVES))
 	var child_sprint_cd: float = float(child_def.sprint.cd) if child_def.has("sprint") else 0.0
 	var step: float = TAU / float(maxi(1, count))
 	var parent_cell: Vector2i = parent.cell
@@ -1187,6 +1205,7 @@ func try_place_tower(pos: Vector2, type_key: String) -> bool:
 		"kills": 0,
 		"aim_angle": 0.0,
 		"fire_flash": 0.0,
+		"target_mode": "first",
 	}
 	towers.append(tower)
 	gold -= int(def.cost)
@@ -1195,6 +1214,30 @@ func try_place_tower(pos: Vector2, type_key: String) -> bool:
 	event.emit("place", {"pos": center, "type": type_key})
 	sfx.emit("place")
 	return true
+
+
+## 设置单塔索敌优先级（光环塔不可设置）。成功返回 true。
+func set_tower_target_mode(tower: Dictionary, mode_key: String) -> bool:
+	if tower.is_empty() or _find_tower(tower) < 0:
+		return false
+	var type_key: String = str(tower.get("type", ""))
+	if not Data.TOWERS.has(type_key) or str(Data.TOWERS[type_key].shape) == "aura":
+		return false
+	if not Data.TARGET_PRIORITIES.has(mode_key):
+		return false
+	tower["target_mode"] = mode_key
+	event.emit("target_mode", {"pos": tower.pos, "mode": mode_key})
+	sfx.emit("select")
+	return true
+
+
+## 按 Data.TARGET_PRIORITIES 循环切换索敌优先级；失败返回空串。
+func cycle_tower_target_mode(tower: Dictionary) -> String:
+	var cur: String = str(tower.get("target_mode", "first")) if not tower.is_empty() else "first"
+	var nxt: String = Data.next_target_priority(cur)
+	if set_tower_target_mode(tower, nxt):
+		return nxt
+	return ""
 
 
 func tower_at(pos: Vector2):
@@ -1348,7 +1391,7 @@ func tower_effective_stats(tower: Dictionary) -> Dictionary:
 
 
 # ── 塔攻击 ──────────────────────────────────────────────
-func _find_target(pos: Vector2, attack_range: float, prefer_boss: bool) -> Dictionary:
+func _find_target(pos: Vector2, attack_range: float, prefer_boss: bool, target_mode: String = "first") -> Dictionary:
 	var best: Dictionary = {}
 	var best_remaining: float = INF
 	var best_progress: float = -INF
@@ -1367,9 +1410,51 @@ func _find_target(pos: Vector2, attack_range: float, prefer_boss: bool) -> Dicti
 				best_boss = e
 				best_boss_remaining = e.remaining
 				best_boss_progress = e.progress
-	if not best_boss.is_empty():
-		return best_boss
-	return best
+	if target_mode == "first" or not Data.TARGET_PRIORITIES.has(target_mode):
+		if not best_boss.is_empty():
+			return best_boss
+		return best
+	# 非 "first" 模式：每次选中都用同一排序键，平手回退到最靠前（remaining 小 / progress 大）
+	var picked: Dictionary = {}
+	for e in enemies:
+		if pos.distance_to(e.pos) > attack_range:
+			continue
+		if picked.is_empty():
+			picked = e
+			continue
+		var better: bool = false
+		match target_mode:
+			"strong":
+				var v_e: float = float(e.hp) + float(e.shield)
+				var v_p: float = float(picked.hp) + float(picked.shield)
+				if v_e > v_p:
+					better = true
+				elif v_e == v_p:
+					better = _target_earlier(e, picked)
+			"weak":
+				var r_e: float = float(e.hp) / maxf(float(e.max_hp), 0.001)
+				var r_p: float = float(picked.hp) / maxf(float(picked.max_hp), 0.001)
+				if r_e < r_p:
+					better = true
+				elif r_e == r_p:
+					better = _target_earlier(e, picked)
+			"flying":
+				var f_e: bool = _is_flying(str(e.kind))
+				var f_p: bool = _is_flying(str(picked.kind))
+				if f_e != f_p:
+					better = f_e
+				else:
+					better = _target_earlier(e, picked)
+		if better:
+			picked = e
+	return picked
+
+
+## 索敌平手规则：remaining 更小（更靠近出口）优先；相同则 progress 更大优先。
+func _target_earlier(a: Dictionary, b: Dictionary) -> bool:
+	if a.remaining != b.remaining:
+		return a.remaining < b.remaining
+	return a.progress > b.progress
 
 
 func _emit_shot(tower: Dictionary, branch: String, shape: String, targets: Array, color: Color, burst: int, extra: Dictionary = {}) -> void:
@@ -1398,6 +1483,8 @@ func _fire_tower(tower: Dictionary, target: Dictionary, eff: Dictionary) -> void
 	var color: Color = def.color
 	var base_dmg: float = float(eff.damage)
 	var eff_range: float = float(eff.range)
+	# 光环增伤同样作用于持续伤害（无光环时为 1.0）
+	var aura_dmg_mult: float = float(eff.damage) / float(tower.damage) if float(tower.damage) > 0.0 else 1.0
 
 	match shape:
 		"single":
@@ -1445,9 +1532,11 @@ func _fire_tower(tower: Dictionary, target: Dictionary, eff: Dictionary) -> void
 			var sdmg: float = base_dmg
 			if Data.ENEMIES[target.kind].is_boss:
 				sdmg *= float(cfg.get("boss_bonus", 1.0))
+			var is_exec: bool = false
 			if cfg.has("execute_threshold") and target.hp / target.max_hp <= float(cfg.execute_threshold):
 				sdmg *= float(cfg.execute_mult)
-			_damage(target, sdmg, tower)
+				is_exec = true
+			_damage(target, sdmg, tower, false, is_exec)
 		"splash":
 			shot_targets = [target.pos]
 			_emit_shot(tower, branch, shot_shape, shot_targets, color, burst_n)
@@ -1469,17 +1558,38 @@ func _fire_tower(tower: Dictionary, target: Dictionary, eff: Dictionary) -> void
 				he.slow_factor = maxf(he.slow_factor if he.slow_timer > 0.0 else 0.0, float(cfg.slow_factor))
 				if cfg.has("poison_dps"):
 					he.poison_timer = maxf(he.poison_timer, float(cfg.poison_time))
-					he.poison_dps = maxf(he.poison_dps if he.poison_timer > 0.0 else 0.0, float(cfg.poison_dps))
+					he.poison_dps = maxf(he.poison_dps if he.poison_timer > 0.0 else 0.0, float(cfg.poison_dps) * aura_dmg_mult)
+					he["poison_source"] = tower
 			if cfg.has("pool_radius"):
-				zones.append({
-					"pos": center,
-					"radius": float(cfg.pool_radius),
-					"ttl": float(cfg.pool_duration),
-					"ttl_max": float(cfg.pool_duration),
-					"kind": "pool",
-					"color": Color(0.55, 1.0, 0.35, 1.0),
-					"dps": float(cfg.pool_dps),
-				})
+				var pool_radius: float = float(cfg.pool_radius)
+				var pool_duration: float = float(cfg.pool_duration)
+				var eff_pool_dps: float = float(cfg.pool_dps) * aura_dmg_mult
+				var near_pools: Array = []
+				for z in zones:
+					if str(z.get("kind", "")) == "pool" and z.pos.distance_to(center) <= Data.POOL_OVERLAP_DIST:
+						near_pools.append(z)
+				if near_pools.size() >= Data.MAX_OVERLAP_POOLS:
+					# 叠加已达上限：不新增，只刷新 TTL 最短的池子
+					var oldest: Dictionary = near_pools[0]
+					for zp in near_pools:
+						if float(zp.ttl) < float(oldest.ttl):
+							oldest = zp
+					oldest["ttl"] = pool_duration
+					oldest["ttl_max"] = pool_duration
+					oldest["dps"] = maxf(float(oldest.dps), eff_pool_dps)
+					oldest["radius"] = maxf(float(oldest.radius), pool_radius)
+					oldest["source"] = tower
+				else:
+					zones.append({
+						"pos": center,
+						"radius": pool_radius,
+						"ttl": pool_duration,
+						"ttl_max": pool_duration,
+						"kind": "pool",
+						"color": Color(0.55, 1.0, 0.35, 1.0),
+						"dps": eff_pool_dps,
+						"source": tower,
+					})
 			for de in hit:
 				if _find_enemy(de) >= 0:
 					_damage(de, base_dmg, tower)
@@ -1513,7 +1623,8 @@ func _fire_tower(tower: Dictionary, target: Dictionary, eff: Dictionary) -> void
 					he.slow_factor = maxf(he.slow_factor if he.slow_timer > 0.0 else 0.0, float(cfg.slow_factor))
 				if cfg.has("burn_dps"):
 					he.burn_timer = maxf(he.burn_timer, float(cfg.burn_time))
-					he.burn_dps = maxf(he.burn_dps if he.burn_timer > 0.0 else 0.0, float(cfg.burn_dps))
+					he.burn_dps = maxf(he.burn_dps if he.burn_timer > 0.0 else 0.0, float(cfg.burn_dps) * aura_dmg_mult)
+					he["burn_source"] = tower
 				_damage(he, base_dmg, tower)
 		"chain":
 			var hit_list: Array = [target]
@@ -1554,7 +1665,7 @@ func _fire_tower(tower: Dictionary, target: Dictionary, eff: Dictionary) -> void
 
 
 # ── 统一伤害函数 ────────────────────────────────────────
-func _damage(enemy: Dictionary, amount: float, tower, silent: bool = false) -> void:
+func _damage(enemy: Dictionary, amount: float, tower, silent: bool = false, is_execute: bool = false) -> void:
 	if _find_enemy(enemy) < 0:
 		return
 	var mut_key: String = str(enemy.get("mutation", ""))
@@ -1584,7 +1695,15 @@ func _damage(enemy: Dictionary, amount: float, tower, silent: bool = false) -> v
 	var def: Dictionary = Data.ENEMIES[enemy.kind]
 	if not silent:
 		sfx.emit("hit")
-		event.emit("hit", {"pos": enemy.pos, "amount": absorbed + amount, "color": def.color})
+		event.emit("hit", {
+			"pos": enemy.pos,
+			"amount": absorbed + amount,
+			"color": def.color,
+			"heavy": (absorbed + amount) >= Data.HEAVY_HIT_THRESHOLD or is_execute,
+			"execute": is_execute,
+		})
+		if is_execute:
+			sfx.emit(Data.EXECUTE_SFX)
 	# Boss 召唤阈值
 	if enemy.hp > 0.0 and def.has("summon"):
 		var summons: Array = def.summon
@@ -1600,7 +1719,6 @@ func _damage(enemy: Dictionary, amount: float, tower, silent: bool = false) -> v
 		gold += rwd
 		stats.gold_earned += rwd
 		stats.kills += 1
-		score += rwd * Data.SCORE_PER_GOLD
 		if tower != null:
 			tower.kills += 1
 		# 连击：距上次击杀 ≤ COMBO_WINDOW 秒则递增
@@ -1611,11 +1729,16 @@ func _damage(enemy: Dictionary, amount: float, tower, silent: bool = false) -> v
 		_combo_timer = Data.COMBO_WINDOW
 		if combo > int(stats.get("max_combo", 0)):
 			stats["max_combo"] = combo
-		event.emit("kill", {"pos": enemy.pos, "kind": enemy.kind, "reward": enemy.reward, "gold": rwd})
+		var cmult: float = Data.combo_score_mult(combo)
+		score += int(round(float(rwd * Data.SCORE_PER_GOLD) * cmult))
+		event.emit("kill", {"pos": enemy.pos, "kind": enemy.kind, "reward": enemy.reward, "gold": rwd, "combo": combo, "combo_mult": cmult})
 		if bool(def.is_boss):
 			sfx.emit("boss_kill")
 		else:
 			sfx.emit("kill")
+		if Data.is_combo_milestone(combo):
+			event.emit("combo_milestone", {"combo": combo, "mult": cmult, "pos": enemy.pos})
+			sfx.emit(Data.COMBO_SFX)
 		if def.has("split"):
 			var sp: Dictionary = def.split
 			var split_count: int = int(sp.count)

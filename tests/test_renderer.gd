@@ -6,6 +6,7 @@ extends SceneTree
 ## 6 种塔（含 nk flame/frost、dendritic empower/haste 与光环连线）、
 ## 飞行敌人 aerosol/phage、灼烧/护盾/减速/中毒/易伤/狂暴、cone 扇形特效、
 ## 全部旧事件、boss_spawn/enrage/首领击破、预览各 reason、脏数据、game=null。
+## v6：hit(heavy/execute) 分级打击感、combo_milestone 演出、target_mode 反馈与塔角标、boss_skill 荧光脉冲。
 
 const Data := preload("res://scripts/data.gd")
 const RendererScript := preload("res://scripts/renderer.gd")
@@ -330,11 +331,12 @@ class MockGame extends RefCounted:
 				z.ttl = maxf(0.0, float(z.ttl) - dt)
 
 
-enum Phase { PETRI_MENU, PETRI_PLAY, VESSEL_MENU, VESSEL_PLAY, MARROW_MENU, MARROW_PLAY, LYMPH_MENU, LYMPH_PLAY, DIRTY, ENDED, V4_PLAY, V5_PLAY }
+enum Phase { PETRI_MENU, PETRI_PLAY, VESSEL_MENU, VESSEL_PLAY, MARROW_MENU, MARROW_PLAY, LYMPH_MENU, LYMPH_PLAY, DIRTY, ENDED, V4_PLAY, V5_PLAY, V6_PLAY }
 
 const V4_START_FRAME := 86
 const V4_END_FRAME := 106
 const V5_END_FRAME := 122
+const V6_END_FRAME := 138
 
 var renderer
 var mock
@@ -654,6 +656,8 @@ func _process(delta: float) -> bool:
 			_v4_frame()
 		Phase.V5_PLAY:
 			_v5_frame()
+		Phase.V6_PLAY:
+			_v6_frame()
 
 	if phase == Phase.V4_PLAY and frames >= V4_END_FRAME:
 		_v4_checks()
@@ -662,6 +666,11 @@ func _process(delta: float) -> bool:
 
 	if phase == Phase.V5_PLAY and frames >= V5_END_FRAME:
 		_v5_checks()
+		_start_v6()
+		phase = Phase.V6_PLAY
+
+	if phase == Phase.V6_PLAY and frames >= V6_END_FRAME:
+		_v6_checks()
 		var avg_ms: float = _perf_sum_ms / float(maxi(_perf_n, 1))
 		print("[test] perf avg_ms=%.2f max_ms=%.2f samples=%d" % [avg_ms, _perf_max_ms, _perf_n])
 		print("[test] PASS frames=", frames, " fails=", fails)
@@ -1316,3 +1325,269 @@ func _v5_checks() -> void:
 	_check(c_long.g > c_long.r and c_short.r > c_short.g, "v5 preview colors unchanged")
 	# 主题令牌未被破坏
 	_check(Data.PALETTE.has("bg") and Data.PALETTE.has("accent"), "v5 palette intact")
+
+
+# ══════════════════════════════════════════════════════════
+# v6 新增覆盖：hit(heavy/execute) 打击感分级、combo_milestone 演出、
+# target_mode 反馈与塔角标（strong/weak/flying）、boss_skill 荧光脉冲与震动分级
+# ══════════════════════════════════════════════════════════
+
+func _drain_shake(r) -> void:
+	for i in range(12):
+		r._process(0.05)
+
+
+func _has_floater_text(r, txt: String) -> bool:
+	for fl in r._floaters:
+		if str(fl.get("text", "")) == txt:
+			return true
+	return false
+
+
+func _start_v6() -> void:
+	var r = renderer
+	mock.towers.clear()
+	mock.enemies.clear()
+	mock.zones.clear()
+	mock.set_map(0)
+	mock.state = "fighting"
+	mock.gold = 999
+	mock.health = 18
+	mock.wave = 7
+	mock.wave_mutation = ""
+	mock.wave_mutation_info = {}
+	mock.route_gold_bonus = 0.0
+	mock.auto_towers(_showcase_want(0))
+	_spawn_all()
+	# 索敌优先级：3 座非光环塔分别设 strong/weak/flying，1 座保持 first，光环塔带 strong 不应画角标
+	_tower_by_branch("neutrophil", "laser")["target_mode"] = "strong"
+	_tower_by_branch("macrophage", "pool")["target_mode"] = "weak"
+	_tower_by_branch("plasma", "storm")["target_mode"] = "flying"
+	_tower_by_branch("neutrophil", "burst")["target_mode"] = "first"
+	_tower_by_branch("dendritic", "empower")["target_mode"] = "strong"
+	r.hover_enabled = false
+	r.selected_tower = {}
+	r.build_type = "nk"
+	r.mouse_pos = Vector2(420, 250)
+	r.on_event("restart", {})
+	for i in range(8):
+		r._process(0.05)
+	_check(r._fade_alpha() == 0.0, "v6 fade drained at start")
+
+
+func _v6_frame() -> void:
+	var r = renderer
+	var f: int = frames - V5_END_FRAME
+	match f:
+		1:
+			# 塔角标：仅 3 座非光环且非 first 的塔绘制；光环塔与 first 不画
+			_check(r._bg_tex_source == "art" or r._bg_tex_source == "fallback", "v6 bg path preserved")
+			_check(r._target_badges_drawn.size() == 3, "v6 exactly 3 badges drawn: " + str(r._target_badges_drawn))
+			_check(r._target_badges_drawn.has("strong") and r._target_badges_drawn.has("weak") and r._target_badges_drawn.has("flying"), "v6 badge modes strong/weak/flying")
+			_check(not r._target_badges_drawn.has("first"), "v6 first mode has no badge")
+			_check(r._target_mode_badge_char("strong") == "硬" and r._target_mode_badge_char("weak") == "残" and r._target_mode_badge_char("flying") == "空", "v6 badge chars 硬/残/空")
+			_check(r._target_mode_badge_char("first") == "" and r._target_mode_badge_char("bogus") == "", "v6 badge char empty for first/unknown")
+			_check(r._font != null and r._font == load("res://fonts/NotoSansSC.otf"), "v6 badge font is builtin NotoSansSC")
+			_check(r.TARGET_BADGE_RADIUS == 7.5, "v6 badge radius 7.5")
+			# 连击文案格式化
+			_check(r._combo_milestone_text(10, 1.25) == "10 连击! ×1.25", "v6 combo text tier 10")
+			_check(r._combo_milestone_text(5, 1.1) == "5 连击! ×1.1", "v6 combo text tier 5")
+			_check(r._combo_milestone_text(3, 1.07) == "3 连击! ×1.07", "v6 combo text fallback mult")
+		2:
+			# target_mode 切换反馈：配色光环 + "目标: xx" 飘字（含未知 mode 安全回退）
+			var tp: Vector2 = _tower_by_branch("neutrophil", "laser").pos
+			var r0: int = r._rings.size()
+			var f0: int = r._floaters.size()
+			r.on_event("target_mode", {"pos": tp, "mode": "strong"})
+			r.on_event("target_mode", {"pos": tp, "mode": "weak"})
+			r.on_event("target_mode", {"pos": tp, "mode": "flying"})
+			r.on_event("target_mode", {"pos": tp, "mode": "bogus_xyz"})
+			_check(r._rings.size() >= r0 + 8, "v6 target_mode rings spawned")
+			_check(r._floaters.size() >= f0 + 4, "v6 target_mode floaters spawned")
+			var seen_texts: Dictionary = {}
+			for i in range(f0, r._floaters.size()):
+				var fl: Dictionary = r._floaters[i]
+				seen_texts[str(fl.get("text", ""))] = true
+			_check(seen_texts.has("目标: 最硬"), "v6 target_mode floater 最硬")
+			_check(seen_texts.has("目标: 残血"), "v6 target_mode floater 残血")
+			_check(seen_texts.has("目标: 对空"), "v6 target_mode floater 对空")
+			_check(seen_texts.has("目标: 最前"), "v6 target_mode unknown mode falls back to 最前")
+			var ring_cols: Array = []
+			for i in range(r0, r._rings.size()):
+				var rc: Color = r._rings[i].get("col", Color.BLACK)
+				ring_cols.append(rc)
+			_check(ring_cols.has(Data.target_priority_color("strong")), "v6 target_mode ring color strong")
+			_check(ring_cols.has(Data.target_priority_color("weak")), "v6 target_mode ring color weak")
+			_check(ring_cols.has(Data.target_priority_color("flying")), "v6 target_mode ring color flying")
+		3:
+			# 连击里程碑：青/金双飘字 + 扩散荧光环 + 环状星尘
+			var cpos: Vector2 = _tower_by_branch("plasma", "storm").pos + Vector2(0.0, -30.0)
+			var r0: int = r._rings.size()
+			var f0: int = r._floaters.size()
+			var p0: int = r._particles.size()
+			r.on_event("combo_milestone", {"combo": 10, "mult": 1.25, "pos": cpos})
+			_check(r._rings.size() >= r0 + 2, "v6 combo rings spawned")
+			_check(r._rings[r._rings.size() - 2].get("kind", "") == "combo", "v6 combo ring kind")
+			var text_hits: int = 0
+			var has_cyan := false
+			var has_gold := false
+			for i in range(f0, r._floaters.size()):
+				var fl: Dictionary = r._floaters[i]
+				if str(fl.get("text", "")) == "10 连击! ×1.25":
+					text_hits += 1
+					var fc: Color = fl.get("col", Color.BLACK)
+					if int(fl.get("size", 0)) >= 24 and float(fl.get("dur", 0.0)) >= 1.0:
+						if fc.r > 0.9 and fc.g > 0.65 and fc.b < 0.55:
+							has_gold = true
+						if fc.b > fc.r:
+							has_cyan = true
+			_check(text_hits == 2, "v6 combo text drawn twice (cyan underlay + gold main)")
+			_check(has_cyan and has_gold, "v6 combo neon cyan/gold floaters")
+			var new_p: int = r._particles.size() - p0
+			_check(new_p >= 20, "v6 combo ring stardust spawned: " + str(new_p))
+			var ring_ok: int = 0
+			for i in range(p0, r._particles.size()):
+				var pp: Dictionary = r._particles[i]
+				var dv: Vector2 = pp.p - cpos
+				var vv: Vector2 = pp.v
+				var dd: float = dv.length()
+				if dd > 15.0 and dd < 34.0 and dv.dot(vv) > 0.0:
+					ring_ok += 1
+			_check(ring_ok >= 20, "v6 combo stardust radial ring distribution: " + str(ring_ok))
+		4:
+			# 重击（非处决）：高初速碎屑 + 小环 + 轻度微震
+			_drain_shake(r)
+			var hp: Vector2 = mock.enemies[0].pos
+			var r0: int = r._rings.size()
+			var p0: int = r._particles.size()
+			r.on_event("hit", {"pos": hp, "amount": 120.0, "color": Data.TOWERS["killer_t"].color, "heavy": true})
+			_check(is_equal_approx(r._shake_amp, RendererScript.SHAKE_HEAVY_AMP), "v6 heavy hit shake amp: " + str(r._shake_amp))
+			_check(is_equal_approx(r._shake_dur, RendererScript.SHAKE_HEAVY_DUR), "v6 heavy hit shake dur")
+			_check(r._rings.size() >= r0 + 1, "v6 heavy hit small shockwave ring")
+			_check(r._particles.size() >= p0 + 10, "v6 heavy hit bright debris spawned")
+			var fast_n: int = 0
+			for i in range(p0, r._particles.size()):
+				var pv: Vector2 = r._particles[i].v
+				if pv.length() >= 140.0:
+					fast_n += 1
+			_check(fast_n >= 6, "v6 heavy hit high initial speed debris: " + str(fast_n))
+			_check(not _has_floater_text(r, "处决!"), "v6 heavy hit is not execute")
+		5:
+			# 处决：品红+琥珀金双环 + 十字斩 6~10 颗 + 金色 "处决!" + 重击级震动
+			_drain_shake(r)
+			var ep: Vector2 = mock.enemies[1].pos
+			var r0: int = r._rings.size()
+			var f0: int = r._floaters.size()
+			var p0: int = r._particles.size()
+			r.on_event("hit", {"pos": ep, "amount": 320.0, "color": Data.TOWERS["killer_t"].color, "heavy": true, "execute": true})
+			_check(is_equal_approx(r._shake_amp, RendererScript.SHAKE_EXECUTE_AMP), "v6 execute shake amp: " + str(r._shake_amp))
+			_check(is_equal_approx(r._shake_dur, RendererScript.SHAKE_EXECUTE_DUR), "v6 execute shake dur")
+			var has_mag := false
+			var has_amber := false
+			for i in range(r0, r._rings.size()):
+				var rc: Color = r._rings[i].get("col", Color.BLACK)
+				if rc.is_equal_approx(RendererScript.EXECUTE_MAGENTA):
+					has_mag = true
+				if rc.is_equal_approx(RendererScript.EXECUTE_AMBER):
+					has_amber = true
+			_check(has_mag and has_amber, "v6 execute dual shockwave rings magenta+amber")
+			var slash_n: int = 0
+			for i in range(p0, r._particles.size()):
+				if str(r._particles[i].get("shape", "")) == "slash":
+					slash_n += 1
+			_check(slash_n >= 6 and slash_n <= 10, "v6 execute slash particles 6~10: " + str(slash_n))
+			var ex_found := false
+			for i in range(f0, r._floaters.size()):
+				var fl: Dictionary = r._floaters[i]
+				if str(fl.get("text", "")) == "处决!":
+					var fc: Color = fl.get("col", Color.BLACK)
+					if int(fl.get("size", 0)) >= 26 and float(fl.get("dur", 0.0)) >= 0.95 and fc.r > 0.9 and fc.g > 0.6 and fc.b < 0.6:
+						ex_found = true
+			_check(ex_found, "v6 execute gold floater 处决! larger+longer")
+		6:
+			# Boss 技能：全屏级荧光脉冲环 + 原有前摇/暗角 + 震动分级（> 漏怪）
+			_drain_shake(r)
+			var bpos: Vector2 = mock.enemies[6].pos
+			var r0: int = r._rings.size()
+			var t0: int = r._telegraphs.size()
+			r.on_event("boss_skill", {"skill": "summon", "pos": bpos, "kind": "bacteria"})
+			var pulse_n: int = 0
+			var far_pulse := false
+			var pulse_cols_ok := true
+			for i in range(r0, r._rings.size()):
+				var rg: Dictionary = r._rings[i]
+				if str(rg.get("kind", "")) == "pulse":
+					pulse_n += 1
+					if float(rg.get("r1", 0.0)) >= 500.0 and float(rg.get("r1", 0.0)) <= 540.0:
+						far_pulse = true
+					var pc: Color = rg.get("col", Color.BLACK)
+					var is_mag: bool = pc.r > 0.9 and pc.b > 0.5 and pc.g < 0.5
+					var is_gold: bool = pc.r > 0.9 and pc.g > 0.65 and pc.b < 0.55
+					if not (is_mag or is_gold):
+						pulse_cols_ok = false
+			_check(pulse_n >= 2 and far_pulse, "v6 boss pulse rings reach ~520px")
+			_check(pulse_cols_ok, "v6 boss pulse magenta/gold")
+			_check(r._telegraphs.size() >= t0 + 4, "v6 boss summon telegraph preserved")
+			_check(r._boss_fx_t > 0.0, "v6 boss summon dim fx preserved")
+			_check(is_equal_approx(r._shake_amp, RendererScript.SHAKE_BOSS_SUMMON_AMP), "v6 boss summon shake amp: " + str(r._shake_amp))
+			_check(r._shake_amp > RendererScript.SHAKE_LEAK_AMP, "v6 boss summon shake > leak")
+		7:
+			# 震动分级全覆盖：处决 < 漏怪 < Boss 技能/登场 < Boss 击破
+			_drain_shake(r)
+			var bpos: Vector2 = mock.enemies[6].pos
+			r.on_event("boss_skill", {"skill": "enrage", "pos": bpos})
+			_check(is_equal_approx(r._shake_amp, RendererScript.SHAKE_BOSS_ENRAGE_AMP), "v6 boss enrage shake amp: " + str(r._shake_amp))
+			_check(r._shake_amp > RendererScript.SHAKE_BOSS_SUMMON_AMP and r._shake_amp < RendererScript.SHAKE_BOSS_KILL_AMP, "v6 enrage between summon and kill")
+			_drain_shake(r)
+			r.on_event("boss_spawn", {"pos": Data.cell_center(mock.map.get("entry", Vector2i(0, 5))), "id": 999})
+			_check(is_equal_approx(r._shake_amp, RendererScript.SHAKE_BOSS_SPAWN_AMP), "v6 boss spawn shake amp: " + str(r._shake_amp))
+			_check(r._shake_amp > RendererScript.SHAKE_LEAK_AMP and r._shake_amp < RendererScript.SHAKE_BOSS_KILL_AMP, "v6 spawn shake between leak and kill")
+			_drain_shake(r)
+			r.on_event("leak", {"leak": 1})
+			_check(is_equal_approx(r._shake_amp, RendererScript.SHAKE_LEAK_AMP), "v6 leak shake amp: " + str(r._shake_amp))
+			_check(r._shake_amp > RendererScript.SHAKE_EXECUTE_AMP, "v6 leak shake > execute")
+			_drain_shake(r)
+			r.on_event("kill", {"pos": bpos, "kind": "boss", "reward": 90})
+			_check(is_equal_approx(r._shake_amp, RendererScript.SHAKE_BOSS_KILL_AMP), "v6 boss kill shake amp: " + str(r._shake_amp))
+			_check(RendererScript.SHAKE_HEAVY_AMP < RendererScript.SHAKE_EXECUTE_AMP and RendererScript.SHAKE_EXECUTE_AMP < RendererScript.SHAKE_LEAK_AMP and RendererScript.SHAKE_LEAK_AMP < RendererScript.SHAKE_BOSS_SUMMON_AMP and RendererScript.SHAKE_BOSS_SUMMON_AMP < RendererScript.SHAKE_BOSS_SPAWN_AMP and RendererScript.SHAKE_BOSS_SPAWN_AMP < RendererScript.SHAKE_BOSS_ENRAGE_AMP and RendererScript.SHAKE_BOSS_ENRAGE_AMP < RendererScript.SHAKE_BOSS_KILL_AMP, "v6 shake tiers ordered heavy<execute<leak<boss")
+		8:
+			# 未知 mode / 光环塔带 mode 不画角标
+			_tower_by_branch("neutrophil", "burst")["target_mode"] = "weird"
+			_tower_by_branch("dendritic", "haste")["target_mode"] = "weak"
+		9:
+			_check(r._target_badges_drawn.size() == 3, "v6 weird mode / aura tower draw no extra badge: " + str(r._target_badges_drawn))
+			var tb: Dictionary = _tower_by_branch("neutrophil", "burst")
+			tb["target_mode"] = "first"
+			_tower_by_branch("dendritic", "haste").erase("target_mode")
+		10:
+			# 脏数据/缺省字段安全
+			r.on_event("combo_milestone", {})
+			r.on_event("target_mode", {})
+			r.on_event("hit", {"pos": Vector2(500, 300)})
+			r.on_event("hit", {"pos": Vector2(520, 300), "heavy": true})
+			r.on_event("boss_skill", {"skill": "unknown", "pos": Vector2.ZERO})
+			_check(r._rings.size() <= r.MAX_RINGS and r._particles.size() <= r.MAX_PARTICLES and r._floaters.size() <= r.MAX_FLOATERS, "v6 fx pools bounded")
+		11:
+			pass
+		12:
+			pass
+		13:
+			pass
+		14:
+			pass
+		15:
+			pass
+		16:
+			pass
+
+
+func _v6_checks() -> void:
+	var r = renderer
+	_check(r._fade_alpha() == 0.0, "v6 fade drained at end")
+	_check(r._target_badges_drawn.size() == 3, "v6 badges still drawn at end: " + str(r._target_badges_drawn))
+	_check(r._font != null and r._font == load("res://fonts/NotoSansSC.otf"), "v6 builtin font used at end")
+	_check(r._rings.size() <= r.MAX_RINGS and r._particles.size() <= r.MAX_PARTICLES and r._floaters.size() <= r.MAX_FLOATERS, "v6 fx pools bounded at end")
+	_check(not r._preview_capsule_drawn, "v6 capsule flag idle in battle")
+	# 旧契约/字段保持
+	_check(r._format_preview_stats({"valid": true, "delta_length": 3.2, "delta_bonus": 0.08}) == "路线 +3.2 格 · 击杀金币 +8%", "v6 preview format unchanged")
+	_check(Data.TARGET_PRIORITIES.size() == 4 and Data.target_priority_name("weak") == "残血", "v6 target priority data intact")
