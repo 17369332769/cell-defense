@@ -68,6 +68,11 @@ func _handle_left_click(pos: Vector2) -> void:
 		return
 	ui.selected_tower = {}
 	if not game.try_place_tower(pos, ui.selected_build_type):
+		if game.place_block_reason(pos, ui.selected_build_type) == "gold" and ui.has_method("notify_insufficient_gold"):
+			var cost: int = int(Data.TOWERS.get(ui.selected_build_type, {}).get("cost", 0))
+			var missing: int = maxi(0, cost - int(game.gold))
+			var card_idx: int = Data.TOWER_ORDER.find(ui.selected_build_type)
+			ui.notify_insufficient_gold("card_%d" % card_idx, missing, pos)
 		game.emit_sfx("error")
 
 func _handle_key(keycode: int) -> void:
@@ -95,6 +100,10 @@ func _handle_key(keycode: int) -> void:
 			# v4：选中塔快捷出售，由 ui.gd 实现
 			if _in_game() and not game.paused and not ui.selected_tower.is_empty() and ui.has_method("handle_key_sell"):
 				ui.handle_key_sell()
+		KEY_T:
+			# v6：选中非光环塔快捷循环切换索敌优先级，由 ui.gd 实现
+			if _in_game() and not game.paused and not ui.selected_tower.is_empty() and ui.has_method("handle_key_target_mode"):
+				ui.handle_key_target_mode()
 		KEY_R:
 			if game.state == "won" or game.state == "lost":
 				ui.request_restart()

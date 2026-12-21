@@ -690,6 +690,70 @@ const ROUTE_BONUS_MAX := 0.40        # 上限 +40%，防刷
 # 连击：两次击杀间隔 ≤ COMBO_WINDOW 秒算连击（统计最高连击 max_combo）
 const COMBO_WINDOW := 2.5
 
+# ── v6：单塔索敌优先级 / 连击阶梯与里程碑 / 打击感与无尽平衡 ────
+const TARGET_PRIORITIES: Array[String] = ["first", "strong", "weak", "flying"]
+const TARGET_PRIORITY_NAMES := {
+	"first": "最前",
+	"strong": "最硬",
+	"weak": "残血",
+	"flying": "对空",
+}
+const TARGET_PRIORITY_DESCS := {
+	"first": "优先最接近出口",
+	"strong": "优先血量+护盾最高",
+	"weak": "优先残血（配处决）",
+	"flying": "优先飞行敌人",
+}
+const TARGET_PRIORITY_COLORS := {
+	"first": Color(0.31, 0.89, 0.88, 1.0),   # 青
+	"strong": Color(1.0, 0.72, 0.30, 1.0),   # 琥珀橙
+	"weak": Color(1.0, 0.36, 0.54, 1.0),     # 品红
+	"flying": Color(0.56, 0.78, 1.0, 1.0),   # 亮天蓝
+}
+
+const COMBO_TIERS := [
+	{"min": 20, "mult": 1.50, "label": "×1.5"},
+	{"min": 10, "mult": 1.25, "label": "×1.25"},
+	{"min": 5, "mult": 1.10, "label": "×1.1"},
+]
+const COMBO_MILESTONES: Array[int] = [5, 10, 20, 30, 50]
+const COMBO_SFX := "combo"
+const EXECUTE_SFX := "execute"
+const HEAVY_HIT_THRESHOLD := 55.0   # 单次命中（含护盾吸收）>= 55 触发重击视觉反馈
+const MAX_OVERLAP_POOLS := 3        # 同一点附近最多叠加 3 个腐蚀池，防止无限叠层刷伤
+const POOL_OVERLAP_DIST := 32.0
+const ENDLESS_SHIELD_GROWTH := 1.10 # 无尽波次（wave > TOTAL_WAVES）护盾每波温和缩放
+
+static func next_target_priority(current: String) -> String:
+	var idx: int = TARGET_PRIORITIES.find(current)
+	if idx < 0:
+		return TARGET_PRIORITIES[0]
+	return TARGET_PRIORITIES[(idx + 1) % TARGET_PRIORITIES.size()]
+
+static func target_priority_name(key: String) -> String:
+	return str(TARGET_PRIORITY_NAMES.get(key, TARGET_PRIORITY_NAMES["first"]))
+
+static func target_priority_desc(key: String) -> String:
+	return str(TARGET_PRIORITY_DESCS.get(key, TARGET_PRIORITY_DESCS["first"]))
+
+static func target_priority_color(key: String) -> Color:
+	return TARGET_PRIORITY_COLORS.get(key, TARGET_PRIORITY_COLORS["first"])
+
+static func combo_score_mult(c: int) -> float:
+	for tier in COMBO_TIERS:
+		if c >= int(tier["min"]):
+			return float(tier["mult"])
+	return 1.0
+
+static func combo_tier_label(c: int) -> String:
+	for tier in COMBO_TIERS:
+		if c >= int(tier["min"]):
+			return str(tier["label"])
+	return ""
+
+static func is_combo_milestone(c: int) -> bool:
+	return COMBO_MILESTONES.has(c)
+
 # ── 病原体变异表（v4）─────────────────────────────────
 # 每条变异字段：
 #   key/name/icon/color/short/desc/counter —— 展示用（icon 是给渲染器/UI 画标记的 key；
