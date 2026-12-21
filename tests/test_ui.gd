@@ -1,0 +1,1900 @@
+extends SceneTree
+## 细胞阵地 v3 —— UI 层自测（不依赖 game.gd，使用内置 MockGame）
+## 运行：godot --headless --path "/Users/czy/Desktop/细胞阵地" --script res://tests/test_ui.gd
+## 全过 quit(0)，失败 quit(1)。
+
+const Data := preload("res://scripts/data.gd")
+const UIScript := preload("res://scripts/ui.gd")
+
+# ── 内部模拟玩法核心（按 v3 UI 契约实现字段与方法）──────
+class MockGame extends RefCounted:
+	const Data := preload("res://scripts/data.gd")
+
+	var state: String = "menu"            # menu | ready | fighting | won | lost
+	var paused: bool = false
+	var speed: float = 1.0
+	var gold: int = int(Data.MAPS[0]["start_gold"])
+	var health: int = Data.MAX_HEALTH
+	var wave: int = 0
+	var map_index: int = 0
+	var map: Dictionary = Data.MAPS[0]
+	var difficulty_index: int = 1
+	var difficulty: Dictionary = Data.DIFFICULTIES[1]
+	var mode: String = "normal"           # normal | endless
+	var score: int = 0
+	var rating_stars: int = 0
+	var rating_grade: String = ""
+	var result: Dictionary = {}
+	var highscores: Dictionary = {}
+	var ready_timer: float = Data.AUTO_WAVE_DELAY
+	var stats: Dictionary = {"kills": 0, "gold_earned": 0, "towers_built": 0, "damage_dealt": 0.0, "leaks": 0}
+	var towers: Array = []
+	var enemies: Array = []
+	var selected_tower: Dictionary = {}
+
+	# 记录调用
+	var sfx: Array = []
+	var calls: Array = []
+	var next_wave_ok: bool = true
+	var upgrade_ok: bool = true
+	var sell_ok: bool = true
+
+	func emit_sfx(sound_name: String) -> void:
+		sfx.append(sound_name)
+
+	func select_map(index: int) -> void:
+		calls.append("select_map:%d" % index)
+		if state != "menu":
+			return
+		if index < 0 or index >= Data.MAPS.size():
+			return
+		map_index = index
+		map = Data.MAPS[index]
+
+	func select_difficulty(index: int) -> void:
+		calls.append("select_difficulty:%d" % index)
+		if state != "menu":
+			return
+		if index < 0 or index >= Data.DIFFICULTIES.size():
+			return
+		difficulty_index = index
+		difficulty = Data.DIFFICULTIES[index]
+
+	func select_mode(mode_str: String) -> void:
+		calls.append("select_mode:%s" % mode_str)
+		if state != "menu":
+			return
+		if mode_str == "normal" or mode_str == "endless":
+			mode = mode_str
+
+	func back_to_menu() -> void:
+		calls.append("back_to_menu")
+		state = "menu"
+		paused = false
+		selected_tower = {}
+		result = {}
+
+	func _reset_round() -> void:
+		paused = false
+		speed = 1.0
+		wave = 0
+		ready_timer = Data.AUTO_WAVE_DELAY
+		towers.clear()
+		enemies.clear()
+		selected_tower = {}
+		score = 0
+		rating_stars = 0
+		rating_grade = ""
+		result = {}
+		stats = {"kills": 0, "gold_earned": 0, "towers_built": 0, "damage_dealt": 0.0, "leaks": 0}
+
+	func _start_gold() -> int:
+		return int(map.get("start_gold", 150)) + int(difficulty.get("gold_add", 0))
+
+	func start_game(_p_map_index: int = -1) -> void:
+		calls.append("start_game")
+		if _p_map_index >= 0 and _p_map_index < Data.MAPS.size():
+			map_index = _p_map_index
+			map = Data.MAPS[_p_map_index]
+		state = "ready"
+		_reset_round()
+		gold = _start_gold()
+		health = Data.MAX_HEALTH
+
+	func restart() -> void:
+		calls.append("restart")
+		state = "ready"
+		_reset_round()
+		gold = _start_gold()
+		health = Data.MAX_HEALTH
+
+	func call_next_wave() -> bool:
+		calls.append("call_next_wave")
+		if state != "ready":
+			return false
+		if not next_wave_ok:
+			return false
+		wave += 1
+		state = "fighting"
+		ready_timer = 0.0
+		return true
+
+	func tower_upgrade_cost(tower: Dictionary, branch_key: String = "") -> int:
+		if tower.is_empty() or not Data.TOWERS.has(str(tower.get("type", ""))):
+			return -1
+		var type_key: String = str(tower["type"])
+		var lv: int = int(tower.get("level", 1))
+		if lv == 1:
+			var b: Dictionary = Data.tower_branch(type_key, branch_key)
+			if b.is_empty():
+				return -1
+			return int(b["upgrade_cost"][0])
+		if lv == 2:
+			var bk: String = branch_key if branch_key != "" else str(tower.get("branch", ""))
+			var b2: Dictionary = Data.tower_branch(type_key, bk)
+			if b2.is_empty():
+				return -1
+			return int(b2["upgrade_cost"][1])
+		return -1
+
+	func upgrade_tower(tower: Dictionary, branch_key: String = "") -> bool:
+		calls.append("upgrade_tower:%s" % branch_key)
+		var found: bool = false
+		for t in towers:
+			if is_same(t, tower):
+				found = true
+				break
+		if not found:
+			return false
+		var type_key: String = str(tower.get("type", ""))
+		var lv: int = int(tower.get("level", 1))
+		var bk: String = ""
+		if lv == 1:
+			bk = branch_key
+			if Data.tower_branch(type_key, bk).is_empty():
+				return false
+		elif lv == 2:
+			bk = str(tower.get("branch", ""))
+			if branch_key != "" and branch_key != bk:
+				return false
+		else:
+			return false
+		var cost: int = tower_upgrade_cost(tower, bk)
+		if cost < 0 or gold < cost or not upgrade_ok:
+			return false
+		gold -= cost
+		tower["level"] = lv + 1
+		tower["branch"] = bk
+		tower["spent"] = int(tower.get("spent", 0)) + cost
+		var cfg: Dictionary = Data.tower_config(type_key, lv + 1, bk)
+		tower["damage"] = float(cfg.get("damage", tower.get("damage", 0.0)))
+		tower["range"] = float(cfg.get("range", tower.get("range", 0.0)))
+		tower["cooldown_max"] = float(cfg.get("cooldown", tower.get("cooldown_max", 1.0)))
+		return true
+
+	func tower_sell_value(tower: Dictionary) -> int:
+		return int(round(float(tower.get("spent", Data.TOWERS[tower["type"]]["cost"])) * Data.SELL_REFUND_RATIO))
+
+	func sell_tower(tower: Dictionary) -> bool:
+		calls.append("sell_tower")
+		for i in range(towers.size()):
+			if is_same(towers[i], tower):
+				if not sell_ok:
+					return false
+				gold += tower_sell_value(tower)
+				towers.remove_at(i)
+				return true
+		return false
+
+	func tower_stats(type_key: String, level: int, branch_key: String = "") -> Dictionary:
+		if not Data.TOWERS.has(type_key):
+			return {}
+		var cfg: Dictionary = Data.tower_config(type_key, maxi(1, level), branch_key)
+		return {
+			"damage": float(cfg.get("damage", 0.0)),
+			"cooldown": float(cfg.get("cooldown", 1.0)),
+			"range": float(cfg.get("range", 0.0)),
+		}
+
+	## 有效数值：含范围内树突细胞光环加成（简化按格子距离判断）
+	func tower_effective_stats(tower: Dictionary) -> Dictionary:
+		var type_key: String = str(tower.get("type", ""))
+		var lv: int = int(tower.get("level", 1))
+		var branch: String = str(tower.get("branch", ""))
+		var base: Dictionary = tower_stats(type_key, lv, branch)
+		var dmg: float = float(tower.get("damage", base.get("damage", 0.0)))
+		var rng: float = float(tower.get("range", base.get("range", 0.0)))
+		var cd: float = float(tower.get("cooldown_max", base.get("cooldown", 1.0)))
+		if str(Data.TOWERS.get(type_key, {}).get("shape", "")) == "aura":
+			return {"damage": dmg, "cooldown": cd, "range": rng, "buffed": false}
+		var buffed: bool = false
+		var dmg_mult: float = 1.0
+		var rng_mult: float = 1.0
+		var cd_mult: float = 1.0
+		var tcell = tower.get("cell", Vector2i.ZERO)
+		for other in towers:
+			if is_same(other, tower):
+				continue
+			var otype: String = str(other.get("type", ""))
+			if str(Data.TOWERS.get(otype, {}).get("shape", "")) != "aura":
+				continue
+			var ocfg: Dictionary = Data.tower_config(otype, int(other.get("level", 1)), str(other.get("branch", "")))
+			var ocell = other.get("cell", Vector2i.ZERO)
+			var dist: float = 0.0
+			if tcell is Vector2i and ocell is Vector2i:
+				dist = Vector2(ocell - tcell).length() * Data.GRID
+			if dist > float(ocfg.get("range", 0.0)):
+				continue
+			buffed = true
+			dmg_mult = maxf(dmg_mult, float(ocfg.get("damage_mult", 1.0)))
+			rng_mult = maxf(rng_mult, float(ocfg.get("range_mult", 1.0)))
+			cd_mult = minf(cd_mult, float(ocfg.get("cd_mult", 1.0)))
+		if buffed:
+			dmg *= dmg_mult
+			rng *= rng_mult
+			cd *= cd_mult
+		return {"damage": dmg, "cooldown": cd, "range": rng, "buffed": buffed}
+
+	func get_best(p_map_id: String, p_difficulty_key: String, p_mode: String) -> Dictionary:
+		var key: String = "%s|%s|%s" % [p_map_id, p_difficulty_key, p_mode]
+		if highscores.has(key):
+			return highscores[key]
+		return {"score": 0, "wave": 0, "stars": 0}
+
+	func enemy_count_remaining() -> int:
+		return enemies.size()
+
+	func get_wave_preview(index: int) -> Dictionary:
+		return Data.wave_def(index + 1)
+
+
+# 测试用子类：headless 下无法移动真实鼠标，用 fake_mouse 注入悬停位置
+class HoverUI extends "res://scripts/ui.gd":
+	var fake_mouse: Vector2 = Vector2(-1, -1)
+
+	func _update_hover() -> void:
+		if fake_mouse.x < 0.0:
+			super._update_hover()
+			return
+		_mouse_pos = fake_mouse
+		var prev: String = _hover_id
+		_hover_id = hover_at(fake_mouse)
+		if _hover_id != prev:
+			_cursor_pointing = _hover_id != ""
+
+
+var _pass_count: int = 0
+var _fail_count: int = 0
+var _ui
+var _mock: MockGame
+var _tower_seq: int = 0
+
+
+func _initialize() -> void:
+	_run.call_deferred()
+
+
+func _check(cond: bool, label: String) -> void:
+	if cond:
+		_pass_count += 1
+		print("  PASS  ", label)
+	else:
+		_fail_count += 1
+		print("  FAIL  ", label)
+
+
+func _eq(actual, expected, label: String) -> void:
+	if actual == expected:
+		_pass_count += 1
+		print("  PASS  ", label)
+	else:
+		_fail_count += 1
+		print("  FAIL  %s  (期望=%s 实际=%s)" % [label, str(expected), str(actual)])
+
+
+func _wait_frames(n: int) -> void:
+	for i in range(n):
+		await process_frame
+
+
+func _count_call(prefix: String) -> int:
+	var n: int = 0
+	for c in _mock.calls:
+		if str(c).begins_with(prefix):
+			n += 1
+	return n
+
+
+func _has_call(prefix: String) -> bool:
+	return _count_call(prefix) > 0
+
+
+## 生成并登记一座塔（字段与 v3 game.towers 中一致），返回同一字典引用
+func _spawn_tower(type_key: String, level: int = 1, branch: String = "", cell: Vector2i = Vector2i(3, 3)) -> Dictionary:
+	var cfg: Dictionary = Data.tower_config(type_key, level, branch)
+	var bdef: Dictionary = Data.tower_branch(type_key, branch) if branch != "" else {}
+	var spent: int = int(Data.TOWERS[type_key]["cost"])
+	if not bdef.is_empty():
+		var uc: Array = bdef.get("upgrade_cost", [])
+		if level >= 2 and uc.size() >= 1:
+			spent += int(uc[0])
+		if level >= 3 and uc.size() >= 2:
+			spent += int(uc[1])
+	_tower_seq += 1
+	var t: Dictionary = {
+		"id": _tower_seq, "type": type_key, "cell": cell, "pos": Data.cell_center(cell),
+		"branch": branch if level >= 2 else "", "level": level,
+		"cooldown": 0.0, "cooldown_max": float(cfg.get("cooldown", 1.0)),
+		"damage": float(cfg.get("damage", 0.0)), "range": float(cfg.get("range", 0.0)),
+		"spent": spent, "kills": 0, "aim_angle": 0.0, "fire_flash": 0.0,
+	}
+	_mock.towers.append(t)
+	return t
+
+
+func _run() -> void:
+	print("=== test_ui v3 开始 ===")
+	await _test_null_game()
+
+	_mock = MockGame.new()
+	_ui = HoverUI.new()
+	_ui.game = _mock
+	root.add_child(_ui)
+	await _wait_frames(2)
+
+	_test_helpers()
+	_test_layout()
+	_test_menu()
+	_test_ready()
+	_test_panel_lv1()
+	_test_panel_lv2()
+	_test_panel_nk()
+	_test_panel_dendritic()
+	_test_panel_lv3()
+	_test_panel_bounds()
+	_test_pause()
+	_test_fighting()
+	await _test_hover()
+	_test_result_actions()
+	await _test_boss_warn()
+	await _test_process_cleanup()
+	await _test_draw_states()
+
+	print("=== test_ui v3 结束：PASS=%d FAIL=%d ===" % [_pass_count, _fail_count])
+	root.remove_child(_ui)
+	_ui.queue_free()
+	await process_frame
+	quit(0 if _fail_count == 0 else 1)
+
+
+func _test_null_game() -> void:
+	print("-- game == null 安全 --")
+	var ui_null = UIScript.new()
+	_eq(ui_null.handle_click(Vector2(500, 500)), false, "game==null: handle_click 返回 false")
+	_eq(ui_null.is_over_ui(Vector2(500, 500)), false, "game==null: is_over_ui 返回 false")
+	_eq(ui_null.hover_at(Vector2(500, 500)), "", "game==null: hover_at 返回空")
+	ui_null.select_build("plasmid")
+	_eq(ui_null.selected_build_type, "neutrophil", "game==null: select_build 非法 key 忽略")
+	ui_null.select_build("nk")
+	_eq(ui_null.selected_build_type, "nk", "game==null: select_build 仍可设置类型")
+	ui_null.toggle_pause()
+	ui_null.cycle_speed()
+	ui_null.request_restart()
+	ui_null.on_event("boss_spawn", {"kind": "boss"})
+	_eq(ui_null._boss_warn_t, 2.6, "game==null: on_event(boss_spawn) 不报错且记录计时")
+	ui_null.on_event("restart", {})
+	_eq(ui_null._boss_warn_t, 0.0, "game==null: on_event(restart) 清零")
+	ui_null.on_event("whatever", {"x": 1})
+	_check(true, "game==null: 各方法与未知事件无报错")
+	root.add_child(ui_null)
+	await _wait_frames(2)
+	root.remove_child(ui_null)
+	ui_null.queue_free()
+
+
+func _test_helpers() -> void:
+	print("-- 工具函数 --")
+	_eq(Data.TOWER_ORDER.size(), 6, "Data.TOWER_ORDER 有 6 种塔")
+	_check(Data.TOWER_ORDER.has("nk") and Data.TOWER_ORDER.has("dendritic"), "TOWER_ORDER 含 nk / dendritic")
+	_eq(Data.MAPS.size(), 4, "Data.MAPS 有 4 张地图")
+	_eq(Data.DIFFICULTIES.size(), 3, "Data.DIFFICULTIES 有 3 个难度")
+	_eq(Data.MODES.size(), 2, "Data.MODES 有 2 个模式")
+	_eq(_ui._fmt_num(0), "0", "_fmt_num(0) == 0")
+	_eq(_ui._fmt_num(999), "999", "_fmt_num(999) == 999")
+	_eq(_ui._fmt_num(12340), "12,340", "_fmt_num(12340) == 12,340")
+	_eq(_ui._fmt_num(1000000), "1,000,000", "_fmt_num(1000000) == 1,000,000")
+	_eq(_ui._tower_special_text(Data.TOWERS["nk"]), "扇形 60° · 范围 92", "NK 特殊效果文案")
+	_eq(_ui._tower_special_text(Data.TOWERS["dendritic"]), "光环 半径 120 · 伤+10% 程+5%", "树突细胞基础光环文案")
+	_eq(_ui._tower_special_text(Data.tower_config("dendritic", 3, "haste")), "光环 半径 142 · 伤+15% 程+10% 速+33%", "树突细胞急速 Lv.3 光环文案含攻速")
+	_eq(_ui._tower_special_text(Data.TOWERS["neutrophil"]), "单体目标 · 快速射击", "白细胞特殊效果文案")
+	_eq(_ui._tower_special_text(Data.TOWERS["macrophage"]), "范围 58 · 减速 45%", "巨噬细胞特殊效果文案")
+	_eq(_ui._tower_special_text(Data.TOWERS["plasma"]), "连锁 3 目标", "浆细胞特殊效果文案")
+	_eq(_ui._tower_special_text(Data.TOWERS["killer_t"]), "对首领 ×1.6", "杀伤T特殊效果文案")
+
+
+func _test_layout() -> void:
+	print("-- 布局自检 --")
+	# 6 张建造卡
+	var c0: Rect2 = _ui.card_rect(0)
+	var c5: Rect2 = _ui.card_rect(5)
+	_eq(c0.size, Vector2(168, 72), "建造卡片尺寸 168×72")
+	_eq(c0.position.y, 568.0, "建造卡片 y = 568")
+	_eq(c0.position.x, 57.0, "建造卡片 x0 = 57（居中）")
+	_eq(c0.position.x + c5.end.x, 1152.0, "6 张建造卡片水平居中")
+	_eq(_ui.card_rect(1).position.x - c0.end.x, 6.0, "建造卡片间距 6")
+	var cards_ok: bool = true
+	for i in range(Data.TOWER_ORDER.size()):
+		var r: Rect2 = _ui.card_rect(i)
+		if r.position.y < Data.FIELD_BOTTOM or r.end.y > 648.0 or r.position.x < 0.0 or r.end.x > 1152.0:
+			cards_ok = false
+		for j in range(i + 1, Data.TOWER_ORDER.size()):
+			if r.intersects(_ui.card_rect(j)):
+				cards_ok = false
+	_check(cards_ok, "6 张建造卡都在建造栏内且互不重叠")
+	_check(c5.end.x <= 1140.0, "最右建造卡不超出 1140")
+
+	# 4 张地图卡
+	var m0: Rect2 = _ui.map_card_rect(0)
+	var m3: Rect2 = _ui.map_card_rect(3)
+	_eq(m0.size, Vector2(246, 110), "地图卡尺寸 246×110")
+	_eq(m0.position.y, 186.0, "地图卡 y = 186")
+	_eq(m0.position.x, 66.0, "地图卡 x0 = 66（居中）")
+	_eq(m0.position.x + m3.end.x, 1152.0, "4 张地图卡水平居中")
+	_eq(_ui.map_card_rect(1).position.x - m0.end.x, 12.0, "地图卡间距 12")
+	var maps_ok: bool = true
+	for i in range(Data.MAPS.size()):
+		var r: Rect2 = _ui.map_card_rect(i)
+		if r.position.x < 0.0 or r.end.x > 1152.0 or r.end.y > 648.0:
+			maps_ok = false
+		for j in range(i + 1, Data.MAPS.size()):
+			if r.intersects(_ui.map_card_rect(j)):
+				maps_ok = false
+	_check(maps_ok, "4 张地图卡都在屏幕内且互不重叠")
+
+	# 难度 / 模式按钮
+	var d0: Rect2 = _ui.difficulty_rect(0)
+	var d2: Rect2 = _ui.difficulty_rect(2)
+	var md0: Rect2 = _ui.mode_rect(0)
+	var md1: Rect2 = _ui.mode_rect(1)
+	_eq(d0.size, Vector2(78, 30), "难度按钮 78×30")
+	_eq(md0.size, Vector2(104, 30), "模式按钮 104×30")
+	_check(d0.position.y == md0.position.y and d0.position.y == 309.0, "难度/模式按钮同一行 y=309")
+	_eq(_ui.difficulty_rect(1).position.x - d0.end.x, 6.0, "难度按钮间距 6")
+	_eq(md1.position.x - md0.end.x, 6.0, "模式按钮间距 6")
+	_check(md0.position.x - d2.end.x >= 20.0, "难度组与模式组之间留有间距")
+	_check(d0.end.y < 345.0 and md1.end.x < 1152.0, "选择器行在屏幕内")
+	# 整行（含左侧“难度/模式”标签）居中：左标签宽 24、右按钮结束对称
+	_eq((d0.position.x - 8.0 - 24.0) + md1.end.x, 1152.0, "选择器行整体水平居中")
+	_check(m0.end.y < d0.position.y, "地图卡不与难度/模式按钮重叠")
+	_check(d0.end.y < _ui.menu_start_rect().position.y, "选择器行在开始按钮上方")
+	_eq(_ui.menu_start_rect().size, Vector2(240, 52), "开始按钮 240×52")
+	_eq(_ui.menu_start_rect().get_center(), Vector2(576, 426), "开始按钮居中")
+	_check(_ui.menu_start_rect().end.y < 560.0, "开始按钮在底部提示上方")
+
+	# 顶部按钮
+	var call_r: Rect2 = _ui.call_wave_rect()
+	var speed_r: Rect2 = _ui.speed_rect()
+	var pause_r: Rect2 = _ui.pause_rect()
+	_check(call_r.end.x <= speed_r.position.x and speed_r.end.x <= pause_r.position.x, "顶部三个按钮从左到右不重叠")
+	_check(call_r.position.y >= 0.0 and call_r.end.y <= Data.TOP_BAR_HEIGHT, "召唤按钮在顶栏内")
+	_check(speed_r.position.y >= 0.0 and speed_r.end.y <= Data.TOP_BAR_HEIGHT, "倍速按钮在顶栏内")
+	_check(pause_r.position.y >= 0.0 and pause_r.end.y <= Data.TOP_BAR_HEIGHT, "暂停按钮在顶栏内")
+	_check(pause_r.end.x <= 1140.0, "最右按钮不超出 1140")
+	_check(call_r.position.x > 560.0, "召唤按钮不与左侧波次/得分信息重叠")
+
+	# 详情面板（沿用 v2 矩形）
+	var p: Rect2 = _ui.selected_panel_rect()
+	_eq(p, Rect2(860, 66, 280, 196), "详情面板矩形 == (860,66,280,196)")
+	_eq(p, Rect2(Data.VIEW_SIZE.x - 292.0, Data.FIELD_TOP + 10.0, 280.0, 196.0), "详情面板矩形符合公式")
+	var b0: Rect2 = _ui.selected_branch_rect(0)
+	var b1: Rect2 = _ui.selected_branch_rect(1)
+	_eq(b0.size, Vector2(124, 44), "分支按钮 0 尺寸 124×44")
+	_eq(b1.size, Vector2(124, 44), "分支按钮 1 尺寸 124×44")
+	_check(p.encloses(b0) and p.encloses(b1), "两个分支按钮都在面板内")
+	_eq(b1.position.x - b0.end.x, 8.0, "分支按钮间距 8")
+	var up: Rect2 = _ui.selected_upgrade_rect()
+	var mx: Rect2 = _ui.selected_maxed_rect()
+	var sell: Rect2 = _ui.selected_sell_rect()
+	_eq(up.size, Vector2(160, 40), "2 级升级按钮 160×40")
+	_eq(mx.size, Vector2(256, 40), "3 级满级标签 256×40")
+	_eq(sell.size, Vector2(98, 28), "出售按钮 98×28")
+	_check(p.encloses(up) and p.encloses(mx) and p.encloses(sell), "升级/满级/出售按钮都在面板内")
+	_check(not up.intersects(sell) and not mx.intersects(sell) and not b0.intersects(sell) and not b1.intersects(sell), "操作按钮与出售按钮互不重叠")
+	_check(sell.end.y <= p.end.y - 8.0, "出售按钮距面板底边有留白")
+
+	# Boss 警告横幅
+	var bw: Rect2 = _ui.boss_warn_rect()
+	_eq(bw.size, Vector2(460, 60), "Boss 警告横幅 460×60")
+	_eq(bw.position.x + bw.end.x, 1152.0, "Boss 警告横幅水平居中")
+	_check(bw.position.y >= Data.FIELD_TOP and bw.end.y <= Data.FIELD_BOTTOM, "Boss 警告横幅在战场内")
+	_check(not bw.intersects(p), "Boss 警告横幅不与详情面板重叠")
+
+	# 暂停面板（3 个按钮）
+	var pp: Rect2 = Rect2(376, 158, 400, 332)
+	var pr1: Rect2 = _ui.pause_resume_rect()
+	var pr2: Rect2 = _ui.pause_restart_rect()
+	var pr3: Rect2 = _ui.pause_back_rect()
+	_eq(pr1.size, Vector2(300, 48), "暂停继续按钮 300×48")
+	_check(pp.encloses(pr1) and pp.encloses(pr2) and pp.encloses(pr3), "暂停三个按钮都在面板内")
+	_check(not pr1.intersects(pr2) and not pr2.intersects(pr3) and not pr1.intersects(pr3), "暂停三个按钮互不重叠")
+	_check(pr1.end.y <= pr2.position.y and pr2.end.y <= pr3.position.y, "暂停按钮从上到下排列")
+	_check(pr3.end.y <= pp.end.y - 20.0, "暂停面板底部留有提示空间")
+
+	# 结算面板（较大 + 两个按钮）
+	var rp: Rect2 = Rect2(296, 122, 560, 404)
+	var rr: Rect2 = _ui.result_restart_rect()
+	var rm: Rect2 = _ui.result_menu_rect()
+	_eq(rr.size, Vector2(200, 46), "结算再来一局按钮 200×46")
+	_eq(rm.size, Vector2(200, 46), "结算更换地图/难度按钮 200×46")
+	_eq(rp.position.x + rp.end.x, 1152.0, "结算面板水平居中")
+	_check(rp.encloses(rr) and rp.encloses(rm), "结算两个按钮都在面板内")
+	_check(not rr.intersects(rm), "结算两个按钮不重叠")
+	_eq(rm.position.x - rr.end.x, 14.0, "结算两个按钮间距 14")
+	_check(rr.position.x + rm.end.x == 1152.0, "结算按钮组水平居中")
+	_check(rr.end.y <= rp.end.y - 14.0, "结算按钮下方留有提示空间")
+
+
+func _test_menu() -> void:
+	print("-- 标题页：4 地图 + 难度 + 模式 + 开始 --")
+	_mock.state = "menu"
+	_mock.paused = false
+	_mock.map_index = 0
+	_mock.map = Data.MAPS[0]
+	_mock.difficulty_index = 1
+	_mock.difficulty = Data.DIFFICULTIES[1]
+	_mock.mode = "normal"
+	_mock.highscores.clear()
+	_mock.sfx.clear()
+	_mock.calls.clear()
+	_ui.fake_mouse = Vector2(-1, -1)
+	_ui.selected_tower = {"type": "neutrophil", "level": 1}
+	_ui.selected_build_type = "plasma"
+	_ui._boss_warn_t = 1.5
+
+	_check(_ui.is_over_ui(Vector2(10, 10)), "menu: is_over_ui(10,10) == true")
+	_check(_ui.is_over_ui(Vector2(576, 240)), "menu: is_over_ui(地图卡区域) == true")
+	_check(_ui.handle_click(Vector2(100, 100)), "menu: 点击空白返回 true")
+	_eq(_mock.calls.size(), 0, "menu: 点击空白不触发任何调用")
+	_eq(_mock.sfx.size(), 0, "menu: 点击空白无音效")
+
+	# 4 张地图卡逐个点击
+	for i in range(Data.MAPS.size()):
+		_mock.sfx.clear()
+		var r: Rect2 = _ui.map_card_rect(i)
+		_check(_ui.handle_click(r.get_center()), "menu: 点击地图卡 %d 返回 true" % i)
+		_check(_mock.calls.has("select_map:%d" % i), "menu: select_map(%d) 被调用" % i)
+		_eq(_mock.map_index, i, "menu: map_index 变为 %d" % i)
+		_eq(str(_mock.map.get("id", "")), str(Data.MAPS[i]["id"]), "menu: game.map 同步为 %s" % str(Data.MAPS[i]["id"]))
+		_eq(_mock.sfx, ["click"], "menu: 点地图卡 %d 发出 click" % i)
+		_check(_ui.handle_click(r.position + Vector2(3, 3)), "menu: 地图卡 %d 左上角命中" % i)
+		_eq(_ui.selected_build_type, "plasma", "menu: 点地图卡不改变选塔")
+	_ui.handle_click(_ui.map_card_rect(0).get_center())
+	_eq(_mock.map_index, 0, "menu: 可重新选回第 0 张地图")
+
+	# 3 个难度按钮逐个点击
+	for i in range(Data.DIFFICULTIES.size()):
+		_mock.sfx.clear()
+		var r: Rect2 = _ui.difficulty_rect(i)
+		_check(_ui.handle_click(r.get_center()), "menu: 点击难度按钮 %d 返回 true" % i)
+		_check(_mock.calls.has("select_difficulty:%d" % i), "menu: select_difficulty(%d) 被调用" % i)
+		_eq(_mock.difficulty_index, i, "menu: difficulty_index 变为 %d" % i)
+		_eq(str(_mock.difficulty.get("key", "")), str(Data.DIFFICULTIES[i]["key"]), "menu: game.difficulty 同步为 %s" % str(Data.DIFFICULTIES[i]["key"]))
+		_eq(_mock.sfx, ["click"], "menu: 点难度按钮 %d 发出 click" % i)
+		_check(_ui.handle_click(r.position + Vector2(2, 2)), "menu: 难度按钮 %d 左上角命中" % i)
+	_ui.handle_click(_ui.difficulty_rect(1).get_center())
+	_eq(_mock.difficulty_index, 1, "menu: 难度切回普通")
+
+	# 2 个模式按钮
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.mode_rect(1).get_center()), "menu: 点击无尽模式返回 true")
+	_check(_mock.calls.has("select_mode:endless"), "menu: select_mode(\"endless\") 被调用")
+	_eq(_mock.mode, "endless", "menu: mode 变为 endless")
+	_eq(_mock.sfx, ["click"], "menu: 点无尽模式发出 click")
+	_check(_ui.handle_click(_ui.mode_rect(1).position + Vector2(2, 2)), "menu: 无尽按钮角落命中")
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.mode_rect(0).get_center()), "menu: 点击普通模式返回 true")
+	_check(_mock.calls.has("select_mode:normal"), "menu: select_mode(\"normal\") 被调用")
+	_eq(_mock.mode, "normal", "menu: mode 变为 normal")
+	_eq(_mock.sfx, ["click"], "menu: 点普通模式发出 click")
+
+	# 非按钮区域：间隙 / 标签 / 描述行 / 卡片间隙 → 消费但不动作
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	var blank_points: Array = [
+		Vector2(_ui.map_card_rect(0).end.x + 6.0, _ui.map_card_rect(0).get_center().y),
+		Vector2(_ui.difficulty_rect(0).end.x + 3.0, 324.0),
+		Vector2(_ui.difficulty_rect(0).position.x - 20.0, 324.0),
+		Vector2(_ui.mode_rect(0).position.x - 20.0, 324.0),
+		Vector2(576.0, 352.0),
+	]
+	for bp in blank_points:
+		_check(_ui.handle_click(bp), "menu: 非按钮区域 %s 点击返回 true" % str(bp))
+	_eq(_mock.calls.size(), 0, "menu: 非按钮区域不触发任何调用")
+	_eq(_mock.sfx.size(), 0, "menu: 非按钮区域无音效")
+	_eq(_mock.map_index, 0, "menu: 非按钮区域不改变地图")
+	_eq(_mock.difficulty_index, 1, "menu: 非按钮区域不改变难度")
+	_eq(_mock.mode, "normal", "menu: 非按钮区域不改变模式")
+
+	# 开始
+	_mock.sfx.clear()
+	_mock.calls.clear()
+	_ui.handle_click(_ui.map_card_rect(2).get_center())
+	_ui.handle_click(_ui.difficulty_rect(2).get_center())
+	_ui.handle_click(_ui.mode_rect(1).get_center())
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_ui.selected_tower = {"type": "neutrophil", "level": 1}
+	_ui.selected_build_type = "plasma"
+	_ui._boss_warn_t = 1.5
+	_check(_ui.handle_click(_ui.menu_start_rect().get_center()), "menu: 点击开始按钮返回 true")
+	_check(_mock.calls.has("start_game"), "menu: start_game 被调用")
+	_eq(_mock.sfx, ["click"], "menu: 点击开始发出一次 click")
+	_eq(_mock.state, "ready", "menu: 开始后进入 ready")
+	_eq(_ui.selected_tower, {}, "menu: 开始后清空 selected_tower")
+	_eq(_ui.selected_build_type, "neutrophil", "menu: 开始后重置 selected_build_type")
+	_eq(_ui._boss_warn_t, 0.0, "menu: 开始后清空 Boss 警告计时")
+	_eq(_mock.map_index, 2, "menu: 开始保留所选地图")
+	_eq(_mock.difficulty_index, 2, "menu: 开始保留所选难度")
+	_eq(_mock.mode, "endless", "menu: 开始保留所选模式")
+
+	# ready 状态下原标题页按钮位置属于战场 → 不消费
+	_ui.selected_tower = {}
+	_eq(_ui.handle_click(_ui.map_card_rect(1).get_center()), false, "ready: 原地图卡位置（战场）点击返回 false")
+	_eq(_ui.handle_click(_ui.difficulty_rect(0).get_center()), false, "ready: 原难度按钮位置（战场）点击返回 false")
+	_eq(_ui.handle_click(_ui.mode_rect(0).get_center()), false, "ready: 原模式按钮位置（战场）点击返回 false")
+	_eq(_ui.handle_click(_ui.menu_start_rect().get_center()), false, "ready: 原开始按钮位置（战场）点击返回 false")
+	_mock.map_index = 0
+	_mock.map = Data.MAPS[0]
+	_mock.difficulty_index = 1
+	_mock.difficulty = Data.DIFFICULTIES[1]
+	_mock.mode = "normal"
+	_mock.state = "ready"
+
+
+func _test_ready() -> void:
+	print("-- ready：6 卡建造栏 / 顶部栏 / 战场 --")
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.speed = 1.0
+	_mock.gold = 150
+	_mock.health = 20
+	_mock.wave = 2
+	_mock.score = 1234
+	_mock.ready_timer = 3.2
+	_mock.map_index = 0
+	_mock.map = Data.MAPS[0]
+	_mock.difficulty_index = 1
+	_mock.difficulty = Data.DIFFICULTIES[1]
+	_mock.mode = "normal"
+	_mock.enemies.clear()
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_ui.selected_build_type = "neutrophil"
+	_ui.selected_tower = {}
+
+	# 战场点击不消费
+	_eq(_ui.handle_click(Vector2(400, 300)), false, "ready: 战场 (400,300) 点击返回 false")
+	_eq(_ui.handle_click(Vector2(576, 500)), false, "ready: 战场 (576,500) 点击返回 false")
+	_eq(_ui.is_over_ui(Vector2(400, 300)), false, "ready: is_over_ui(战场) == false")
+	_eq(_ui.is_over_ui(Vector2(500, 57)), false, "ready: y=57 属于战场")
+	_check(_ui.is_over_ui(Vector2(600, 20)), "ready: is_over_ui(顶部) == true")
+	_check(_ui.is_over_ui(Vector2(600, 600)), "ready: is_over_ui(底部) == true")
+	_check(_ui.is_over_ui(Vector2(500, 56)), "ready: is_over_ui(y=56 边界) == true")
+	_check(_ui.is_over_ui(Vector2(500, 560)), "ready: is_over_ui(y=560 边界) == true")
+	_eq(_ui.is_over_ui(_ui.boss_warn_rect().get_center()), false, "ready: Boss 警告横幅区域不算 UI")
+	_eq(_ui.handle_click(_ui.boss_warn_rect().get_center()), false, "ready: 点 Boss 警告横幅区域返回 false")
+
+	# 顶部空白位置消费但不动作
+	_check(_ui.handle_click(Vector2(600, 20)), "ready: 顶部空白点击返回 true")
+	_eq(_mock.calls.size(), 0, "ready: 顶部空白点击不触发动作")
+	_eq(_mock.sfx.size(), 0, "ready: 顶部空白点击无音效")
+
+	# 6 张卡片依次点击切塔（含 nk / dendritic）
+	for i in range(Data.TOWER_ORDER.size()):
+		var key: String = Data.TOWER_ORDER[i]
+		_ui.selected_tower = {"type": "neutrophil", "level": 1}
+		_mock.sfx.clear()
+		var r: Rect2 = _ui.card_rect(i)
+		_check(_ui.handle_click(r.get_center()), "建造卡 %d (%s) 点击返回 true" % [i, key])
+		_eq(_ui.selected_build_type, key, "建造卡 %d 选中 %s" % [i, key])
+		_eq(_ui.selected_tower, {}, "建造卡 %d 切塔后清空 selected_tower" % i)
+		_eq(_mock.sfx, ["click"], "建造卡 %d 点击发出 click" % i)
+		_check(_ui.handle_click(r.position + Vector2(2, 2)), "建造卡 %d 左上角命中" % i)
+		_check(_ui.handle_click(r.end - Vector2(2, 2)), "建造卡 %d 右下角命中" % i)
+	_eq(_ui.selected_build_type, "dendritic", "循环结束选中最右卡 dendritic")
+
+	# 底部空白与卡片间隙：消费但不切塔
+	_ui.selected_build_type = "neutrophil"
+	_mock.sfx.clear()
+	_check(_ui.handle_click(Vector2(20, 600)), "ready: 底部空白点击返回 true")
+	_check(_ui.handle_click(Vector2(_ui.card_rect(0).end.x + 3.0, 600)), "ready: 卡片间隙点击返回 true")
+	_eq(_ui.selected_build_type, "neutrophil", "ready: 底部空白/间隙不改变选塔")
+	_eq(_mock.sfx, [], "ready: 底部空白/间隙无音效")
+
+	# select_build 行为
+	_ui.selected_build_type = "plasma"
+	_mock.sfx.clear()
+	_ui.select_build("not_a_tower")
+	_eq(_ui.selected_build_type, "plasma", "select_build 非法 key 不改变")
+	_eq(_mock.sfx, [], "select_build 非法 key 无音效")
+	_ui.selected_tower = {"type": "neutrophil", "level": 1}
+	_ui.select_build("nk")
+	_eq(_ui.selected_build_type, "nk", "select_build(\"nk\") 生效")
+	_eq(_ui.selected_tower, {}, "select_build 清空 selected_tower")
+	_eq(_mock.sfx, ["click"], "select_build 发出 click")
+	_ui.select_build("dendritic")
+	_eq(_ui.selected_build_type, "dendritic", "select_build(\"dendritic\") 生效")
+	_ui.selected_build_type = "neutrophil"
+
+	# 召唤下一波（成功）
+	_mock.sfx.clear()
+	_mock.calls.clear()
+	_mock.next_wave_ok = true
+	var cw: Vector2 = _ui.call_wave_rect().get_center()
+	_check(_ui.handle_click(cw), "ready: 点击召唤按钮返回 true")
+	_check(_mock.calls.has("call_next_wave"), "ready: call_next_wave 被调用")
+	_eq(_mock.sfx, ["click"], "ready: 召唤成功发出 click")
+	_eq(_mock.state, "fighting", "ready: 召唤后进入 fighting")
+
+	# 召唤下一波（失败）
+	_mock.state = "ready"
+	_mock.next_wave_ok = false
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_check(_ui.handle_click(cw), "ready: 召唤失败仍返回 true")
+	_check(_mock.calls.has("call_next_wave"), "ready: 召唤失败也调用了 call_next_wave")
+	_eq(_mock.sfx, [], "ready: 召唤失败不发 click")
+	_eq(_mock.state, "ready", "ready: 召唤失败保持 ready")
+	_mock.next_wave_ok = true
+
+	# 倍速循环 1→2→3→1
+	_mock.speed = 1.0
+	var sp: Vector2 = _ui.speed_rect().get_center()
+	_mock.sfx.clear()
+	for expected in [2.0, 3.0, 1.0]:
+		_check(_ui.handle_click(sp), "倍速按钮点击返回 true")
+		_eq(_mock.speed, expected, "倍速循环到 %.0f" % expected)
+	_eq(_mock.sfx, ["click", "click", "click"], "倍速按钮每次发出 click")
+	_mock.speed = 1.5
+	_ui.cycle_speed()
+	_eq(_mock.speed, 3.0, "cycle_speed: speed=1.5 → 3.0")
+	_mock.speed = 2.5
+	_ui.cycle_speed()
+	_eq(_mock.speed, 1.0, "cycle_speed: speed=2.5 → 1.0")
+	_mock.speed = 1.0
+
+	# 暂停按钮
+	_mock.sfx.clear()
+	var pr: Vector2 = _ui.pause_rect().get_center()
+	_mock.paused = false
+	_check(_ui.handle_click(pr), "暂停按钮点击返回 true")
+	_eq(_mock.paused, true, "暂停按钮 → paused=true")
+	_eq(_mock.sfx, ["click"], "暂停按钮发出 click")
+	_check(_ui.is_over_ui(Vector2(400, 300)), "暂停时 is_over_ui(战场) == true")
+	_check(_ui.handle_click(Vector2(400, 300)), "暂停时点击战场返回 true")
+	_eq(_mock.paused, true, "暂停时点击战场不会解除暂停")
+	_check(_ui.handle_click(Vector2(600, 20)), "暂停时点击顶部返回 true")
+	_eq(_mock.paused, true, "暂停时点击原暂停按钮位置不解除暂停")
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.pause_resume_rect().get_center()), "暂停面板继续按钮返回 true")
+	_eq(_mock.paused, false, "继续按钮解除暂停")
+	_eq(_mock.sfx, ["click"], "继续按钮发出 click")
+
+	# 无尽模式召唤：波次继续递增
+	_mock.mode = "endless"
+	_mock.wave = 15
+	_mock.sfx.clear()
+	_mock.calls.clear()
+	_check(_ui.handle_click(cw), "endless ready: 点击召唤按钮返回 true")
+	_check(_mock.calls.has("call_next_wave"), "endless ready: call_next_wave 被调用")
+	_eq(_mock.wave, 16, "endless: 波次递增到 16")
+	_eq(_mock.state, "fighting", "endless: 进入 fighting")
+	_mock.mode = "normal"
+	_mock.wave = 2
+	_mock.state = "ready"
+
+	# 非 ready/fighting 状态下 toggle_pause / cycle_speed 无效
+	_mock.state = "menu"
+	_mock.sfx.clear()
+	_mock.paused = false
+	_mock.speed = 1.0
+	_ui.toggle_pause()
+	_eq(_mock.paused, false, "menu 状态下 toggle_pause 无效")
+	_ui.cycle_speed()
+	_eq(_mock.speed, 1.0, "menu 状态下 cycle_speed 无效")
+	_eq(_mock.sfx, [], "menu 状态下 toggle_pause/cycle_speed 无音效")
+	_mock.state = "ready"
+
+
+func _test_panel_lv1() -> void:
+	print("-- 详情面板：1 级分支二选一 --")
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.towers.clear()
+	_mock.gold = 150
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_ui.selected_build_type = "neutrophil"
+
+	var t: Dictionary = _spawn_tower("neutrophil", 1, "")
+	_ui.selected_tower = t
+
+	_eq(_ui.hover_at(_ui.selected_branch_rect(0).get_center()), "branch_0", "1 级: hover_at(分支按钮 0) == branch_0")
+	_eq(_ui.hover_at(_ui.selected_branch_rect(1).get_center()), "branch_1", "1 级: hover_at(分支按钮 1) == branch_1")
+	_eq(_ui.hover_at(_ui.selected_sell_rect().get_center()), "sell", "1 级: hover_at(出售) == sell")
+	_eq(_ui.hover_at(Vector2(900, 130)), "", "1 级: hover_at(面板属性区) == 空")
+
+	# 面板空白处点击：消费但不操作
+	_check(_ui.handle_click(Vector2(900, 130)), "1 级: 点击面板空白返回 true")
+	_eq(_mock.calls.size(), 0, "1 级: 面板空白不调用升级/出售")
+	_eq(_mock.sfx.size(), 0, "1 级: 面板空白无音效")
+
+	# 选分支 0 → burst（45 金）
+	var c0: Vector2 = _ui.selected_branch_rect(0).get_center()
+	_check(_ui.handle_click(c0), "1 级: 点击分支按钮 0 返回 true")
+	_check(_mock.calls.has("upgrade_tower:burst"), "1 级: 调用 upgrade_tower(tower, \"burst\")")
+	_eq(int(t["level"]), 2, "1 级→2 级: level=2")
+	_eq(str(t["branch"]), "burst", "选择分支后 branch=burst")
+	_eq(_mock.gold, 105, "升 Lv.2 扣费 45 金（150→105）")
+	_check(is_same(_ui.selected_tower, t), "升级后 selected_tower 保持同一字典引用")
+	_eq(_mock.sfx, ["click"], "分支升级成功发出 click")
+
+	# 金币不足：仍可点，game 返回 false → error
+	var tf: Dictionary = _spawn_tower("neutrophil", 1, "")
+	_ui.selected_tower = tf
+	_mock.gold = 0
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	var c1: Vector2 = _ui.selected_branch_rect(1).get_center()
+	_check(_ui.handle_click(c1), "1 级金币不足: 点击分支按钮 1 仍返回 true")
+	_check(_mock.calls.has("upgrade_tower:laser"), "1 级金币不足: 仍以 \"laser\" 调用 upgrade_tower")
+	_eq(int(tf["level"]), 1, "1 级金币不足: 等级不变")
+	_eq(str(tf["branch"]), "", "1 级金币不足: branch 仍为空")
+	_eq(_mock.gold, 0, "1 级金币不足: 金币不变")
+	_check(is_same(_ui.selected_tower, tf), "1 级金币不足: 仍保持选中")
+	_eq(_mock.sfx, ["error"], "1 级金币不足: 发出 error")
+
+	# game 拒绝（upgrade_ok=false，金币足够）→ error
+	_mock.gold = 100
+	_mock.upgrade_ok = false
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_check(_ui.handle_click(c0), "1 级 game 拒绝升级: 点击返回 true")
+	_check(_mock.calls.has("upgrade_tower:burst"), "1 级 game 拒绝升级: 仍调用 upgrade_tower")
+	_eq(int(tf["level"]), 1, "1 级 game 拒绝升级: 等级不变")
+	_eq(_mock.sfx, ["error"], "1 级 game 拒绝升级: 发出 error")
+	_mock.upgrade_ok = true
+
+	# 分支 key 动态读取 Data（巨噬细胞：pool / toxin；杀伤T：execute / rail）
+	var tm: Dictionary = _spawn_tower("macrophage", 1, "")
+	_ui.selected_tower = tm
+	_mock.gold = 500
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_check(_ui.handle_click(c1), "巨噬细胞 1 级: 点击分支按钮 1 返回 true")
+	_check(_mock.calls.has("upgrade_tower:toxin"), "巨噬细胞 1 级: 调用 upgrade_tower(tower, \"toxin\")")
+	_eq(str(tm["branch"]), "toxin", "巨噬细胞: branch=toxin")
+	_eq(int(tm["level"]), 2, "巨噬细胞: level=2")
+	_eq(_mock.sfx, ["click"], "巨噬细胞分支升级成功发出 click")
+	_check(is_same(_ui.selected_tower, tm), "巨噬细胞升级后 selected_tower 保持引用")
+
+	var tk: Dictionary = _spawn_tower("killer_t", 1, "")
+	_ui.selected_tower = tk
+	_mock.gold = 500
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_check(_ui.handle_click(c0), "杀伤T 1 级: 点击分支按钮 0 返回 true")
+	_check(_mock.calls.has("upgrade_tower:execute"), "杀伤T 1 级: 调用 upgrade_tower(tower, \"execute\")")
+	_eq(str(tk["branch"]), "execute", "杀伤T: branch=execute")
+	_eq(int(tk["level"]), 2, "杀伤T: level=2")
+
+	# 1 级出售：成功
+	var ts1: Dictionary = _spawn_tower("neutrophil", 1, "")
+	_ui.selected_tower = ts1
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.selected_sell_rect().get_center()), "1 级: 点击出售返回 true")
+	_check(_mock.calls.has("sell_tower"), "1 级: sell_tower 被调用")
+	_eq(_ui.selected_tower, {}, "1 级出售成功: selected_tower 清空")
+	_eq(_mock.towers.has(ts1), false, "1 级出售成功: 塔从 towers 移除")
+	_eq(_mock.sfx, ["click"], "1 级出售成功: 发出 click")
+
+	# 1 级出售：失败（mock 返回 false）→ 仍清空 + error
+	var ts2: Dictionary = _spawn_tower("neutrophil", 1, "")
+	_ui.selected_tower = ts2
+	_mock.sell_ok = false
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.selected_sell_rect().get_center()), "1 级出售失败: 点击仍返回 true")
+	_check(_mock.calls.has("sell_tower"), "1 级出售失败: 也调用 sell_tower")
+	_eq(_ui.selected_tower, {}, "1 级出售失败: selected_tower 也清空")
+	_eq(_mock.sfx, ["error"], "1 级出售失败: 发出 error")
+	_mock.sell_ok = true
+	_mock.towers.clear()
+
+
+func _test_panel_lv2() -> void:
+	print("-- 详情面板：2 级沿分支升 Lv.3 --")
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.towers.clear()
+	_mock.gold = 150
+	_mock.calls.clear()
+	_mock.sfx.clear()
+
+	var t: Dictionary = _spawn_tower("neutrophil", 2, "burst")
+	_ui.selected_tower = t
+
+	_eq(_ui.hover_at(_ui.selected_upgrade_rect().get_center()), "upgrade", "2 级: hover_at(升级按钮) == upgrade")
+	_eq(_ui.hover_at(_ui.selected_sell_rect().get_center()), "sell", "2 级: hover_at(出售) == sell")
+	_eq(_ui.hover_at(_ui.selected_branch_rect(1).get_center()), "", "2 级: 分支按钮右侧空白 hover == 空")
+
+	_check(_ui.handle_click(_ui.selected_branch_rect(1).get_center()), "2 级: 点非按钮区返回 true")
+	_eq(_count_call("upgrade_tower"), 0, "2 级: 非按钮区不调用 upgrade_tower")
+	_eq(_mock.sfx.size(), 0, "2 级: 非按钮区无音效")
+
+	var up: Vector2 = _ui.selected_upgrade_rect().get_center()
+	_check(_ui.handle_click(up), "2 级: 点击升级按钮返回 true")
+	_check(_mock.calls.has("upgrade_tower:burst"), "2 级: upgrade_tower(tower, tower.branch=\"burst\")")
+	_eq(int(t["level"]), 3, "2 级→3 级: level=3")
+	_eq(str(t["branch"]), "burst", "3 级沿原分支 burst")
+	_eq(_mock.gold, 70, "升 Lv.3 扣费 80 金（150→70）")
+	_check(is_same(_ui.selected_tower, t), "2 级升级后 selected_tower 保持同一字典引用")
+	_eq(_mock.sfx, ["click"], "2 级升级成功发出 click")
+
+	# 金币不足：仍调 upgrade_tower(tower, branch)，失败发 error
+	var tf: Dictionary = _spawn_tower("macrophage", 2, "pool")
+	_ui.selected_tower = tf
+	_mock.gold = 0
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_check(_ui.handle_click(up), "2 级金币不足: 点击升级仍返回 true")
+	_check(_mock.calls.has("upgrade_tower:pool"), "2 级金币不足: 仍以 branch=pool 调用 upgrade_tower")
+	_eq(int(tf["level"]), 2, "2 级金币不足: 等级不变")
+	_eq(str(tf["branch"]), "pool", "2 级金币不足: 分支不变")
+	_check(is_same(_ui.selected_tower, tf), "2 级金币不足: 仍保持选中")
+	_eq(_mock.sfx, ["error"], "2 级金币不足: 发出 error")
+
+	# 2 级出售成功
+	_ui.selected_tower = tf
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.selected_sell_rect().get_center()), "2 级: 点击出售返回 true")
+	_check(_mock.calls.has("sell_tower"), "2 级: sell_tower 被调用")
+	_eq(_ui.selected_tower, {}, "2 级出售成功: selected_tower 清空")
+	_eq(_mock.towers.has(tf), false, "2 级出售成功: 塔从 towers 移除")
+	_eq(_mock.sfx, ["click"], "2 级出售成功: 发出 click")
+	_mock.towers.clear()
+
+
+func _test_panel_nk() -> void:
+	print("-- 详情面板：NK 细胞（烈焰 / 冰霜）--")
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.towers.clear()
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	var branches: Array = Data.TOWERS["nk"]["branches"]
+	_eq(str(branches[0]["key"]), "flame", "NK 分支 0 == flame")
+	_eq(str(branches[1]["key"]), "frost", "NK 分支 1 == frost")
+
+	var t: Dictionary = _spawn_tower("nk", 1, "")
+	_ui.selected_tower = t
+	_mock.gold = 500
+	_eq(_ui.hover_at(_ui.selected_branch_rect(0).get_center()), "branch_0", "NK 1 级: hover_at(分支 0) == branch_0")
+	_eq(_ui.hover_at(_ui.selected_branch_rect(1).get_center()), "branch_1", "NK 1 级: hover_at(分支 1) == branch_1")
+	_check(_ui.handle_click(_ui.selected_branch_rect(0).get_center()), "NK 1 级: 点击分支按钮 0 返回 true")
+	_check(_mock.calls.has("upgrade_tower:flame"), "NK 1 级: 调用 upgrade_tower(tower, \"flame\")")
+	_eq(str(t["branch"]), "flame", "NK: branch=flame")
+	_eq(int(t["level"]), 2, "NK: level=2")
+	_eq(_mock.gold, 500 - 85, "NK 烈焰 Lv.2 扣费 85 金")
+	_check(is_same(_ui.selected_tower, t), "NK 分支升级后保持 selected_tower 引用")
+	_eq(_mock.sfx, ["click"], "NK 分支升级成功发出 click")
+
+	# 另一条分支 frost
+	var t2: Dictionary = _spawn_tower("nk", 1, "")
+	_ui.selected_tower = t2
+	_mock.gold = 500
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.selected_branch_rect(1).get_center()), "NK 1 级: 点击分支按钮 1 返回 true")
+	_check(_mock.calls.has("upgrade_tower:frost"), "NK 1 级: 调用 upgrade_tower(tower, \"frost\")")
+	_eq(str(t2["branch"]), "frost", "NK: branch=frost")
+	_eq(int(t2["level"]), 2, "NK: level=2")
+	_eq(_mock.sfx, ["click"], "NK 冰霜分支升级成功发出 click")
+
+	# NK 2 级 → 3 级沿 flame
+	_ui.selected_tower = t
+	_mock.gold = 500
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.selected_upgrade_rect().get_center()), "NK 2 级: 点击升级按钮返回 true")
+	_check(_mock.calls.has("upgrade_tower:flame"), "NK 2 级: 以 branch=flame 调用 upgrade_tower")
+	_eq(int(t["level"]), 3, "NK 2 级→3 级: level=3")
+	_eq(str(t["branch"]), "flame", "NK 3 级保持分支 flame")
+	_eq(_mock.sfx, ["click"], "NK 2 级升级成功发出 click")
+	_eq(_ui.hover_at(_ui.selected_upgrade_rect().get_center()), "", "NK 3 级: 满级位置 hover == 空")
+	_mock.towers.clear()
+
+
+func _test_panel_dendritic() -> void:
+	print("-- 详情面板：树突细胞（强化 / 急速 + 光环加成）--")
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.towers.clear()
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	var branches: Array = Data.TOWERS["dendritic"]["branches"]
+	_eq(str(branches[0]["key"]), "empower", "树突细胞分支 0 == empower")
+	_eq(str(branches[1]["key"]), "haste", "树突细胞分支 1 == haste")
+
+	# 1 级 → empower
+	var t: Dictionary = _spawn_tower("dendritic", 1, "")
+	_ui.selected_tower = t
+	_mock.gold = 500
+	_eq(_ui.hover_at(_ui.selected_branch_rect(0).get_center()), "branch_0", "树突 1 级: hover_at(分支 0) == branch_0")
+	_eq(_ui.hover_at(_ui.selected_branch_rect(1).get_center()), "branch_1", "树突 1 级: hover_at(分支 1) == branch_1")
+	_check(_ui.handle_click(_ui.selected_branch_rect(0).get_center()), "树突 1 级: 点击分支按钮 0 返回 true")
+	_check(_mock.calls.has("upgrade_tower:empower"), "树突 1 级: 调用 upgrade_tower(tower, \"empower\")")
+	_eq(str(t["branch"]), "empower", "树突: branch=empower")
+	_eq(int(t["level"]), 2, "树突: level=2")
+	_eq(_mock.gold, 500 - 90, "树突强化 Lv.2 扣费 90 金")
+	_check(is_same(_ui.selected_tower, t), "树突分支升级后保持 selected_tower 引用")
+	_eq(_mock.sfx, ["click"], "树突分支升级成功发出 click")
+
+	# 1 级 → haste
+	var t2: Dictionary = _spawn_tower("dendritic", 1, "")
+	_ui.selected_tower = t2
+	_mock.gold = 500
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.selected_branch_rect(1).get_center()), "树突 1 级: 点击分支按钮 1 返回 true")
+	_check(_mock.calls.has("upgrade_tower:haste"), "树突 1 级: 调用 upgrade_tower(tower, \"haste\")")
+	_eq(str(t2["branch"]), "haste", "树突: branch=haste")
+	_eq(int(t2["level"]), 2, "树突: level=2")
+
+	# 2 级 haste → 3 级
+	_ui.selected_tower = t2
+	_mock.gold = 500
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.selected_upgrade_rect().get_center()), "树突 2 级: 点击升级按钮返回 true")
+	_check(_mock.calls.has("upgrade_tower:haste"), "树突 2 级: 以 branch=haste 调用 upgrade_tower")
+	_eq(int(t2["level"]), 3, "树突 2 级→3 级: level=3")
+	_eq(str(t2["branch"]), "haste", "树突 3 级保持分支 haste")
+	_eq(_mock.sfx, ["click"], "树突 2 级升级成功发出 click")
+
+	# 3 级：满级不再升级
+	_mock.gold = 999
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.selected_upgrade_rect().get_center()), "树突 3 级: 点满级区返回 true")
+	_eq(_count_call("upgrade_tower"), 0, "树突 3 级: 不调用 upgrade_tower")
+	_eq(_mock.sfx.size(), 0, "树突 3 级: 无音效")
+	_eq(_mock.gold, 999, "树突 3 级: 金币不变")
+	_eq(_ui.hover_at(_ui.selected_sell_rect().get_center()), "sell", "树突 3 级: 出售仍可悬停")
+
+	# tower_effective_stats：范围内有树突细胞时 buffed=true，数值提升
+	_mock.towers.clear()
+	var dmg_t: Dictionary = _spawn_tower("plasma", 1, "", Vector2i(3, 3))
+	var aura_t: Dictionary = _spawn_tower("dendritic", 1, "", Vector2i(3, 4))
+	var eff: Dictionary = _mock.tower_effective_stats(dmg_t)
+	_check(bool(eff.get("buffed", false)), "tower_effective_stats: 树突相邻时 buffed=true")
+	_check(float(eff.get("damage", 0.0)) > float(dmg_t["damage"]), "tower_effective_stats: 伤害被光环提高")
+	_check(float(eff.get("range", 0.0)) > float(dmg_t["range"]), "tower_effective_stats: 射程被光环提高")
+	var eff_aura: Dictionary = _mock.tower_effective_stats(aura_t)
+	_eq(bool(eff_aura.get("buffed", true)), false, "tower_effective_stats: 光环塔自身不被标记 buffed")
+
+	# 选择被加成的塔：面板命中逻辑正常，分支按钮仍可用
+	_ui.selected_tower = dmg_t
+	_mock.gold = 500
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.selected_branch_rect(0).get_center()), "被加成的塔: 点分支按钮返回 true")
+	_check(_mock.calls.has("upgrade_tower:storm"), "被加成的塔: 以 \"storm\" 调用 upgrade_tower")
+	_eq(int(dmg_t["level"]), 2, "被加成的塔: level=2")
+	_check(is_same(_ui.selected_tower, dmg_t), "被加成的塔: 升级后保持 selected_tower 引用")
+	_eq(_mock.sfx, ["click"], "被加成的塔: 升级成功发出 click")
+	_mock.towers.clear()
+
+
+func _test_panel_lv3() -> void:
+	print("-- 详情面板：3 级满级 --")
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.towers.clear()
+	_mock.gold = 999
+	_mock.calls.clear()
+	_mock.sfx.clear()
+
+	var t: Dictionary = _spawn_tower("plasma", 3, "storm")
+	_ui.selected_tower = t
+
+	_eq(_ui.hover_at(_ui.selected_upgrade_rect().get_center()), "", "3 级: 满级区域 hover == 空")
+	_eq(_ui.hover_at(_ui.selected_maxed_rect().get_center()), "", "3 级: 满级标签 hover == 空")
+	_eq(_ui.hover_at(_ui.selected_sell_rect().get_center()), "sell", "3 级: hover_at(出售) == sell")
+
+	_check(_ui.handle_click(_ui.selected_upgrade_rect().get_center()), "3 级: 点原升级位置返回 true")
+	_check(_ui.handle_click(_ui.selected_maxed_rect().get_center()), "3 级: 点满级标签返回 true")
+	_eq(_count_call("upgrade_tower"), 0, "3 级: 不调用 upgrade_tower")
+	_eq(_mock.sfx.size(), 0, "3 级: 点满级区域无音效")
+	_eq(_mock.gold, 999, "3 级: 金币不变")
+	_eq(int(t["level"]), 3, "3 级: 等级不变")
+	_check(is_same(_ui.selected_tower, t), "3 级: 仍保持选中")
+
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.selected_sell_rect().get_center()), "3 级: 点击出售返回 true")
+	_check(_mock.calls.has("sell_tower"), "3 级: sell_tower 被调用")
+	_eq(_ui.selected_tower, {}, "3 级出售成功: selected_tower 清空")
+	_eq(_mock.towers.has(t), false, "3 级出售成功: 塔从 towers 移除")
+	_eq(_mock.sfx, ["click"], "3 级出售成功: 发出 click")
+
+	var tf: Dictionary = _spawn_tower("macrophage", 3, "toxin")
+	_ui.selected_tower = tf
+	_mock.sell_ok = false
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.selected_sell_rect().get_center()), "3 级出售失败: 点击返回 true")
+	_check(_mock.calls.has("sell_tower"), "3 级出售失败: sell_tower 被调用")
+	_eq(_ui.selected_tower, {}, "3 级出售失败: selected_tower 清空")
+	_eq(_mock.sfx, ["error"], "3 级出售失败: 发出 error")
+	_mock.sell_ok = true
+	_mock.towers.clear()
+
+
+func _test_panel_bounds() -> void:
+	print("-- 详情面板命中边界 --")
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.towers.clear()
+	var t: Dictionary = _spawn_tower("neutrophil", 1, "")
+	_ui.selected_tower = t
+	var p: Rect2 = _ui.selected_panel_rect()
+
+	_check(_ui.is_over_ui(p.get_center()), "选中塔: is_over_ui(面板中心) == true")
+	_check(_ui.is_over_ui(p.position + Vector2(1, 1)), "选中塔: 面板左上内侧 is_over_ui == true")
+	_eq(_ui.is_over_ui(Vector2(p.position.x - 1.0, 100)), false, "选中塔: 面板左侧外 1px is_over_ui == false")
+	_eq(_ui.is_over_ui(Vector2(1000, p.position.y - 1.0)), false, "选中塔: 面板上方外 1px is_over_ui == false")
+	_eq(_ui.is_over_ui(Vector2(p.end.x, 100)), false, "选中塔: 面板右侧边界外 is_over_ui == false")
+	_eq(_ui.is_over_ui(Vector2(1000, p.end.y)), false, "选中塔: 面板下方外 1px is_over_ui == false")
+	_eq(_ui.is_over_ui(Vector2(400, 300)), false, "选中塔: 战场中部 is_over_ui == false")
+	_eq(_ui.is_over_ui(Vector2(700, 300)), false, "选中塔: 战场中部偏右 is_over_ui == false")
+
+	_check(_ui.handle_click(p.get_center()), "选中塔: 点面板中心返回 true")
+	_check(_ui.handle_click(Vector2(900, 130)), "选中塔: 点属性行返回 true")
+	_check(_ui.handle_click(p.position + Vector2(2, 2)), "选中塔: 点面板左上角返回 true")
+	_eq(_ui.handle_click(Vector2(p.position.x - 1.0, 100)), false, "选中塔: 点面板左侧外返回 false")
+	_eq(_ui.handle_click(Vector2(400, 300)), false, "选中塔: 点战场中部返回 false")
+	_eq(_ui.handle_click(Vector2(700, 300)), false, "选中塔: 点战场中部偏右返回 false")
+
+	_ui.selected_tower = {}
+	_eq(_ui.is_over_ui(p.get_center()), false, "未选塔: 原面板区域 is_over_ui == false")
+	_eq(_ui.is_over_ui(Vector2(900, 100)), false, "未选塔: 原面板左上 is_over_ui == false")
+	_eq(_ui.handle_click(p.get_center()), false, "未选塔: 点原面板中心返回 false")
+	_eq(_ui.handle_click(_ui.selected_branch_rect(0).get_center()), false, "未选塔: 点原分支按钮位置返回 false")
+	_eq(_ui.handle_click(_ui.selected_upgrade_rect().get_center()), false, "未选塔: 点原升级按钮位置返回 false")
+	_eq(_ui.handle_click(_ui.selected_sell_rect().get_center()), false, "未选塔: 点原出售按钮位置返回 false")
+	_mock.towers.clear()
+
+
+func _test_pause() -> void:
+	print("-- 暂停面板：继续 / 重新开始 / 返回标题 --")
+	_mock.state = "ready"
+	_mock.paused = true
+	_mock.gold = 150
+	_mock.map_index = 2
+	_mock.map = Data.MAPS[2]
+	_mock.difficulty_index = 2
+	_mock.difficulty = Data.DIFFICULTIES[2]
+	_mock.mode = "endless"
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_ui.selected_tower = {}
+
+	_check(_ui.is_over_ui(Vector2(400, 300)), "paused: is_over_ui(战场) == true")
+	_check(_ui.is_over_ui(Vector2(10, 10)), "paused: is_over_ui(任意) == true")
+	_check(_ui.handle_click(Vector2(400, 300)), "paused: 战场点击返回 true")
+	_eq(_mock.paused, true, "paused: 战场点击不解除暂停")
+	_check(_ui.handle_click(Vector2(600, 20)), "paused: 顶部点击返回 true")
+	_eq(_mock.paused, true, "paused: 顶部点击不解除暂停")
+	_check(_ui.handle_click(_ui.selected_panel_rect().get_center()), "paused: 点详情面板原位置返回 true")
+	_eq(_mock.paused, true, "paused: 点详情面板原位置不解除暂停")
+	_check(_ui.handle_click(_ui.result_restart_rect().get_center()), "paused: 点结算按钮原位置返回 true")
+	_eq(_mock.calls.size(), 0, "paused: 空白/其他位置点击无动作")
+	_ui.selected_tower = {"type": "neutrophil", "level": 1}
+	_ui.selected_build_type = "killer_t"
+	_check(_ui.handle_click(_ui.pause_back_rect().position + Vector2(3, 3)), "paused: 点返回标题左上角返回 true")
+	_check(_mock.calls.has("back_to_menu"), "paused: 返回标题调用 back_to_menu")
+	_eq(_mock.state, "menu", "paused: 返回标题后 state=menu")
+	_eq(_mock.paused, false, "paused: 返回标题后 paused=false")
+	_eq(_mock.map_index, 2, "paused: 返回标题保留地图")
+	_eq(_mock.difficulty_index, 2, "paused: 返回标题保留难度")
+	_eq(_mock.mode, "endless", "paused: 返回标题保留模式")
+	_eq(_mock.sfx, ["click"], "paused: 返回标题发出 click")
+	_eq(_ui.selected_build_type, "neutrophil", "paused: 返回标题重置 selected_build_type")
+
+	# 重新开始
+	_mock.state = "fighting"
+	_mock.paused = true
+	_mock.map_index = 1
+	_mock.map = Data.MAPS[1]
+	_mock.difficulty_index = 0
+	_mock.difficulty = Data.DIFFICULTIES[0]
+	_mock.mode = "normal"
+	_ui.selected_build_type = "killer_t"
+	_ui.selected_tower = {"type": "neutrophil", "level": 1}
+	_ui._boss_warn_t = 1.2
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.pause_restart_rect().get_center()), "paused: 点击重新开始返回 true")
+	_check(_mock.calls.has("restart"), "paused: restart 被调用")
+	_eq(_mock.paused, false, "paused: 重开后 paused=false")
+	_eq(_mock.state, "ready", "paused: 重开后 state=ready")
+	_eq(_ui.selected_tower, {}, "paused: 重开后清空 selected_tower")
+	_eq(_ui.selected_build_type, "neutrophil", "paused: 重开后 selected_build_type 重置")
+	_eq(_ui._boss_warn_t, 0.0, "paused: 重开后 Boss 警告计时清零")
+	_eq(_mock.sfx, ["click"], "paused: 重开发出 click")
+	_eq(_mock.map_index, 1, "paused: 重开保留地图")
+	_eq(_mock.mode, "normal", "paused: 重开保留模式")
+
+	# 继续（ready）
+	_mock.state = "ready"
+	_mock.paused = true
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.pause_resume_rect().get_center()), "paused(ready): 继续返回 true")
+	_eq(_mock.paused, false, "paused(ready): 继续解除暂停")
+	_eq(_mock.sfx, ["click"], "paused(ready): 继续发出 click")
+
+	# 继续（fighting）
+	_mock.state = "fighting"
+	_mock.paused = true
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.pause_resume_rect().get_center()), "paused(fighting): 继续返回 true")
+	_eq(_mock.paused, false, "paused(fighting): 继续解除暂停")
+	_eq(_mock.state, "fighting", "paused(fighting): 继续保持在 fighting")
+	_eq(_mock.sfx, ["click"], "paused(fighting): 继续发出 click")
+	_mock.state = "ready"
+	_mock.mode = "normal"
+	_mock.map_index = 0
+	_mock.map = Data.MAPS[0]
+	_mock.difficulty_index = 1
+	_mock.difficulty = Data.DIFFICULTIES[1]
+
+
+func _test_fighting() -> void:
+	print("-- fighting --")
+	_mock.state = "fighting"
+	_mock.paused = false
+	_mock.speed = 1.0
+	_mock.mode = "normal"
+	_mock.wave = 3
+	_mock.enemies = [1, 2, 3]
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_ui.selected_tower = {}
+
+	_check(_ui.handle_click(_ui.call_wave_rect().get_center()), "fighting: 点原召唤按钮位置返回 true")
+	_eq(_mock.calls.has("call_next_wave"), false, "fighting: 不调用 call_next_wave")
+	_eq(_mock.sfx, [], "fighting: 无音效")
+	_check(_ui.handle_click(_ui.speed_rect().get_center()), "fighting: 倍速按钮可用")
+	_eq(_mock.speed, 2.0, "fighting: 倍速 1→2")
+	_check(_ui.handle_click(_ui.speed_rect().get_center()), "fighting: 倍速按钮再次点击")
+	_eq(_mock.speed, 3.0, "fighting: 倍速 2→3")
+	_check(_ui.handle_click(_ui.pause_rect().get_center()), "fighting: 暂停按钮可用")
+	_eq(_mock.paused, true, "fighting: 暂停成功")
+	_ui.toggle_pause()
+	_eq(_mock.paused, false, "fighting: toggle_pause 恢复")
+	_mock.speed = 1.0
+	_mock.enemies.clear()
+	# 无尽模式战斗：逻辑同 v2（顶部文案在渲染测试中覆盖）
+	_mock.mode = "endless"
+	_mock.wave = 18
+	_eq(_ui.handle_click(Vector2(400, 300)), false, "endless fighting: 战场点击返回 false")
+	_eq(_ui.is_over_ui(Vector2(400, 300)), false, "endless fighting: is_over_ui(战场) == false")
+	_check(_ui.handle_click(_ui.speed_rect().get_center()), "endless fighting: 倍速按钮可用")
+	_eq(_mock.speed, 2.0, "endless fighting: 倍速 1→2")
+	_mock.speed = 1.0
+	_mock.mode = "normal"
+
+
+func _test_hover() -> void:
+	print("-- 悬停命中 hover_at / _hover_id --")
+	_ui.fake_mouse = Vector2(-1, -1)
+	_mock.towers.clear()
+
+	# 标题页：地图卡 / 难度 / 模式 / 开始
+	_mock.state = "menu"
+	for i in range(Data.MAPS.size()):
+		_eq(_ui.hover_at(_ui.map_card_rect(i).get_center()), "map_%d" % i, "menu: hover_at(地图卡 %d) == map_%d" % [i, i])
+	for i in range(Data.DIFFICULTIES.size()):
+		_eq(_ui.hover_at(_ui.difficulty_rect(i).get_center()), "diff_%d" % i, "menu: hover_at(难度 %d) == diff_%d" % [i, i])
+	for i in range(Data.MODES.size()):
+		_eq(_ui.hover_at(_ui.mode_rect(i).get_center()), "mode_%d" % i, "menu: hover_at(模式 %d) == mode_%d" % [i, i])
+	_eq(_ui.hover_at(Vector2(_ui.map_card_rect(0).end.x + 6.0, 240)), "", "menu: hover_at(地图卡间隙) == 空")
+	_eq(_ui.hover_at(Vector2(_ui.difficulty_rect(0).end.x + 3.0, 324)), "", "menu: hover_at(难度按钮间隙) == 空")
+	_eq(_ui.hover_at(Vector2(_ui.mode_rect(0).position.x - 20.0, 324)), "", "menu: hover_at(模式标签区) == 空")
+	_eq(_ui.hover_at(_ui.menu_start_rect().get_center()), "start", "menu: hover_at(开始按钮) == start")
+	_eq(_ui.hover_at(Vector2(50, 50)), "", "menu: hover_at(空白) == 空")
+	_ui.fake_mouse = _ui.map_card_rect(3).get_center()
+	await _wait_frames(2)
+	_eq(_ui._hover_id, "map_3", "menu: _process 后 _hover_id == map_3")
+	_ui.fake_mouse = _ui.difficulty_rect(0).get_center()
+	await _wait_frames(2)
+	_eq(_ui._hover_id, "diff_0", "menu: _hover_id == diff_0")
+	_ui.fake_mouse = _ui.mode_rect(1).get_center()
+	await _wait_frames(2)
+	_eq(_ui._hover_id, "mode_1", "menu: _hover_id == mode_1")
+	_ui.fake_mouse = _ui.menu_start_rect().get_center()
+	await _wait_frames(2)
+	_eq(_ui._hover_id, "start", "menu: _hover_id == start")
+
+	# ready：6 张卡片 + 顶部按钮
+	_mock.state = "ready"
+	_mock.paused = false
+	_ui.selected_tower = {}
+	for i in range(Data.TOWER_ORDER.size()):
+		_eq(_ui.hover_at(_ui.card_rect(i).get_center()), "card_%d" % i, "ready: hover_at(建造卡 %d) == card_%d" % [i, i])
+	_eq(_ui.hover_at(_ui.call_wave_rect().get_center()), "call_wave", "ready: hover_at(召唤按钮) == call_wave")
+	_eq(_ui.hover_at(_ui.speed_rect().get_center()), "speed", "ready: hover_at(倍速按钮) == speed")
+	_eq(_ui.hover_at(_ui.pause_rect().get_center()), "pause", "ready: hover_at(暂停按钮) == pause")
+	_eq(_ui.hover_at(Vector2(400, 300)), "", "ready: hover_at(战场) == 空")
+	_ui.fake_mouse = _ui.card_rect(5).get_center()
+	await _wait_frames(2)
+	_eq(_ui._hover_id, "card_5", "ready: _process 后 _hover_id == card_5")
+	_ui.fake_mouse = _ui.call_wave_rect().get_center()
+	await _wait_frames(2)
+	_eq(_ui._hover_id, "call_wave", "ready: _hover_id == call_wave")
+
+	_mock.state = "fighting"
+	_eq(_ui.hover_at(_ui.call_wave_rect().get_center()), "", "fighting: hover_at(原召唤按钮) == 空")
+	_mock.state = "ready"
+
+	# 详情面板：1 级
+	var t1: Dictionary = _spawn_tower("plasma", 1, "")
+	_ui.selected_tower = t1
+	_eq(_ui.hover_at(_ui.selected_branch_rect(0).get_center()), "branch_0", "1 级: hover_at(分支 0) == branch_0")
+	_eq(_ui.hover_at(_ui.selected_branch_rect(1).get_center()), "branch_1", "1 级: hover_at(分支 1) == branch_1")
+	_eq(_ui.hover_at(_ui.selected_upgrade_rect().get_center()), "branch_0", "1 级: 原升级按钮位置落在分支 0 内 → branch_0")
+	_eq(_ui.hover_at(_ui.selected_sell_rect().get_center()), "sell", "1 级: hover_at(出售) == sell")
+	_eq(_ui.hover_at(Vector2(900, 130)), "", "1 级: hover_at(面板属性区) == 空")
+	_ui.fake_mouse = _ui.selected_branch_rect(1).get_center()
+	await _wait_frames(2)
+	_eq(_ui._hover_id, "branch_1", "1 级: _process 后 _hover_id == branch_1")
+
+	# 详情面板：2 级
+	var t2: Dictionary = _spawn_tower("plasma", 2, "storm")
+	_ui.selected_tower = t2
+	_eq(_ui.hover_at(_ui.selected_upgrade_rect().get_center()), "upgrade", "2 级: hover_at(升级) == upgrade")
+	_eq(_ui.hover_at(_ui.selected_sell_rect().get_center()), "sell", "2 级: hover_at(出售) == sell")
+	_eq(_ui.hover_at(_ui.selected_branch_rect(1).get_center()), "", "2 级: 原分支 1 区域右侧 hover == 空")
+	_ui.fake_mouse = _ui.selected_upgrade_rect().get_center()
+	await _wait_frames(2)
+	_eq(_ui._hover_id, "upgrade", "2 级: _process 后 _hover_id == upgrade")
+	_ui.fake_mouse = _ui.selected_sell_rect().get_center()
+	await _wait_frames(2)
+	_eq(_ui._hover_id, "sell", "2 级: _process 后 _hover_id == sell")
+
+	# 详情面板：3 级
+	var t3: Dictionary = _spawn_tower("plasma", 3, "weaken")
+	_ui.selected_tower = t3
+	_eq(_ui.hover_at(_ui.selected_upgrade_rect().get_center()), "", "3 级: 满级位置 hover == 空")
+	_eq(_ui.hover_at(_ui.selected_sell_rect().get_center()), "sell", "3 级: hover_at(出售) == sell")
+
+	# 未选中塔时
+	_ui.selected_tower = {}
+	_eq(_ui.hover_at(_ui.selected_branch_rect(0).get_center()), "", "未选塔: 原分支位置 hover == 空")
+
+	# 暂停（3 个按钮）
+	_mock.paused = true
+	_eq(_ui.hover_at(_ui.pause_resume_rect().get_center()), "resume", "paused: hover_at(继续) == resume")
+	_eq(_ui.hover_at(_ui.pause_restart_rect().get_center()), "pause_restart", "paused: hover_at(重开) == pause_restart")
+	_eq(_ui.hover_at(_ui.pause_back_rect().get_center()), "pause_back", "paused: hover_at(返回标题) == pause_back")
+	_eq(_ui.hover_at(Vector2(576, 220)), "", "paused: hover_at(暂停标题) == 空")
+	_mock.paused = false
+
+	# 结算（2 个按钮）
+	_mock.state = "won"
+	_eq(_ui.hover_at(_ui.result_restart_rect().get_center()), "again", "won: hover_at(再来一局) == again")
+	_eq(_ui.hover_at(_ui.result_menu_rect().get_center()), "to_menu", "won: hover_at(更换地图/难度) == to_menu")
+	_eq(_ui.hover_at(Vector2(576, 300)), "", "won: hover_at(面板空白) == 空")
+	_mock.state = "ready"
+	_mock.towers.clear()
+	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(2)
+
+
+func _test_result_actions() -> void:
+	print("-- 结算页交互：再来一局 / 更换地图·难度 --")
+	for st in ["won", "lost"]:
+		# 先测“更换地图/难度”
+		_mock.state = st
+		_mock.paused = false
+		_mock.map_index = 1
+		_mock.map = Data.MAPS[1]
+		_mock.difficulty_index = 2
+		_mock.difficulty = Data.DIFFICULTIES[2]
+		_mock.mode = "endless" if st == "lost" else "normal"
+		_mock.score = 5000
+		_mock.rating_stars = 2
+		_mock.rating_grade = "A"
+		_mock.result = {"score": 5000, "stars": 2, "grade": "A", "new_record": false, "best_score": 9000, "best_wave": 14, "map_id": "vessel", "map_name": "血管迷宫", "difficulty_key": "hard", "difficulty_name": "困难", "mode": _mock.mode, "won": st == "won"}
+		_mock.towers.clear()
+		_mock.calls.clear()
+		_mock.sfx.clear()
+		_ui.selected_tower = {"type": "neutrophil", "level": 1}
+		_ui.selected_build_type = "plasma"
+		_ui._boss_warn_t = 1.0
+
+		_check(_ui.is_over_ui(Vector2(10, 10)), "%s: is_over_ui(任意) == true" % st)
+		_check(_ui.is_over_ui(Vector2(400, 300)), "%s: is_over_ui(战场) == true" % st)
+		_check(_ui.handle_click(Vector2(400, 300)), "%s: 点击战场返回 true" % st)
+		_eq(_mock.calls.size(), 0, "%s: 点击空白不触发调用" % st)
+		_eq(_mock.sfx.size(), 0, "%s: 点击空白无音效" % st)
+		_check(_ui.handle_click(Vector2(400, 250)), "%s: 点结算面板空白（按钮外）返回 true" % st)
+		_check(_ui.handle_click(Vector2(576, 300)), "%s: 点结算面板中部返回 true" % st)
+		_eq(_mock.calls.size(), 0, "%s: 面板空白点击无动作" % st)
+
+		_check(_ui.handle_click(_ui.result_menu_rect().position + Vector2(2, 2)), "%s: 点击更换地图/难度返回 true" % st)
+		_check(_mock.calls.has("back_to_menu"), "%s: 更换地图/难度调用 back_to_menu" % st)
+		_eq(_mock.state, "menu", "%s: 更换地图/难度后回到 menu" % st)
+		_eq(_ui.selected_tower, {}, "%s: 更换地图/难度清空 selected_tower" % st)
+		_eq(_ui.selected_build_type, "neutrophil", "%s: 更换地图/难度重置 selected_build_type" % st)
+		_eq(_ui._boss_warn_t, 0.0, "%s: 更换地图/难度清零 Boss 警告计时" % st)
+		_eq(_mock.sfx, ["click"], "%s: 更换地图/难度发出 click" % st)
+		_eq(_mock.map_index, 1, "%s: 更换地图/难度保留地图" % st)
+		_eq(_mock.difficulty_index, 2, "%s: 更换地图/难度保留难度" % st)
+		_eq(_mock.mode, "endless" if st == "lost" else "normal", "%s: 更换地图/难度保留模式" % st)
+
+		# 再测“再来一局”
+		_mock.state = st
+		_mock.score = 5000
+		_mock.result = {"score": 5000, "stars": 2, "grade": "A", "new_record": false, "best_score": 9000, "best_wave": 14, "map_id": "vessel", "map_name": "血管迷宫", "difficulty_key": "hard", "difficulty_name": "困难", "mode": _mock.mode, "won": st == "won"}
+		_mock.calls.clear()
+		_mock.sfx.clear()
+		_ui.selected_tower = {"type": "neutrophil", "level": 1}
+		_ui.selected_build_type = "plasma"
+		_ui._boss_warn_t = 1.0
+		_check(_ui.handle_click(_ui.result_restart_rect().get_center()), "%s: 点击再来一局返回 true" % st)
+		_check(_mock.calls.has("restart"), "%s: 再来一局调用 restart" % st)
+		_eq(_mock.state, "ready", "%s: 再来一局后进入 ready" % st)
+		_eq(_ui.selected_tower, {}, "%s: 再来一局清空 selected_tower" % st)
+		_eq(_ui.selected_build_type, "neutrophil", "%s: 再来一局重置 selected_build_type" % st)
+		_eq(_ui._boss_warn_t, 0.0, "%s: 再来一局清零 Boss 警告计时" % st)
+		_eq(_mock.sfx, ["click"], "%s: 再来一局发出一次 click" % st)
+		_eq(_mock.map_index, 1, "%s: 再来一局保留地图" % st)
+		_eq(_mock.difficulty_index, 2, "%s: 再来一局保留难度" % st)
+		_eq(_mock.mode, "endless" if st == "lost" else "normal", "%s: 再来一局保留模式" % st)
+	_mock.map_index = 0
+	_mock.map = Data.MAPS[0]
+	_mock.difficulty_index = 1
+	_mock.difficulty = Data.DIFFICULTIES[1]
+	_mock.mode = "normal"
+	_mock.state = "ready"
+
+
+func _test_boss_warn() -> void:
+	print("-- on_event / Boss 警告计时 --")
+	_ui.fake_mouse = Vector2(-1, -1)
+	_mock.towers.clear()
+	_ui.selected_tower = {}
+	_mock.state = "fighting"
+	_mock.paused = false
+	_ui._boss_warn_t = 0.0
+
+	_ui.on_event("wave_start", {"wave": 5})
+	_ui.on_event("some_future_event", {"a": 1})
+	_eq(_ui._boss_warn_t, 0.0, "未知事件不启动 Boss 警告")
+
+	_ui.on_event("boss_spawn", {"kind": "boss", "wave": 6})
+	_eq(_ui._boss_warn_t, 2.6, "boss_spawn → 警告计时 2.6s")
+	_ui.on_event("unit_died", {})
+	_eq(_ui._boss_warn_t, 2.6, "未知事件不改变已有计时")
+
+	await _wait_frames(4)
+	_check(_ui._boss_warn_t < 2.6 and _ui._boss_warn_t > 0.0, "警告计时随帧递减（当前 %.3f）" % _ui._boss_warn_t)
+
+	_ui._boss_warn_t = 2.0
+	_ui.on_event("restart", {})
+	_eq(_ui._boss_warn_t, 0.0, "restart 事件清零警告计时")
+
+	_ui._boss_warn_t = 0.05
+	var guard: int = 0
+	while _ui._boss_warn_t > 0.0 and guard < 180:
+		await process_frame
+		guard += 1
+	_eq(_ui._boss_warn_t, 0.0, "计时递减下限为 0（%d 帧后）" % guard)
+
+	for st in ["menu", "won", "lost"]:
+		_mock.state = "ready"
+		_ui.on_event("boss_spawn", {})
+		_eq(_ui._boss_warn_t, 2.6, "重触发 boss_spawn（切换 %s 前）" % st)
+		_mock.state = st
+		await _wait_frames(2)
+		_eq(_ui._boss_warn_t, 0.0, "state=%s → 警告计时自动清零" % st)
+
+	_mock.state = "fighting"
+	_mock.paused = false
+	_ui.on_event("boss_spawn", {})
+	await _wait_frames(3)
+	_check(_ui._boss_warn_t > 0.0, "fighting 下 Boss 警告保持激活（渲染路径覆盖）")
+
+	_ui._boss_warn_t = 2.0
+	_ui.request_restart()
+	_eq(_ui._boss_warn_t, 0.0, "request_restart 清零警告计时")
+	_eq(_mock.state, "ready", "request_restart 后回到 ready")
+
+
+func _test_process_cleanup() -> void:
+	print("-- _process 状态自清理 --")
+	_ui.fake_mouse = Vector2(-1, -1)
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.towers.clear()
+	var t: Dictionary = _spawn_tower("neutrophil", 1, "")
+	_ui.selected_tower = t
+	await _wait_frames(2)
+	_check(is_same(_ui.selected_tower, t), "塔仍在 towers 中时保持选中")
+
+	var copy: Dictionary = t.duplicate()
+	_ui.selected_tower = copy
+	await _wait_frames(2)
+	_eq(_ui.selected_tower, {}, "内容相同但非同一引用 → 自动清空")
+
+	var stale: Dictionary = {"type": "plasma", "level": 1}
+	_ui.selected_tower = stale
+	await _wait_frames(2)
+	_eq(_ui.selected_tower, {}, "旧引用不在 towers 中 → 自动清空")
+
+	_ui.selected_tower = t
+	_mock.towers.clear()
+	await _wait_frames(2)
+	_eq(_ui.selected_tower, {}, "塔从 towers 移除后 → 自动清空")
+
+	for st in ["menu", "won", "lost"]:
+		_mock.towers.clear()
+		var tt: Dictionary = _spawn_tower("nk", 1, "")
+		_mock.state = "ready"
+		_ui.selected_tower = tt
+		await _wait_frames(2)
+		_check(is_same(_ui.selected_tower, tt), "state=ready 选中保留（准备切到 %s）" % st)
+		_mock.state = st
+		await _wait_frames(2)
+		_eq(_ui.selected_tower, {}, "state=%s → selected_tower 自动清空" % st)
+	_mock.state = "ready"
+	_mock.towers.clear()
+	await _wait_frames(2)
+
+
+func _test_draw_states() -> void:
+	print("-- _draw 各状态渲染覆盖 --")
+	_mock.towers.clear()
+	_mock.enemies.clear()
+	_mock.paused = false
+	_mock.speed = 1.0
+	_mock.gold = 150
+	_mock.health = 20
+	_mock.wave = 0
+	_mock.score = 0
+	_mock.map_index = 0
+	_mock.map = Data.MAPS[0]
+	_mock.difficulty_index = 1
+	_mock.difficulty = Data.DIFFICULTIES[1]
+	_mock.mode = "normal"
+	_mock.ready_timer = 4.0
+	_mock.result = {}
+	_mock.highscores.clear()
+	_mock.stats = {"kills": 0, "gold_earned": 0, "towers_built": 0, "damage_dealt": 0.0, "leaks": 0}
+	_ui.selected_tower = {}
+	_ui.selected_build_type = "neutrophil"
+	_ui._boss_warn_t = 0.0
+	_ui.fake_mouse = Vector2(-1, -1)
+
+	# ── 标题页：4 张地图卡 hover + 切换选中；难度/模式 hover；最高分无记录/有记录 ──
+	_mock.state = "menu"
+	for i in range(Data.MAPS.size()):
+		_mock.map_index = i
+		_mock.map = Data.MAPS[i]
+		_ui.fake_mouse = _ui.map_card_rect(i).get_center()
+		await _wait_frames(3)
+	# 难度选择（3 档）与描述行
+	_mock.map_index = 0
+	_mock.map = Data.MAPS[0]
+	for i in range(Data.DIFFICULTIES.size()):
+		_mock.difficulty_index = i
+		_mock.difficulty = Data.DIFFICULTIES[i]
+		_ui.fake_mouse = _ui.difficulty_rect(i).get_center()
+		await _wait_frames(2)
+	_mock.difficulty_index = 1
+	_mock.difficulty = Data.DIFFICULTIES[1]
+	# 模式选择（普通/无尽）
+	_ui.fake_mouse = _ui.mode_rect(0).get_center()
+	await _wait_frames(2)
+	_mock.mode = "endless"
+	_ui.fake_mouse = _ui.mode_rect(1).get_center()
+	await _wait_frames(2)
+	# 最高分无记录
+	await _wait_frames(2)
+	_check(_ui._get_best("petri", "normal", "endless").get("score", 0) == 0, "最高分查询：无记录返回 0")
+	# 最高分有记录（当前选中 lymph + hard + endless）
+	_mock.map_index = 3
+	_mock.map = Data.MAPS[3]
+	_mock.difficulty_index = 2
+	_mock.difficulty = Data.DIFFICULTIES[2]
+	_mock.highscores["lymph|hard|endless"] = {"score": 999999, "wave": 108, "stars": 3}
+	_ui.fake_mouse = _ui.map_card_rect(3).get_center()
+	await _wait_frames(3)
+	_eq(int(_ui._get_best("lymph", "hard", "endless").get("score", 0)), 999999, "最高分查询：读取 highscores")
+	# 开始按钮 hover
+	_ui.fake_mouse = _ui.menu_start_rect().get_center()
+	await _wait_frames(3)
+
+	# ── ready：6 张卡片 tooltip（single / splash / chain / sniper / cone / aura）──
+	_mock.map_index = 0
+	_mock.map = Data.MAPS[0]
+	_mock.difficulty_index = 1
+	_mock.difficulty = Data.DIFFICULTIES[1]
+	_mock.mode = "normal"
+	_mock.state = "ready"
+	for i in range(Data.TOWER_ORDER.size()):
+		_ui.fake_mouse = _ui.card_rect(i).get_center()
+		await _wait_frames(2)
+	_ui.fake_mouse = _ui.call_wave_rect().get_center()
+	await _wait_frames(2)
+	_ui.fake_mouse = _ui.speed_rect().get_center()
+	await _wait_frames(2)
+	_ui.fake_mouse = _ui.pause_rect().get_center()
+	await _wait_frames(2)
+	_ui.fake_mouse = Vector2(-1, -1)
+	_mock.speed = 3.0
+	await _wait_frames(2)
+
+	# ready 第 12 波（6 组敌人：孢子/分裂菌/超级细菌/护盾菌/飞沫/噬菌体 → 自适应缩间距）
+	_mock.wave = 11
+	_mock.ready_timer = 0.0
+	_mock.gold = 0
+	_mock.score = 12340
+	await _wait_frames(2)
+	# 第 5 波（含飞沫/噬菌体）
+	_mock.wave = 4
+	_mock.ready_timer = 3.2
+	_mock.gold = 150
+	await _wait_frames(2)
+	# 无尽 HUD + 下一波预览（wave=15 → 第 16 波 5 组；wave=19 → 第 20 波含追加 boss；wave=23 → 第 24 波 6 组）
+	_mock.mode = "endless"
+	_mock.score = 1234567
+	_mock.wave = 15
+	_mock.health = 14
+	_mock.speed = 3.0
+	await _wait_frames(2)
+	_mock.wave = 19
+	_mock.score = 12345678
+	await _wait_frames(2)
+	_mock.wave = 23
+	_mock.score = 987654
+	await _wait_frames(2)
+	_mock.mode = "normal"
+	_mock.wave = 0
+	_mock.score = 0
+	_mock.health = 20
+	_mock.speed = 1.0
+	_mock.ready_timer = 4.0
+	_mock.gold = 150
+	await _wait_frames(2)
+
+	# ── 详情面板：6 种塔 × 1 级（悬停两个分支；可负担/不可负担）──
+	_mock.wave = 1
+	_mock.ready_timer = 2.4
+	for ti in range(Data.TOWER_ORDER.size()):
+		_mock.towers.clear()
+		var type_key: String = Data.TOWER_ORDER[ti]
+		var t1: Dictionary = _spawn_tower(type_key, 1, "")
+		_ui.selected_tower = t1
+		_mock.gold = 500
+		_ui.fake_mouse = _ui.selected_branch_rect(0).get_center()
+		await _wait_frames(2)
+		_ui.fake_mouse = _ui.selected_branch_rect(1).get_center()
+		await _wait_frames(2)
+		_mock.gold = 0
+		_ui.fake_mouse = _ui.selected_branch_rect(0).get_center()
+		await _wait_frames(2)
+		_mock.gold = 500
+
+	# ── 2 级：6 种塔悬停升级按钮（可负担 / 不可负担）+ 出售 hover ──
+	for ti in range(Data.TOWER_ORDER.size()):
+		_mock.towers.clear()
+		var type_key2: String = Data.TOWER_ORDER[ti]
+		var branch_key: String = str(Data.TOWERS[type_key2]["branches"][ti % 2]["key"])
+		var t2: Dictionary = _spawn_tower(type_key2, 2, branch_key)
+		_ui.selected_tower = t2
+		_mock.gold = 500
+		_ui.fake_mouse = _ui.selected_upgrade_rect().get_center()
+		await _wait_frames(2)
+		_mock.gold = 0
+		await _wait_frames(2)
+		_mock.gold = 500
+		_ui.fake_mouse = _ui.selected_sell_rect().get_center()
+		await _wait_frames(2)
+
+	# ── 3 级：6 种塔满级标签 ──
+	for ti in range(Data.TOWER_ORDER.size()):
+		_mock.towers.clear()
+		var type_key3: String = Data.TOWER_ORDER[ti]
+		var branch_key3: String = str(Data.TOWERS[type_key3]["branches"][1]["key"])
+		var t3: Dictionary = _spawn_tower(type_key3, 3, branch_key3)
+		_ui.selected_tower = t3
+		_ui.fake_mouse = _ui.selected_upgrade_rect().get_center()
+		await _wait_frames(2)
+
+	# ── 树突细胞光环：被加成的塔面板（buffed=true → 数值高亮 + “光环加成”标签）──
+	_mock.towers.clear()
+	var buffed_t: Dictionary = _spawn_tower("plasma", 2, "storm", Vector2i(3, 3))
+	var aura_near: Dictionary = _spawn_tower("dendritic", 2, "haste", Vector2i(3, 4))
+	_ui.selected_tower = buffed_t
+	_mock.gold = 500
+	_ui.fake_mouse = _ui.selected_branch_rect(0).get_center()
+	await _wait_frames(3)
+	_check(bool(_mock.tower_effective_stats(buffed_t).get("buffed", false)), "渲染：被加成的塔 buffed=true")
+	# 悬停树突细胞本身（Lv.2 急速）：光环属性行 + 升级 hover
+	_ui.selected_tower = aura_near
+	_ui.fake_mouse = _ui.selected_upgrade_rect().get_center()
+	await _wait_frames(3)
+	_ui.fake_mouse = _ui.selected_sell_rect().get_center()
+	await _wait_frames(2)
+	# 树突细胞 Lv.3 强化
+	_mock.towers.clear()
+	var aura_max: Dictionary = _spawn_tower("dendritic", 3, "empower", Vector2i(3, 4))
+	_ui.selected_tower = aura_max
+	_mock.gold = 0
+	await _wait_frames(2)
+
+	# 缺少 damage/range 字段的稀疏塔 / 异常 branch
+	var sparse: Dictionary = {"type": "killer_t", "level": 2, "branch": "rail"}
+	_mock.towers.append(sparse)
+	_ui.selected_tower = sparse
+	await _wait_frames(2)
+	var odd1: Dictionary = {"type": "nk", "level": 2, "branch": ""}
+	_mock.towers.append(odd1)
+	_ui.selected_tower = odd1
+	await _wait_frames(2)
+	var odd2: Dictionary = {"type": "dendritic", "level": 2, "branch": "nope"}
+	_mock.towers.append(odd2)
+	_ui.selected_tower = odd2
+	await _wait_frames(2)
+
+	# ── fighting：胶囊 + 剩余数 + 详情面板 + Boss 警告（淡入/淡出）+ 无尽 HUD ──
+	_mock.towers.clear()
+	_ui.selected_tower = _spawn_tower("macrophage", 2, "pool")
+	_ui.fake_mouse = _ui.selected_upgrade_rect().get_center()
+	_mock.state = "fighting"
+	_mock.mode = "endless"
+	_mock.wave = 18
+	_mock.score = 456789
+	_mock.enemies = [{}, {}, {}]
+	_ui.on_event("boss_spawn", {"kind": "boss"})
+	_mock.paused = false
+	await _wait_frames(2)
+	_ui._boss_warn_t = 0.3
+	await _wait_frames(2)
+	_ui._boss_warn_t = 0.08
+	await _wait_frames(2)
+
+	# ── 暂停遮罩：3 个按钮 hover ──
+	_mock.paused = true
+	_ui.fake_mouse = _ui.pause_resume_rect().get_center()
+	await _wait_frames(2)
+	_ui.fake_mouse = _ui.pause_restart_rect().get_center()
+	await _wait_frames(2)
+	_ui.fake_mouse = _ui.pause_back_rect().get_center()
+	await _wait_frames(2)
+	_ui.selected_tower = {}
+	_ui.fake_mouse = Vector2(-1, -1)
+	_mock.paused = false
+	_mock.mode = "normal"
+
+	# ── 结算页各种组合 ──
+	# 1) 普通胜利 + 新纪录 + S 评级
+	_mock.state = "won"
+	_mock.map_index = 0
+	_mock.map = Data.MAPS[0]
+	_mock.difficulty_index = 1
+	_mock.difficulty = Data.DIFFICULTIES[1]
+	_mock.mode = "normal"
+	_mock.wave = 12
+	_mock.health = 12
+	_mock.stats = {"kills": 120, "gold_earned": 880, "towers_built": 14, "damage_dealt": 52000.0, "leaks": 3}
+	_mock.result = {"score": 12340, "stars": 3, "grade": "S", "new_record": true, "best_score": 12340, "best_wave": 12, "map_id": "petri", "map_name": "培养皿", "difficulty_key": "normal", "difficulty_name": "普通", "mode": "normal", "won": true}
+	_ui.fake_mouse = _ui.result_restart_rect().get_center()
+	await _wait_frames(3)
+
+	# 2) 普通失败 + 非新纪录 + C 评级（结果非空）
+	_mock.state = "lost"
+	_mock.map_index = 1
+	_mock.map = Data.MAPS[1]
+	_mock.difficulty_index = 0
+	_mock.difficulty = Data.DIFFICULTIES[0]
+	_mock.mode = "normal"
+	_mock.wave = 8
+	_mock.health = 0
+	_mock.stats = {"kills": 66, "gold_earned": 410, "towers_built": 7, "damage_dealt": 18000.0, "leaks": 20}
+	_mock.result = {"score": 4820, "stars": 1, "grade": "C", "new_record": false, "best_score": 9000, "best_wave": 11, "map_id": "vessel", "map_name": "血管迷宫", "difficulty_key": "easy", "difficulty_name": "简单", "mode": "normal", "won": false}
+	_ui.fake_mouse = _ui.result_menu_rect().get_center()
+	await _wait_frames(3)
+
+	# 3) 普通失败 + result 为空（回退 game.* 字段与 highscores）+ B 评级
+	_mock.state = "lost"
+	_mock.map_index = 2
+	_mock.map = Data.MAPS[2]
+	_mock.difficulty_index = 2
+	_mock.difficulty = Data.DIFFICULTIES[2]
+	_mock.mode = "normal"
+	_mock.wave = 6
+	_mock.health = 0
+	_mock.score = 1500
+	_mock.rating_stars = 2
+	_mock.rating_grade = "B"
+	_mock.result = {}
+	_mock.highscores["marrow|hard|normal"] = {"score": 8000, "wave": 10, "stars": 2}
+	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(3)
+
+	# 4) 无尽失败 + 非新纪录 + A 评级（结果非空）
+	_mock.state = "lost"
+	_mock.map_index = 3
+	_mock.map = Data.MAPS[3]
+	_mock.difficulty_index = 2
+	_mock.difficulty = Data.DIFFICULTIES[2]
+	_mock.mode = "endless"
+	_mock.wave = 18
+	_mock.health = 0
+	_mock.score = 98765
+	_mock.rating_stars = 2
+	_mock.rating_grade = "A"
+	_mock.result = {"score": 98765, "stars": 2, "grade": "A", "new_record": false, "best_score": 120000, "best_wave": 22, "map_id": "lymph", "map_name": "淋巴结要塞", "difficulty_key": "hard", "difficulty_name": "困难", "mode": "endless", "won": false}
+	_ui.fake_mouse = _ui.result_restart_rect().get_center()
+	await _wait_frames(3)
+
+	# 5) 无尽 + result 为空 + 空评级（容错）
+	_mock.state = "lost"
+	_mock.mode = "endless"
+	_mock.wave = 30
+	_mock.score = 12345
+	_mock.rating_stars = 0
+	_mock.rating_grade = ""
+	_mock.result = {}
+	_mock.health = 0
+	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(3)
+
+	# 6) 普通胜利 + result 为空 + 无最高分记录
+	_mock.state = "won"
+	_mock.mode = "normal"
+	_mock.map_index = 0
+	_mock.map = Data.MAPS[0]
+	_mock.difficulty_index = 1
+	_mock.difficulty = Data.DIFFICULTIES[1]
+	_mock.wave = 12
+	_mock.health = 12
+	_mock.score = 0
+	_mock.rating_stars = 0
+	_mock.rating_grade = ""
+	_mock.result = {}
+	_mock.highscores.clear()
+	await _wait_frames(3)
+
+	# 回到 ready 收尾
+	_mock.state = "ready"
+	_mock.map_index = 0
+	_mock.map = Data.MAPS[0]
+	_mock.difficulty_index = 1
+	_mock.difficulty = Data.DIFFICULTIES[1]
+	_mock.mode = "normal"
+	_mock.wave = 0
+	_mock.score = 0
+	_mock.towers.clear()
+	_mock.enemies.clear()
+	_mock.result = {}
+	_ui._boss_warn_t = 0.0
+	await _wait_frames(2)
+	_check(true, "所有状态多帧渲染（4 图卡/6 塔 tooltip/光环面板/Boss 警告/暂停 3 按钮/结算组合）无运行时错误")

@@ -1,0 +1,707 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""细胞阵地 —— 音频素材生成脚本（仅使用 Python 标准库，可复现）。
+
+用法：
+    python3 tests/gen_audio.py
+
+输出：
+    项目根目录 audio/ 下的 29 个 wav：
+    28 个音效 + music.wav（20 秒无缝循环背景音乐）。
+    格式：22050 Hz / 16-bit PCM / 单声道。
+"""
+
+import array
+import math
+import os
+import random
+import sys
+import wave
+
+SR = 22050
+TAU = 2.0 * math.pi
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUT_DIR = os.path.join(ROOT, "audio")
+
+# 固定随机种子，保证每次生成的噪声完全一致
+rng = random.Random(20261218)
+
+
+# ── 基础工具 ──────────────────────────────────────────────
+
+def new_buf(dur):
+    return [0.0] * int(round(dur * SR))
+
+
+def sweep(f0, f1, dur, curve=1.0):
+    """指数插值扫频函数：从 f0 滑到 f1（curve>1 前慢后快，<1 前快后慢）。"""
+    def f(t):
+        x = t / dur
+        if x < 0.0:
+            x = 0.0
+        elif x > 1.0:
+            x = 1.0
+        x = x ** curve
+        return f0 * (f1 / f0) ** x
+    return f
+
+
+def envelope(t, dur, attack, release, decay):
+    """余弦淡入 + 指数衰减 + 余弦淡出。"""
+    e = 1.0
+    if attack > 0.0 and t < attack:
+        e *= 0.5 - 0.5 * math.cos(math.pi * t / attack)
+    if decay > 0.0:
+        e *= math.exp(-decay * t)
+    rem = dur - t
+    if release > 0.0 and rem < release:
+        if rem < 0.0:
+            rem = 0.0
+        e *= 0.5 - 0.5 * math.cos(math.pi * rem / release)
+    return e
+
+
+def _osc(phase, kind, duty):
+    if kind == "sine":
+        return math.sin(phase)
+    if kind == "triangle":
+        x = ((phase / TAU) + 0.25) % 1.0
+        return 4.0 * abs(x - 0.5) - 1.0
+    if kind == "square":
+        # 零均值脉冲方波：duty=0.5 时即 ±1，避免低通后残留直流偏移
+        x = (phase / TAU) % 1.0
+        return 2.0 * (1.0 - duty) if x < duty else -2.0 * duty
+    if kind == "saw":
+        x = (phase / TAU) % 1.0
+        return 2.0 * x - 1.0
+    return 0.0
+
+
+def add_tone(buf, t0, dur, freq, kind="sine", amp=0.5, attack=0.004,
+             release=0.015, decay=0.0, duty=0.5, vib_rate=0.0, vib_depth=0.0,
+             am_rate=0.0, am_depth=0.0, lp=0.0, phase=0.0, circular=False):
+    """往 buf 里叠加一个振荡器音符。freq 可以是数值或 f(t) 函数。"""
+    n = len(buf)
+    n0 = int(round(t0 * SR))
+    count = int(round(dur * SR))
+    inv = 1.0 / SR
+    ph = phase
+    filtered = 0.0
+    is_fn = callable(freq)
+    for i in range(count):
+        t = i * inv
+        f = freq(t) if is_fn else freq
+        if vib_depth:
+            f *= 1.0 + vib_depth * math.sin(TAU * vib_rate * t)
+        ph += TAU * f * inv
+        s = _osc(ph, kind, duty)
+        e = envelope(t, dur, attack, release, decay)
+        if am_depth:
+            e *= 1.0 - am_depth * (0.5 - 0.5 * math.cos(TAU * am_rate * t))
+        if lp:
+            c = lp(t) if callable(lp) else lp
+            filtered += c * (s - filtered)
+            s = filtered
+        idx = n0 + i
+        if circular:
+            buf[idx % n] += amp * s * e
+        elif 0 <= idx < n:
+            buf[idx] += amp * s * e
+
+
+def add_noise(buf, t0, dur, amp=0.3, attack=0.002, release=0.01, decay=0.0,
+              lp=0.3, am_rate=0.0, am_depth=0.0, circular=False):
+    """叠加经过一阶低通的白噪声；lp 可以是常数或 coef(t) 函数。"""
+    n = len(buf)
+    n0 = int(round(t0 * SR))
+    count = int(round(dur * SR))
+    inv = 1.0 / SR
+    filtered = 0.0
+    for i in range(count):
+        t = i * inv
+        s = rng.uniform(-1.0, 1.0)
+        c = lp(t) if callable(lp) else lp
+        filtered += c * (s - filtered)
+        e = envelope(t, dur, attack, release, decay)
+        if am_depth:
+            e *= 1.0 - am_depth * (0.5 - 0.5 * math.cos(TAU * am_rate * t))
+        idx = n0 + i
+        if circular:
+            buf[idx % n] += amp * filtered * e
+        elif 0 <= idx < n:
+            buf[idx] += amp * filtered * e
+
+
+def write_wav(name, buf):
+    path = os.path.join(OUT_DIR, name + ".wav")
+    pcm = array.array(
+        "h",
+        (max(-32767, min(32767, int(round(v * 32767.0)))) for v in buf),
+    )
+    if sys.byteorder == "big":
+        pcm.byteswap()
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SR)
+        w.writeframes(pcm.tobytes())
+
+
+def finish(name, buf, peak=0.75, fade_in=0.002, fade_out=0.008):
+    """首尾淡入淡出 + 峰值归一化 + 写出 wav + 打印统计。"""
+    n = len(buf)
+    if fade_in > 0.0:
+        k = min(n, int(round(fade_in * SR)))
+        for i in range(k):
+            buf[i] *= 0.5 - 0.5 * math.cos(math.pi * i / k)
+    if fade_out > 0.0:
+        k = min(n, int(round(fade_out * SR)))
+        for i in range(k):
+            buf[n - 1 - i] *= 0.5 - 0.5 * math.cos(math.pi * i / k)
+    mx = max((abs(v) for v in buf), default=0.0)
+    if mx > 1e-9:
+        scale = peak / mx
+        buf = [v * scale for v in buf]
+    write_wav(name, buf)
+    rms = math.sqrt(sum(v * v for v in buf) / n) if n else 0.0
+    print("  %-20s %6.3fs  peak=%.2f  rms=%.3f  %6.1f KB" % (
+        name + ".wav", n / SR, peak, rms, os.path.getsize(os.path.join(OUT_DIR, name + ".wav")) / 1024.0))
+
+
+# ── 音效 ──────────────────────────────────────────────────
+
+def make_shoot_neutrophil():
+    # 轻快短促的“biu”：上滑方波 + 正弦，高频低通柔化
+    buf = new_buf(0.085)
+    sw = sweep(640.0, 1320.0, 0.085, 0.85)
+    add_tone(buf, 0.0, 0.085, sw, "square", amp=0.34, attack=0.002, release=0.014, decay=16.0, duty=0.5, lp=0.32)
+    add_tone(buf, 0.0, 0.085, sw, "sine", amp=0.38, attack=0.002, release=0.014, decay=16.0)
+    finish("shoot_neutrophil", buf, peak=0.62)
+
+
+def make_shoot_macrophage():
+    # 低沉的“噗/咕嘟”下扫 + 低通噪声质感
+    dur = 0.20
+    buf = new_buf(dur)
+    add_tone(buf, 0.0, dur, sweep(230.0, 62.0, dur, 0.8), "sine", amp=0.62, attack=0.004, release=0.035, decay=9.0)
+    add_tone(buf, 0.0, dur, sweep(150.0, 48.0, dur, 0.8), "triangle", amp=0.30, attack=0.004, release=0.035, decay=11.0, lp=0.25)
+    add_noise(buf, 0.0, 0.11, amp=0.55, attack=0.003, release=0.03, decay=20.0, lp=0.12)
+    add_tone(buf, 0.03, 0.10, sweep(90.0, 150.0, 0.10), "sine", amp=0.16, attack=0.012, release=0.045, decay=12.0)
+    finish("shoot_macrophage", buf, peak=0.80)
+
+
+def make_shoot_plasma():
+    # 电弧“滋啦”：快速下行琶音 + 高频颤音噪声
+    dur = 0.155
+    buf = new_buf(dur)
+    notes = [1975.5, 1760.0, 1568.0, 1318.5, 1174.7, 987.8, 880.0]
+    step = 0.019
+    for k, f in enumerate(notes):
+        t0 = k * step
+        d = step + 0.012
+        add_tone(buf, t0, d, f, "square", amp=0.15, attack=0.001, release=0.008, decay=13.0, duty=0.25, lp=0.35)
+        add_tone(buf, t0, d, f, "sine", amp=0.18, attack=0.001, release=0.008, decay=13.0, vib_rate=70.0, vib_depth=0.025)
+    add_noise(buf, 0.0, dur, amp=0.42, attack=0.003, release=0.02, decay=6.0, lp=0.55, am_rate=95.0, am_depth=0.85)
+    finish("shoot_plasma", buf, peak=0.62)
+
+
+def make_shoot_killer():
+    # 干脆有力的“啪/啾”：高频亮头 + 下扫锯波/正弦 + 低频冲击
+    dur = 0.26
+    buf = new_buf(dur)
+    add_noise(buf, 0.0, 0.02, amp=0.9, attack=0.0005, release=0.012, decay=60.0, lp=0.75)
+    add_tone(buf, 0.0, 0.03, 2600.0, "sine", amp=0.35, attack=0.0008, release=0.02, decay=70.0)
+    sw = sweep(1650.0, 240.0, dur - 0.005, 0.7)
+    add_tone(buf, 0.005, dur - 0.005, sw, "saw", amp=0.30, attack=0.003, release=0.035, decay=11.0, lp=0.22)
+    add_tone(buf, 0.005, dur - 0.005, sw, "sine", amp=0.44, attack=0.003, release=0.035, decay=10.0)
+    add_tone(buf, 0.0, 0.10, sweep(170.0, 70.0, 0.10), "sine", amp=0.35, attack=0.002, release=0.04, decay=18.0)
+    finish("shoot_killer", buf, peak=0.82)
+
+
+def make_hit():
+    # 很轻的“嗒”：短促高频下点，音量偏小
+    buf = new_buf(0.042)
+    add_tone(buf, 0.0, 0.036, sweep(1450.0, 900.0, 0.036), "sine", amp=0.55, attack=0.001, release=0.012, decay=85.0)
+    add_noise(buf, 0.0, 0.018, amp=0.5, attack=0.0005, release=0.008, decay=120.0, lp=0.6)
+    finish("hit", buf, peak=0.30, fade_in=0.001, fade_out=0.005)
+
+
+def make_kill():
+    # 轻快“啵”：气泡上升破裂 + 小下滑
+    dur = 0.15
+    buf = new_buf(dur)
+    add_tone(buf, 0.0, 0.055, sweep(430.0, 1080.0, 0.055, 0.7), "sine", amp=0.62, attack=0.002, release=0.015, decay=14.0)
+    add_noise(buf, 0.0, 0.02, amp=0.5, attack=0.0008, release=0.012, decay=70.0, lp=0.5)
+    add_tone(buf, 0.05, 0.10, sweep(980.0, 520.0, 0.10), "triangle", amp=0.42, attack=0.004, release=0.035, decay=13.0, lp=0.4)
+    add_tone(buf, 0.05, 0.10, sweep(980.0, 520.0, 0.10), "sine", amp=0.30, attack=0.004, release=0.035, decay=13.0)
+    finish("kill", buf, peak=0.72)
+
+
+def make_splash():
+    # 柔和的“呼”：扫频低通噪声 + 低频冲击
+    dur = 0.22
+    buf = new_buf(dur)
+    add_noise(buf, 0.0, dur, amp=1.0, attack=0.025, release=0.07, decay=7.0,
+              lp=lambda t: 0.05 + 0.45 * math.exp(-((t - 0.045) / 0.07) ** 2))
+    add_tone(buf, 0.0, 0.19, sweep(95.0, 42.0, 0.19, 0.8), "sine", amp=0.75, attack=0.006, release=0.06, decay=10.0)
+    add_tone(buf, 0.0, 0.09, sweep(150.0, 85.0, 0.09), "sine", amp=0.22, attack=0.004, release=0.04, decay=16.0)
+    finish("splash", buf, peak=0.78)
+
+
+def make_leak():
+    # 低沉警示“咚—嗡”，带小二度/三全音的不协和感
+    dur = 0.31
+    buf = new_buf(dur)
+    add_tone(buf, 0.0, 0.16, sweep(105.0, 82.0, 0.16, 0.6), "sine", amp=0.72, attack=0.004, release=0.05, decay=9.0)
+    add_tone(buf, 0.0, 0.16, 97.0, "triangle", amp=0.28, attack=0.004, release=0.05, decay=8.0, lp=0.25)
+    add_tone(buf, 0.11, 0.20, 146.83, "triangle", amp=0.40, attack=0.025, release=0.07, decay=3.5, lp=0.3, vib_rate=6.0, vib_depth=0.008)
+    add_tone(buf, 0.11, 0.20, 155.56, "sine", amp=0.36, attack=0.03, release=0.07, decay=3.5)
+    add_tone(buf, 0.11, 0.20, 207.65, "sine", amp=0.22, attack=0.035, release=0.07, decay=4.0)
+    finish("leak", buf, peak=0.80)
+
+
+def make_place():
+    # 清脆“叮” + 轻微上滑
+    dur = 0.15
+    buf = new_buf(dur)
+    add_tone(buf, 0.0, dur, 1046.5, "sine", amp=0.62, attack=0.002, release=0.05, decay=26.0)
+    add_tone(buf, 0.0, dur, 1568.0, "sine", amp=0.20, attack=0.002, release=0.04, decay=34.0)
+    add_tone(buf, 0.0, dur, 2093.0, "sine", amp=0.16, attack=0.002, release=0.04, decay=40.0)
+    add_tone(buf, 0.0, 0.07, sweep(880.0, 1400.0, 0.07), "sine", amp=0.22, attack=0.003, release=0.02, decay=18.0)
+    finish("place", buf, peak=0.72)
+
+
+def make_upgrade():
+    # 明亮上行三连音 C5-E5-G5 + 高八度收尾
+    dur = 0.36
+    buf = new_buf(dur)
+    for t0, f in [(0.0, 523.25), (0.075, 659.25), (0.15, 783.99)]:
+        d = dur - t0
+        add_tone(buf, t0, d, f, "sine", amp=0.42, attack=0.004, release=0.06, decay=8.0)
+        add_tone(buf, t0, d, f * 2.0, "sine", amp=0.14, attack=0.004, release=0.06, decay=11.0)
+        add_tone(buf, t0, d, f, "triangle", amp=0.18, attack=0.004, release=0.06, decay=8.0, lp=0.4)
+    add_tone(buf, 0.22, 0.14, 1046.5, "sine", amp=0.36, attack=0.004, release=0.07, decay=10.0)
+    add_tone(buf, 0.22, 0.14, 1568.0, "sine", amp=0.14, attack=0.004, release=0.07, decay=13.0)
+    finish("upgrade", buf, peak=0.76)
+
+
+def make_sell():
+    # 金币感：高频下行“叮铃”两音，金属泛音
+    dur = 0.19
+    buf = new_buf(dur)
+    for t0, f, a, dec in [(0.0, 1760.0, 0.52, 30.0), (0.075, 1396.9, 0.58, 20.0)]:
+        d = dur - t0
+        add_tone(buf, t0, d, f, "sine", amp=a, attack=0.0015, release=0.035, decay=dec)
+        add_tone(buf, t0, d, f * 2.76, "sine", amp=a * 0.22, attack=0.0015, release=0.03, decay=dec * 1.5)
+        add_tone(buf, t0, d, f * 1.5, "sine", amp=a * 0.16, attack=0.0015, release=0.03, decay=dec * 1.3)
+    finish("sell", buf, peak=0.68)
+
+
+def make_wave_start():
+    # 低音号角/上扬扫频“呼—”，有压迫感
+    dur = 0.42
+    buf = new_buf(dur)
+    sw = sweep(87.0, 174.6, dur, 0.85)
+    add_tone(buf, 0.0, dur, sw, "saw", amp=0.42, attack=0.07, release=0.08, decay=1.2, lp=0.10, vib_rate=5.0, vib_depth=0.006)
+    add_tone(buf, 0.0, dur, sweep(130.8, 261.6, dur, 0.85), "saw", amp=0.22, attack=0.08, release=0.08, decay=1.5, lp=0.10)
+    add_tone(buf, 0.0, dur, sw, "sine", amp=0.42, attack=0.06, release=0.08, decay=1.0)
+    add_noise(buf, 0.0, dur, amp=0.45, attack=0.12, release=0.1, decay=1.5, lp=lambda t: 0.03 + 0.10 * (t / dur))
+    finish("wave_start", buf, peak=0.84)
+
+
+def make_wave_clear():
+    # 愉悦的上行双音钟声 C5 -> G5
+    dur = 0.42
+    buf = new_buf(dur)
+    for t0, f, a in [(0.0, 523.25, 0.52), (0.13, 783.99, 0.62)]:
+        d = dur - t0
+        add_tone(buf, t0, d, f, "sine", amp=a, attack=0.003, release=0.09, decay=6.5)
+        add_tone(buf, t0, d, f * 2.0, "sine", amp=a * 0.28, attack=0.003, release=0.08, decay=9.0)
+        add_tone(buf, t0, d, f * 3.0, "sine", amp=a * 0.10, attack=0.003, release=0.07, decay=12.0)
+    add_tone(buf, 0.13, dur - 0.13, 1046.5, "sine", amp=0.20, attack=0.006, release=0.09, decay=7.0)
+    finish("wave_clear", buf, peak=0.74)
+
+
+def make_won():
+    # 明亮大调上行琶音 C-E-G-C + 和弦尾音衰减
+    dur = 1.3
+    buf = new_buf(dur)
+    for t0, f in [(0.0, 523.25), (0.11, 659.25), (0.22, 783.99), (0.33, 1046.5)]:
+        d = dur - t0
+        add_tone(buf, t0, d, f, "sine", amp=0.40, attack=0.004, release=0.3, decay=2.4)
+        add_tone(buf, t0, d, f * 2.0, "sine", amp=0.13, attack=0.004, release=0.25, decay=3.2)
+        add_tone(buf, t0, d, f, "triangle", amp=0.16, attack=0.004, release=0.3, decay=2.4, lp=0.4)
+    for f, a in [(523.25, 0.22), (659.25, 0.20), (783.99, 0.20), (1046.5, 0.26), (1318.5, 0.10)]:
+        add_tone(buf, 0.44, dur - 0.44, f, "sine", amp=a, attack=0.02, release=0.32, decay=1.7)
+        add_tone(buf, 0.44, dur - 0.44, f * 2.0, "sine", amp=a * 0.22, attack=0.02, release=0.25, decay=2.6)
+    for t0, f in [(0.55, 1568.0), (0.68, 2093.0)]:
+        add_tone(buf, t0, 0.3, f, "sine", amp=0.10, attack=0.005, release=0.15, decay=9.0)
+    finish("won", buf, peak=0.80)
+
+
+def make_lost():
+    # 低沉小调下行长音：E4 -> C4 -> A3 -> E3，叠低音持续
+    dur = 1.3
+    buf = new_buf(dur)
+    for t0, f, d in [(0.0, 329.63, 0.34), (0.27, 261.63, 0.34), (0.54, 220.0, 0.36), (0.80, 164.81, 0.50)]:
+        add_tone(buf, t0, d, f, "triangle", amp=0.40, attack=0.025, release=0.09, decay=1.3, lp=0.28)
+        add_tone(buf, t0, d, f, "sine", amp=0.36, attack=0.025, release=0.09, decay=1.2)
+        add_tone(buf, t0, d, f * 0.5, "sine", amp=0.28, attack=0.03, release=0.1, decay=1.4)
+        add_tone(buf, t0, d, f * 1.003, "sine", amp=0.14, attack=0.03, release=0.1, decay=1.5)
+    add_tone(buf, 0.0, dur, sweep(110.0, 82.41, dur, 1.0), "sine", amp=0.32, attack=0.08, release=0.35, decay=0.8)
+    add_tone(buf, 0.80, 0.50, 82.41, "sine", amp=0.30, attack=0.04, release=0.28, decay=1.2)
+    finish("lost", buf, peak=0.80)
+
+
+def make_click():
+    # 很小的清脆“嗒”
+    buf = new_buf(0.04)
+    add_tone(buf, 0.0, 0.035, sweep(1900.0, 1300.0, 0.035), "sine", amp=0.6, attack=0.0008, release=0.012, decay=110.0)
+    add_noise(buf, 0.0, 0.012, amp=0.45, attack=0.0004, release=0.007, decay=150.0, lp=0.7)
+    finish("click", buf, peak=0.30, fade_in=0.0008, fade_out=0.005)
+
+
+def make_error():
+    # 短促低沉“嘟嘟”两下
+    dur = 0.13
+    buf = new_buf(dur)
+    for t0 in (0.0, 0.07):
+        d = 0.055
+        add_tone(buf, t0, d, 164.81, "square", amp=0.36, attack=0.004, release=0.015, decay=8.0, duty=0.5, lp=0.16)
+        add_tone(buf, t0, d, 164.81, "triangle", amp=0.42, attack=0.004, release=0.015, decay=8.0, lp=0.3)
+        add_tone(buf, t0, d, 123.47, "sine", amp=0.25, attack=0.004, release=0.015, decay=9.0)
+    finish("error", buf, peak=0.62)
+
+
+def make_boss():
+    # 深沉不祥的低频蜂鸣/铜管感渐强：低通锯波 + 拍频 + 次低音
+    dur = 0.82
+    buf = new_buf(dur)
+    add_tone(buf, 0.0, dur, 55.0, "saw", amp=0.36, attack=0.38, release=0.14, lp=0.055, vib_rate=4.0, vib_depth=0.008)
+    add_tone(buf, 0.0, dur, 55.6, "saw", amp=0.30, attack=0.40, release=0.14, lp=0.055)
+    add_tone(buf, 0.0, dur, 82.41, "saw", amp=0.20, attack=0.42, release=0.14, lp=0.06)
+    add_tone(buf, 0.0, dur, 77.78, "saw", amp=0.16, attack=0.44, release=0.14, lp=0.06)
+    add_tone(buf, 0.0, dur, 27.5, "sine", amp=0.45, attack=0.30, release=0.16)
+    add_tone(buf, 0.0, dur, 110.0, "saw", amp=0.14, attack=0.48, release=0.14, lp=0.07, vib_rate=5.5, vib_depth=0.01)
+    finish("boss", buf, peak=0.84)
+
+
+# ── v2 新增音效（升级分支 / 特殊敌人 / Boss 技能）──────────
+
+def make_shoot_laser():
+    # 明亮清脆的高频“滋——/zin”：快速上滑后稳住 + 金属泛音 + 高频微颤
+    dur = 0.14
+    buf = new_buf(dur)
+
+    def f(t):
+        return 1400.0 * (2700.0 / 1400.0) ** min(1.0, t / 0.032)
+
+    add_tone(buf, 0.0, dur, f, "sine", amp=0.50, attack=0.0015, release=0.025, decay=15.0)
+    add_tone(buf, 0.0, dur, lambda t: f(t) * 2.0, "sine", amp=0.18, attack=0.0015, release=0.02, decay=20.0)
+    add_tone(buf, 0.0, dur, lambda t: f(t) * 2.76, "sine", amp=0.14, attack=0.002, release=0.02, decay=24.0)
+    add_tone(buf, 0.0, dur, lambda t: f(t) * 0.5, "saw", amp=0.16, attack=0.002, release=0.025, decay=13.0, lp=0.45, vib_rate=95.0, vib_depth=0.012)
+    add_noise(buf, 0.0, dur, amp=0.28, attack=0.003, release=0.03, decay=12.0, lp=0.8, am_rate=120.0, am_depth=0.6)
+    finish("shoot_laser", buf, peak=0.66)
+
+
+def make_shoot_toxin():
+    # 气体喷涌“噗嘶”+ 低气球泡音，闷一点
+    dur = 0.24
+    buf = new_buf(dur)
+    add_noise(buf, 0.0, dur, amp=1.0, attack=0.012, release=0.06, decay=9.0,
+              lp=lambda t: 0.06 + 0.32 * math.exp(-t / 0.035))
+    add_tone(buf, 0.015, 0.075, sweep(72.0, 135.0, 0.075, 0.7), "sine", amp=0.46, attack=0.006, release=0.025, decay=14.0)
+    add_tone(buf, 0.085, 0.085, sweep(88.0, 160.0, 0.085, 0.7), "sine", amp=0.40, attack=0.008, release=0.03, decay=13.0)
+    add_tone(buf, 0.0, 0.12, sweep(112.0, 56.0, 0.12, 0.8), "sine", amp=0.42, attack=0.006, release=0.05, decay=12.0)
+    finish("shoot_toxin", buf, peak=0.74)
+
+
+def make_shoot_weaken():
+    # 走调/下坠的“呜哇”电音：三路不同颤音的锯波/三角/正弦一起下行
+    dur = 0.18
+    buf = new_buf(dur)
+    sw = sweep(760.0, 300.0, dur, 0.9)
+    add_tone(buf, 0.0, dur, sw, "saw", amp=0.32, attack=0.006, release=0.03, decay=4.0, lp=0.22, vib_rate=27.0, vib_depth=0.055)
+    add_tone(buf, 0.0, dur, lambda t: sw(t) * 1.06, "triangle", amp=0.36, attack=0.006, release=0.03, decay=4.0, lp=0.35, vib_rate=23.0, vib_depth=0.045)
+    add_tone(buf, 0.0, dur, lambda t: sw(t) * 0.5, "sine", amp=0.34, attack=0.008, release=0.035, decay=5.0, vib_rate=18.0, vib_depth=0.04)
+    finish("shoot_weaken", buf, peak=0.66)
+
+
+def make_shoot_rail():
+    # 充能重击“咔—轰”：上膛点击 + 低频冲击 + 高频划破感
+    dur = 0.32
+    buf = new_buf(dur)
+    # “咔”：0-0.04s 充能点击
+    add_noise(buf, 0.0, 0.03, amp=0.7, attack=0.001, release=0.015, decay=60.0, lp=0.55)
+    add_tone(buf, 0.0, 0.045, sweep(900.0, 2300.0, 0.04, 0.7), "square", amp=0.18, attack=0.001, release=0.012, decay=30.0, duty=0.5, lp=0.35)
+    add_tone(buf, 0.0, 0.045, sweep(900.0, 2300.0, 0.04, 0.7), "sine", amp=0.22, attack=0.001, release=0.012, decay=30.0)
+    # “轰”：0.04s 起爆
+    t_hit = 0.04
+    rem = dur - t_hit
+    add_tone(buf, t_hit, rem, sweep(125.0, 38.0, rem, 0.75), "sine", amp=0.85, attack=0.003, release=0.11, decay=7.0)
+    add_tone(buf, t_hit, rem, sweep(160.0, 52.0, rem, 0.75), "saw", amp=0.34, attack=0.003, release=0.1, decay=8.0, lp=0.12)
+    add_noise(buf, t_hit, 0.14, amp=0.95, attack=0.004, release=0.09, decay=12.0, lp=0.10)
+    # 高频划破
+    add_noise(buf, t_hit, 0.12, amp=0.7, attack=0.0008, release=0.05, decay=22.0,
+              lp=lambda t: 0.2 + 0.6 * math.exp(-t / 0.03))
+    add_tone(buf, t_hit, 0.16, sweep(3400.0, 850.0, 0.16, 0.7), "sine", amp=0.24, attack=0.0015, release=0.05, decay=18.0)
+    add_tone(buf, t_hit, 0.10, 48.0, "sine", amp=0.44, attack=0.006, release=0.05, decay=10.0)
+    finish("shoot_rail", buf, peak=0.85, fade_out=0.015)
+
+
+def make_shield_break():
+    # 玻璃/水晶碎裂 + 细碎高频下坠“叮铃铃”
+    dur = 0.25
+    buf = new_buf(dur)
+    add_noise(buf, 0.0, 0.05, amp=0.95, attack=0.0006, release=0.025, decay=45.0, lp=0.9)
+    add_noise(buf, 0.0, 0.16, amp=0.45, attack=0.002, release=0.06, decay=16.0, lp=0.7)
+    # 水晶碎片：非谐高频短音，错落分布
+    for t0, f, a, dec in [(0.005, 3120.0, 0.22, 42.0), (0.018, 3890.0, 0.18, 50.0), (0.032, 2710.0, 0.17, 38.0),
+                          (0.050, 4460.0, 0.14, 55.0), (0.075, 3380.0, 0.12, 48.0), (0.100, 5040.0, 0.10, 60.0)]:
+        add_tone(buf, t0, 0.09, f, "sine", amp=a, attack=0.001, release=0.02, decay=dec)
+    # 下坠“叮铃铃”
+    for t0, f in [(0.055, 2093.0), (0.105, 1760.0), (0.155, 1396.9), (0.200, 1046.5)]:
+        add_tone(buf, t0, dur - t0, f, "sine", amp=0.26, attack=0.002, release=0.035, decay=24.0)
+        add_tone(buf, t0, dur - t0, f * 2.0, "sine", amp=0.08, attack=0.002, release=0.03, decay=30.0)
+    finish("shield_break", buf, peak=0.68)
+
+
+def make_split():
+    # 气泡“啵—啵”两声连分：两段上扬短音，第二声更高
+    dur = 0.18
+    buf = new_buf(dur)
+    add_tone(buf, 0.0, 0.062, sweep(380.0, 820.0, 0.062, 0.7), "sine", amp=0.60, attack=0.002, release=0.018, decay=12.0)
+    add_noise(buf, 0.0, 0.016, amp=0.35, attack=0.0008, release=0.01, decay=80.0, lp=0.5)
+    add_tone(buf, 0.075, 0.095, sweep(500.0, 1060.0, 0.095, 0.7), "sine", amp=0.64, attack=0.002, release=0.028, decay=11.0)
+    add_tone(buf, 0.075, 0.095, sweep(500.0, 1060.0, 0.095, 0.7), "triangle", amp=0.20, attack=0.002, release=0.028, decay=12.0, lp=0.45)
+    add_noise(buf, 0.075, 0.016, amp=0.35, attack=0.0008, release=0.01, decay=80.0, lp=0.5)
+    finish("split", buf, peak=0.72)
+
+
+def make_boss_skill():
+    # Boss 技能：低沉不祥的上涌号角 + 轻微震颤渐强（与 v1 boss.wav 的持续低频蜂鸣区分）
+    dur = 0.50
+    buf = new_buf(dur)
+    add_tone(buf, 0.0, dur, sweep(65.4, 98.0, dur, 1.0), "saw", amp=0.40, attack=0.26, release=0.09, lp=0.06, vib_rate=7.0, vib_depth=0.012, am_rate=8.5, am_depth=0.30)
+    add_tone(buf, 0.0, dur, sweep(98.0, 146.8, dur, 1.0), "saw", amp=0.22, attack=0.28, release=0.09, lp=0.07, am_rate=8.5, am_depth=0.28)
+    add_tone(buf, 0.0, dur, sweep(92.5, 138.6, dur, 1.0), "saw", amp=0.15, attack=0.30, release=0.09, lp=0.07)
+    add_tone(buf, 0.0, dur, sweep(32.7, 49.0, dur, 1.0), "sine", amp=0.50, attack=0.22, release=0.12)
+    add_noise(buf, 0.0, dur, amp=0.65, attack=0.22, release=0.10, decay=1.0, lp=0.045, am_rate=8.5, am_depth=0.38)
+    finish("boss_skill", buf, peak=0.84)
+
+
+# ── v3 新增音效（NK 细胞分支 / Boss 击杀演出）──────────────
+
+def make_shoot_nk():
+    # 短促有力的扇形喷吐“呼/噗”：带通感噪声快速扫频 + 暖噪噼啪 + 短低音冲击
+    dur = 0.19
+    buf = new_buf(dur)
+    # 主体喷气：低通先亮后闷（0.08→0.53→快速收暗），并叠一层带通感中频
+    add_noise(buf, 0.0, 0.17, amp=1.0, attack=0.006, release=0.07, decay=10.0,
+              lp=lambda t: 0.08 + 0.45 * math.exp(-((t - 0.018) / 0.038) ** 2))
+    add_noise(buf, 0.0, 0.14, amp=0.45, attack=0.004, release=0.05, decay=14.0, lp=0.16)
+    # 烈焰暖噪/噼啪：中频噪声快速调幅
+    add_noise(buf, 0.0, 0.13, amp=0.34, attack=0.004, release=0.05, decay=15.0, lp=0.34, am_rate=64.0, am_depth=0.82)
+    # 短低音冲击
+    add_tone(buf, 0.0, 0.16, sweep(155.0, 56.0, 0.16, 0.8), "sine", amp=0.62, attack=0.004, release=0.06, decay=11.0)
+    add_tone(buf, 0.0, 0.12, sweep(92.0, 44.0, 0.12, 0.8), "triangle", amp=0.26, attack=0.005, release=0.05, decay=13.0, lp=0.3)
+    finish("shoot_nk", buf, peak=0.80)
+
+
+def make_shoot_frost():
+    # 冰冷寒气“咝—”：高频气声噪声 + 下行冰晶小音 + 轻微低频
+    dur = 0.20
+    buf = new_buf(dur)
+    # 高频气声
+    add_noise(buf, 0.0, 0.19, amp=0.62, attack=0.012, release=0.075, decay=10.0, lp=0.85)
+    add_noise(buf, 0.0, 0.15, amp=0.28, attack=0.02, release=0.06, decay=12.0, lp=0.55, am_rate=38.0, am_depth=0.35)
+    # 几个下行的高频玻璃/冰晶小音
+    for t0, f, a in [(0.010, 4200.0, 0.28), (0.045, 3520.0, 0.26), (0.080, 2960.0, 0.24),
+                     (0.115, 2349.0, 0.22), (0.148, 1760.0, 0.20)]:
+        add_tone(buf, t0, 0.06, f, "sine", amp=a, attack=0.0015, release=0.02, decay=40.0)
+        add_tone(buf, t0, 0.05, f * 2.2, "sine", amp=a * 0.28, attack=0.0015, release=0.015, decay=55.0)
+    # 轻微低频冷气下压
+    add_tone(buf, 0.0, 0.17, sweep(320.0, 175.0, 0.17, 0.8), "sine", amp=0.24, attack=0.012, release=0.06, decay=10.0)
+    finish("shoot_frost", buf, peak=0.68)
+
+
+def make_boss_kill():
+    # 全场最有分量的 Boss 爆炸：明亮“咔”头 + 宽频爆裂 + 60-90Hz 轰鸣 + 0.4s 余响尾音
+    dur = 0.78
+    buf = new_buf(dur)
+    # 明亮高频“咔”头
+    add_noise(buf, 0.0, 0.03, amp=1.0, attack=0.0005, release=0.02, decay=50.0, lp=0.9)
+    add_tone(buf, 0.0, 0.05, sweep(3400.0, 1700.0, 0.05, 0.7), "sine", amp=0.26, attack=0.001, release=0.025, decay=40.0)
+    add_tone(buf, 0.0, 0.09, sweep(2100.0, 380.0, 0.09, 0.7), "saw", amp=0.16, attack=0.001, release=0.04, decay=20.0, lp=0.4)
+    # 宽频噪声爆裂冲击
+    t_boom = 0.012
+    add_noise(buf, t_boom, 0.30, amp=1.1, attack=0.002, release=0.15, decay=8.0, lp=0.5)
+    add_noise(buf, t_boom, 0.12, amp=0.72, attack=0.001, release=0.06, decay=20.0, lp=0.85)
+    add_noise(buf, t_boom, 0.36, amp=1.0, attack=0.004, release=0.18, decay=6.0, lp=0.07)
+    # 60-90Hz 低沉轰鸣
+    add_tone(buf, t_boom, 0.62, sweep(94.0, 58.0, 0.62, 0.8), "sine", amp=0.90, attack=0.005, release=0.26, decay=3.6)
+    add_tone(buf, t_boom, 0.58, sweep(86.0, 46.0, 0.58, 0.8), "saw", amp=0.34, attack=0.006, release=0.24, decay=4.8, lp=0.09)
+    add_tone(buf, t_boom, 0.66, sweep(72.0, 41.0, 0.66, 1.0), "sine", amp=0.55, attack=0.008, release=0.28, decay=3.0)
+    # 0.4s 余响尾音：闷噪声 + 下沉低音共振
+    add_noise(buf, 0.06, dur - 0.06, amp=0.55, attack=0.03, release=0.32, decay=4.6, lp=0.06)
+    add_tone(buf, 0.08, dur - 0.08, sweep(112.0, 54.0, dur - 0.08, 0.9), "sine", amp=0.28, attack=0.03, release=0.32, decay=4.2)
+    add_noise(buf, 0.10, 0.50, amp=0.22, attack=0.05, release=0.28, decay=5.5, lp=0.82, am_rate=17.0, am_depth=0.5)
+    finish("boss_kill", buf, peak=0.85, fade_out=0.02)
+
+
+# ── 背景音乐（20 秒无缝循环）──────────────────────────────
+# 所有声部循环写入 20s 缓冲；首尾交叉淡化 + 周期 LFO + 量化频率，
+# 接缝处波形连续，可无限循环。
+
+MUSIC_DUR = 20.0
+
+
+def _q(f):
+    """把频率量化到整段时长的整数周期，保证振荡器在循环点相位连续。"""
+    return round(f * MUSIC_DUR) / MUSIC_DUR
+
+
+def add_pad(buf, t0, dur, f, amp=0.05, attack=0.7, release=0.7):
+    n = len(buf)
+    n0 = int(round(t0 * SR))
+    count = int(round(dur * SR))
+    inv = 1.0 / SR
+    w1 = TAU * (f - 0.1) * inv
+    w2 = TAU * (f + 0.1) * inv
+    w2h = TAU * (2.0 * f) * inv
+    w3h = TAU * (3.0 * f) * inv
+    for i in range(count):
+        t = i * inv
+        e = envelope(t, dur, attack, release, 0.0)
+        s = (0.55 * math.sin(w1 * i) + 0.55 * math.sin(w2 * i)
+             + 0.20 * math.sin(w2h * i + 0.4) + 0.07 * math.sin(w3h * i))
+        buf[(n0 + i) % n] += amp * s * e
+
+
+def add_bass(buf, t0, dur, f, amp=0.17):
+    n = len(buf)
+    n0 = int(round(t0 * SR))
+    count = int(round(dur * SR))
+    inv = 1.0 / SR
+    w = TAU * f * inv
+    w2 = TAU * (2.0 * f) * inv
+    for i in range(count):
+        t = i * inv
+        e = envelope(t, dur, 0.45, 0.45, 0.55)
+        s = math.sin(w * i) + 0.28 * math.sin(w2 * i)
+        buf[(n0 + i) % n] += amp * s * e
+
+
+def add_pluck(buf, t0, dur, f, amp):
+    n = len(buf)
+    n0 = int(round(t0 * SR))
+    count = int(round(dur * SR))
+    inv = 1.0 / SR
+    w = TAU * f * inv
+    w2 = TAU * (2.0 * f) * inv
+    w3 = TAU * (3.0 * f) * inv
+    for i in range(count):
+        t = i * inv
+        e = envelope(t, dur, 0.008, 0.06, 5.0)
+        s = math.sin(w * i) + 0.32 * math.sin(w2 * i) + 0.10 * math.sin(w3 * i)
+        buf[(n0 + i) % n] += amp * s * e
+
+
+def make_music():
+    n = int(round(MUSIC_DUR * SR))
+    buf = [0.0] * n
+    bar = 4.0  # 60 BPM，5 小节
+
+    # A 小调进行：Am - Fmaj7 - Cmaj7 - G6 - Am(add9)
+    chords = [
+        [110.00, 164.81, 220.00, 261.63, 329.63],
+        [87.31, 130.81, 174.61, 220.00, 329.63],
+        [65.41, 98.00, 130.81, 164.81, 246.94, 392.00],
+        [98.00, 146.83, 196.00, 246.94, 329.63],
+        [110.00, 164.81, 220.00, 246.94, 261.63, 329.63],
+    ]
+    for b, notes in enumerate(chords):
+        t_start = b * bar - 0.35
+        dur = bar + 0.7
+        for f in notes:
+            add_pad(buf, t_start, dur, _q(f), amp=0.050, attack=0.70, release=0.70)
+        add_bass(buf, b * bar - 0.2, bar + 0.4, _q(notes[0]), amp=0.17)
+
+    # 缓慢琶音（每小节 8 个 0.5s 步，带回声）
+    arp_bars = [
+        [(0, 440.00), (1, 659.25), (2, 523.25), (4, 493.88), (5, 659.25), (6, 523.25), (7, 440.00)],
+        [(0, 349.23), (1, 523.25), (2, 659.25), (3, 440.00), (5, 523.25), (6, 440.00), (7, 349.23)],
+        [(0, 523.25), (1, 392.00), (2, 659.25), (3, 493.88), (5, 392.00), (6, 659.25), (7, 523.25)],
+        [(0, 392.00), (1, 587.33), (2, 493.88), (3, 659.25), (5, 587.33), (6, 493.88), (7, 392.00)],
+        [(0, 440.00), (1, 659.25), (2, 493.88), (3, 523.25), (5, 659.25), (6, 523.25), (7, 440.00)],
+    ]
+    step = 0.5
+    for b, events in enumerate(arp_bars):
+        for st, f in events:
+            t0 = b * bar + st * step
+            for delay, mul in [(0.0, 1.0), (0.5, 0.38), (1.0, 0.16)]:
+                add_pluck(buf, t0 + delay, 0.55, _q(f), 0.105 * mul)
+
+    # 高频微光：E6 / D6，慢 LFO（整段整数周期）
+    for f, amp, lfo_cycles, phase_off in [(1318.5, 0.016, 2.0, 0.0), (1174.66, 0.010, 3.0, 1.3)]:
+        fq = _q(f)
+        w = TAU * fq / SR
+        lfo_w = TAU * lfo_cycles / MUSIC_DUR
+        for i in range(n):
+            t = i / SR
+            lfo = 0.5 - 0.5 * math.cos(lfo_w * t + phase_off)
+            buf[i] += amp * lfo * math.sin(w * i)
+
+    # 接缝检查（归一化前）
+    seam = abs(buf[0] - buf[-1])
+    mx = max(abs(v) for v in buf)
+    print("  music 接缝跳变(归一化前) = %.6f  (峰值 %.3f)" % (seam, mx))
+    finish("music", buf, peak=0.70, fade_in=0.0, fade_out=0.0)
+
+
+# ── 入口 ──────────────────────────────────────────────────
+
+MAKERS = [
+    make_shoot_neutrophil,
+    make_shoot_macrophage,
+    make_shoot_plasma,
+    make_shoot_killer,
+    make_hit,
+    make_kill,
+    make_splash,
+    make_leak,
+    make_place,
+    make_upgrade,
+    make_sell,
+    make_wave_start,
+    make_wave_clear,
+    make_won,
+    make_lost,
+    make_click,
+    make_error,
+    make_boss,
+    make_shoot_laser,
+    make_shoot_toxin,
+    make_shoot_weaken,
+    make_shoot_rail,
+    make_shield_break,
+    make_split,
+    make_boss_skill,
+    make_shoot_nk,
+    make_shoot_frost,
+    make_boss_kill,
+    make_music,
+]
+
+
+def main():
+    os.makedirs(OUT_DIR, exist_ok=True)
+    print("生成音频到: %s" % OUT_DIR)
+    for fn in MAKERS:
+        fn()
+    files = sorted(f for f in os.listdir(OUT_DIR) if f.endswith(".wav"))
+    print("完成，共 %d 个 wav 文件。" % len(files))
+
+
+if __name__ == "__main__":
+    main()

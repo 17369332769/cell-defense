@@ -1,0 +1,90 @@
+extends Node2D
+## 细胞阵地 —— 主协调器：串联玩法核心(game)、渲染(renderer)、界面(ui)、音频(audio)。
+## 操作：1-6 选塔，左键空地放置 / 点击已放塔查看，右键取消选中，空格召唤下一波，
+## P/Esc 暂停，F 切换倍速，M 静音，R 结算后重开。
+
+const Data := preload("res://scripts/data.gd")
+const GameCoreScript := preload("res://scripts/game.gd")
+const RendererScript := preload("res://scripts/renderer.gd")
+const UIScript := preload("res://scripts/ui.gd")
+const AudioScript := preload("res://scripts/audio.gd")
+
+var game
+var renderer
+var ui
+var audio
+
+func _ready() -> void:
+	game = GameCoreScript.new()
+	renderer = RendererScript.new()
+	renderer.game = game
+	add_child(renderer)
+	ui = UIScript.new()
+	ui.game = game
+	add_child(ui)
+	audio = AudioScript.new()
+	add_child(audio)
+	game.sfx.connect(Callable(audio, "play"))
+	game.event.connect(Callable(renderer, "on_event"))
+	game.event.connect(Callable(ui, "on_event"))
+
+func _process(delta: float) -> void:
+	game.update(delta)
+	var mouse := get_global_mouse_position()
+	var in_game: bool = game.state == "ready" or game.state == "fighting"
+	renderer.build_type = ui.selected_build_type
+	renderer.selected_tower = ui.selected_tower
+	renderer.mouse_pos = mouse
+	renderer.hover_enabled = in_game and not game.paused and ui.selected_tower.is_empty() and not ui.is_over_ui(mouse)
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo:
+		_handle_key(event.keycode)
+	elif event is InputEventMouseButton and event.pressed:
+		if event.button_index == MOUSE_BUTTON_LEFT:
+			_handle_left_click(get_global_mouse_position())
+		elif event.button_index == MOUSE_BUTTON_RIGHT:
+			if not ui.selected_tower.is_empty():
+				ui.selected_tower = {}
+
+func _handle_left_click(pos: Vector2) -> void:
+	if ui.handle_click(pos):
+		return
+	if game.paused:
+		return
+	if game.state != "ready" and game.state != "fighting":
+		return
+	if pos.y <= Data.FIELD_TOP or pos.y >= Data.FIELD_BOTTOM:
+		return
+	var tower = game.tower_at(pos)
+	if tower != null:
+		ui.selected_tower = tower
+		game.emit_sfx("click")
+		return
+	ui.selected_tower = {}
+	if not game.try_place_tower(pos, ui.selected_build_type):
+		game.emit_sfx("error")
+
+func _handle_key(keycode: int) -> void:
+	match keycode:
+		KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6:
+			var idx: int = keycode - KEY_1
+			if idx < Data.TOWER_ORDER.size() and _in_game() and not game.paused:
+				ui.select_build(Data.TOWER_ORDER[idx])
+		KEY_SPACE:
+			if game.state == "ready" and not game.paused:
+				game.call_next_wave()
+		KEY_P, KEY_ESCAPE:
+			if _in_game():
+				ui.toggle_pause()
+		KEY_F:
+			if _in_game():
+				ui.cycle_speed()
+		KEY_M:
+			audio.toggle_mute()
+		KEY_R:
+			if game.state == "won" or game.state == "lost":
+				ui.request_restart()
+
+func _in_game() -> bool:
+	return game.state == "ready" or game.state == "fighting"

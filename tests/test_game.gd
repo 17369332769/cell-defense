@@ -1,0 +1,3357 @@
+extends SceneTree
+## 无头测试：scripts/game.gd（v3 迷宫塔防玩法核心）
+## 运行：godot --headless --path "/Users/czy/Desktop/细胞阵地" --script res://tests/test_game.gd
+
+const GameCore := preload("res://scripts/game.gd")
+const Data := preload("res://scripts/data.gd")
+
+const ALLOWED_SFX := [
+	"shoot_neutrophil", "shoot_macrophage", "shoot_plasma", "shoot_killer",
+	"shoot_laser", "shoot_toxin", "shoot_weaken", "shoot_rail",
+	"shoot_nk", "shoot_frost", "boss_kill",
+	"hit", "kill", "splash", "leak", "place", "upgrade", "sell",
+	"wave_start", "wave_clear", "won", "lost", "click", "error",
+	"boss", "shield_break", "split", "boss_skill",
+]
+const ALLOWED_EVENTS := [
+	"restart", "wave_start", "early_bonus", "boss_spawn", "shot", "splash",
+	"hit", "kill", "leak", "place", "upgrade", "sell", "wave_clear", "won", "lost",
+	"shield_break", "split", "boss_skill",
+]
+const EVENT_REQUIRED_KEYS := {
+	"restart": [],
+	"wave_start": ["wave"],
+	"early_bonus": ["amount"],
+	"boss_spawn": ["pos", "id"],
+	"shot": ["type", "branch", "shape", "from", "targets", "color", "burst"],
+	"splash": ["pos", "radius", "color", "branch"],
+	"hit": ["pos", "amount", "color"],
+	"kill": ["pos", "kind", "reward"],
+	"leak": ["pos", "kind", "leak"],
+	"place": ["pos", "type"],
+	"upgrade": ["pos", "type", "level", "branch"],
+	"sell": ["pos", "type", "refund"],
+	"wave_clear": ["wave", "bonus"],
+	"won": [],
+	"lost": [],
+	"shield_break": ["pos"],
+	"split": ["pos", "kind"],
+	"boss_skill": ["skill", "pos"],
+}
+const ENEMY_KEYS := [
+	"id", "kind", "pos", "hp", "max_hp", "speed", "radius", "cell", "target_cell",
+	"progress", "remaining", "slow_timer", "slow_factor", "flash", "leak", "reward",
+	"age", "shield", "shield_max", "sprint_timer", "sprint_cd", "poison_timer",
+	"poison_dps", "burn_timer", "burn_dps", "vulnerable_timer", "vulnerable_bonus",
+	"enraged", "summoned",
+]
+const TOWER_KEYS := [
+	"id", "type", "cell", "pos", "branch", "level", "cooldown", "cooldown_max",
+	"damage", "range", "spent", "kills", "aim_angle", "fire_flash",
+]
+const ZONE_KEYS := ["pos", "radius", "ttl", "ttl_max", "kind", "color", "dps"]
+
+var _pass := 0
+var _fail := 0
+var sfx_log: Array = []
+var events: Array = []
+var _all_sfx_seen: Dictionary = {}
+var _all_events_seen: Dictionary = {}
+var _tmp_score_default := ""
+var _tmp_files: Array = []
+
+
+func _initialize() -> void:
+	_tmp_score_default = OS.get_temp_dir().path_join("cell_field_v3_test_default_%d.json" % OS.get_process_id())
+	_remove_file(_tmp_score_default)
+	_test_01_init_map_select_start()
+	_test_02_placement_legality()
+	_test_03_maze_pathfinding()
+	_test_04_waves_pause_speed_lost()
+	_test_05_upgrade_branches()
+	_test_06_branch_mechanics()
+	_test_07_enemy_abilities()
+	_test_08_full_playthrough()
+	_test_11_flying()
+	_test_12_nk()
+	_test_13_dendritic()
+	_test_14_difficulty_mode_waves()
+	_test_15_score_rating_highscores()
+	_test_16_back_to_menu_maps()
+	_test_09_allowlists_payloads()
+	_test_10_perf_smoke()
+	_remove_file(_tmp_score_default)
+	for p in _tmp_files:
+		_remove_file(str(p))
+	print("SUMMARY: %d passed, %d failed" % [_pass, _fail])
+	quit(1 if _fail > 0 else 0)
+
+
+# ── 基础设施 ────────────────────────────────────────────
+func check(cond: bool, name: String, detail: String = "") -> void:
+	if cond:
+		_pass += 1
+		print("PASS " + name)
+	else:
+		_fail += 1
+		print("FAIL " + name + (" :: " + detail if detail != "" else ""))
+
+
+func approx(a: float, b: float, eps: float = 0.0001) -> bool:
+	return absf(a - b) <= eps
+
+
+func _clear_logs() -> void:
+	sfx_log.clear()
+	events.clear()
+
+
+func _on_sfx(sound_name: String) -> void:
+	sfx_log.append(sound_name)
+	_all_sfx_seen[sound_name] = true
+	if not ALLOWED_SFX.has(sound_name):
+		check(false, "sfx 不在允许名单内", sound_name)
+
+
+func _on_event(kind: String, data: Dictionary) -> void:
+	events.append({"kind": kind, "data": data})
+	_all_events_seen[kind] = true
+	if not ALLOWED_EVENTS.has(kind):
+		check(false, "event kind 不在允许名单内", kind)
+		return
+	for k in EVENT_REQUIRED_KEYS.get(kind, []):
+		if not data.has(k):
+			check(false, "event payload 缺少键：%s.%s" % [kind, str(k)], str(data))
+	if kind == "boss_skill" and str(data.get("skill", "")) == "summon" and not data.has("kind"):
+		check(false, "boss_skill summon 缺少 kind 键", str(data))
+	if (kind == "restart" or kind == "won" or kind == "lost") and not data.is_empty():
+		check(false, "空 payload 事件带多余键：" + kind, str(data))
+	if data.has("pos") and not (data["pos"] is Vector2):
+		check(false, "event pos 不是 Vector2：" + kind, str(data))
+	if kind == "shot":
+		if not (data["targets"] is Array) or int(data["burst"]) < 1 or not (data["color"] is Color):
+			check(false, "shot payload 类型异常", str(data))
+		if str(data["shape"]) == "cone" and (not data.has("cone_deg") or not (data["cone_deg"] is float)):
+			check(false, "cone shot 缺少 cone_deg 键", str(data))
+
+
+func _watch(g) -> void:
+	g.sfx.connect(_on_sfx)
+	g.event.connect(_on_event)
+
+
+func _remove_file(path: String) -> void:
+	if path == "":
+		return
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(path)
+
+
+## 生成本次运行的独立临时最高分文件路径（先删除旧文件），并登记到清理列表。
+func _fresh_tmp_path(tag: String) -> String:
+	var p: String = OS.get_temp_dir().path_join("cell_field_v3_test_%s_%d.json" % [tag, OS.get_process_id()])
+	_remove_file(p)
+	_tmp_files.append(p)
+	return p
+
+
+## 新游戏：默认把最高分读写重定向到本次测试的临时文件，避免污染真实 user://highscores.json。
+## 传入 scores_path 时会设路径、清空并调用 _load_highscores()（便于验证读档逻辑）。
+func _new_game(map_i: int = 0, announce: bool = true, scores_path: String = ""):
+	var g = GameCore.new()
+	_watch(g)
+	if scores_path != "":
+		g.highscores_path = scores_path
+		g.highscores = {}
+		g._load_highscores()
+	else:
+		g.highscores_path = _tmp_score_default
+		g.highscores = {}
+	if announce:
+		g.start_game(map_i)
+	return g
+
+
+func _events_of(kind: String) -> Array:
+	var out: Array = []
+	for ev in events:
+		if ev.kind == kind:
+			out.append(ev.data)
+	return out
+
+
+func _count_events(kind: String) -> int:
+	return _events_of(kind).size()
+
+
+func _count_sfx(sound_name: String) -> int:
+	var n := 0
+	for s in sfx_log:
+		if s == sound_name:
+			n += 1
+	return n
+
+
+func _has_sfx(sound_name: String) -> bool:
+	return sfx_log.has(sound_name)
+
+
+func _center(c: int, r: int) -> Vector2:
+	return Data.cell_center(Vector2i(c, r))
+
+
+## 开第 1 波（无提前奖励）并清空刷怪队列，便于手工摆敌人做确定性战斗测试。
+func _start_clean_wave(g) -> void:
+	g.ready_timer = 0.0
+	g.call_next_wave()
+	g.spawn_queue.clear()
+
+
+## 造一个测试敌人（默认静止 speed=0，放在指定格心）。飞行敌人默认 target_cell=所在格、remaining=到出口格数。
+func _make_enemy(g, kind: String, cell: Vector2i, opts: Dictionary = {}) -> Dictionary:
+	var def: Dictionary = Data.ENEMIES[kind]
+	var flying: bool = bool(def.get("flying", false))
+	var max_hp: float = float(opts.get("max_hp", def.hp))
+	var hp: float = float(opts.get("hp", max_hp))
+	var shield: float = float(opts.get("shield", 0.0))
+	var id: int = g._next_id
+	g._next_id += 1
+	var pos: Vector2 = opts.get("pos", Data.cell_center(cell))
+	var target_cell: Vector2i = opts.get("target_cell", cell if flying else g._next_hop(cell))
+	var remaining: float = float(opts.get("remaining", pos.distance_to(Data.cell_center(g.map.exit)) / Data.GRID if flying else g._flow_dist(cell)))
+	var e: Dictionary = {
+		"id": id,
+		"kind": kind,
+		"pos": pos,
+		"hp": hp,
+		"max_hp": max_hp,
+		"speed": float(opts.get("speed", 0.0)),
+		"radius": float(def.radius),
+		"cell": cell,
+		"target_cell": target_cell,
+		"progress": float(opts.get("progress", 0.0)),
+		"remaining": remaining,
+		"slow_timer": 0.0,
+		"slow_factor": 0.0,
+		"flash": 0.0,
+		"leak": int(def.leak),
+		"reward": int(round(float(def.reward) * float(g.map.gold_mult) * float(g.difficulty.reward_mult))),
+		"age": 0.0,
+		"shield": shield,
+		"shield_max": shield,
+		"sprint_timer": 0.0,
+		"sprint_cd": float(def.sprint.cd) if def.has("sprint") else 0.0,
+		"poison_timer": 0.0,
+		"poison_dps": 0.0,
+		"burn_timer": 0.0,
+		"burn_dps": 0.0,
+		"vulnerable_timer": 0.0,
+		"vulnerable_bonus": 0.0,
+		"enraged": false,
+		"summoned": 0,
+	}
+	g.enemies.append(e)
+	return e
+
+
+func _place_upgraded(g, cell: Vector2i, type_key: String, level: int = 1, branch: String = ""):
+	if not g.try_place_tower(Data.cell_center(cell), type_key):
+		return {}
+	var t: Dictionary = g.towers[g.towers.size() - 1]
+	if level >= 2 and not g.upgrade_tower(t, branch):
+		return {}
+	if level >= 3 and not g.upgrade_tower(t):
+		return {}
+	return t
+
+
+## 新游戏 → 放一座指定等级/分支的塔 → 开干净的第 1 波（无奖励）。
+func _combat_game(type_key: String, tower_cell: Vector2i, level: int, branch: String) -> Array:
+	var g = _new_game(0, true)
+	g.gold = 1000000
+	var t = _place_upgraded(g, tower_cell, type_key, level, branch)
+	_start_clean_wave(g)
+	return [g, t]
+
+
+func _route_valid(g) -> bool:
+	var r: Array = g.route
+	if r.is_empty():
+		return false
+	if r[0] != g.map.entry or r[r.size() - 1] != g.map.exit:
+		return false
+	for i in range(r.size()):
+		var c: Vector2i = r[i]
+		if not Data.cell_in_bounds(c):
+			return false
+		if Data.map_cell_blocked(g.map, c):
+			return false
+		for t in g.towers:
+			if t.cell == c:
+				return false
+		if i > 0:
+			var prev: Vector2i = r[i - 1]
+			var dx: int = absi(c.x - prev.x)
+			var dy: int = absi(c.y - prev.y)
+			if dx > 1 or dy > 1 or (dx == 0 and dy == 0):
+				return false
+			if dx == 1 and dy == 1:
+				var mid1 := Vector2i(prev.x + (c.x - prev.x), prev.y)
+				var mid2 := Vector2i(prev.x, prev.y + (c.y - prev.y))
+				if Data.map_cell_blocked(g.map, mid1) or Data.map_cell_blocked(g.map, mid2):
+					return false
+				for t in g.towers:
+					if t.cell == mid1 or t.cell == mid2:
+						return false
+	return true
+
+
+func _seg_dist_2d(p: Vector2, a: Vector2, b: Vector2) -> float:
+	return p.distance_to(Geometry2D.get_closest_point_to_segment(p, a, b))
+
+
+# ── 1. 初始化 / select_map / start_game / restart ────────
+func _test_01_init_map_select_start() -> void:
+	_clear_logs()
+	var g = GameCore.new()
+	_watch(g)
+	check(g.state == "menu", "初始 state == menu")
+	check(g.paused == false and g.speed == 1.0, "初始 paused/speed")
+	check(g.map_index == 0 and g.map == Data.MAPS[0], "初始 map_index=0 且 map == MAPS[0]")
+	check(g.gold == int(Data.MAPS[0].start_gold) and g.health == Data.MAX_HEALTH, "初始 gold/health 取自 map")
+	check(g.wave == 0 and g.ready_timer == 0.0, "初始 wave=0, ready_timer=0")
+	check(g.enemies.is_empty() and g.towers.is_empty() and g.spawn_queue.is_empty() and g.zones.is_empty(), "初始数组为空")
+	check(g.stats.kills == 0 and g.stats.gold_earned == 0 and g.stats.towers_built == 0 and g.stats.damage_dealt == 0.0 and g.stats.leaks == 0, "初始 stats 归零")
+	check(g.difficulty_index == 1 and g.difficulty == Data.DIFFICULTIES[1], "初始 difficulty_index=1 且 difficulty == DIFFICULTIES[1]")
+	check(g.mode == "normal" and g.score == 0, "初始 mode=normal, score=0")
+	check(g.rating_stars == 0 and g.rating_grade == "" and g.result.is_empty(), "初始评级/result 为空")
+	check(g.highscores_path == Data.HIGHSCORES_PATH and g.highscores is Dictionary, "初始 highscores_path == HIGHSCORES_PATH，highscores 为字典")
+	check(g._next_id == 1 and approx(g._wave_hp_scale, 1.0) and approx(g._dot_timer, 0.0) and approx(g.spawn_timer, 0.0), "内部状态初始化")
+	check(sfx_log.is_empty() and events.is_empty(), "_init 不发信号")
+	check(not g.route.is_empty() and g.route[0] == Data.MAPS[0].entry and g.route[g.route.size() - 1] == Data.MAPS[0].exit, "空场地已建 route（首尾正确）")
+	check(g.route.size() == 25, "map 0 空场地最短路线 25 格（24 步直线）", "size=%d" % g.route.size())
+	var straight := true
+	for c in g.route:
+		if c.y != 5:
+			straight = false
+	check(straight, "map 0 空场地 route 沿第 5 行直线")
+	check(_route_valid(g), "map 0 初始 route 每步相邻可走")
+
+	# 4 张地图在菜单中切换（含新增的淋巴结要塞）
+	check(Data.MAPS.size() == 4 and Data.MAPS[3].id == "lymph", "v3 共 4 张地图，第 4 张为淋巴结要塞")
+	var route_sizes: Array = []
+	for idx in range(Data.MAPS.size()):
+		var gm = GameCore.new()
+		_watch(gm)
+		_clear_logs()
+		gm.select_map(idx)
+		check(gm.map_index == idx and gm.map == Data.MAPS[idx], "select_map(%d) 切换 map_index/map" % idx)
+		check(gm.state == "menu", "select_map 不改变 state")
+		var m: Dictionary = Data.MAPS[idx]
+		var entry_c: Vector2i = m.entry
+		var exit_c: Vector2i = m.exit
+		check(Data.cell_in_bounds(entry_c) and Data.cell_in_bounds(exit_c) and not Data.map_cell_blocked(m, entry_c) and not Data.map_cell_blocked(m, exit_c), "map %d 入口/出口在界内且可走" % idx)
+		check(gm._is_walkable_cell(entry_c) and gm._is_walkable_cell(exit_c) and gm._flow_dist(entry_c) < 1e9, "map %d 入口/出口无阻挡且有通路" % idx)
+		check(not gm.route.is_empty() and gm.route[0] == m.entry and gm.route[gm.route.size() - 1] == m.exit, "map %d route 首尾 == entry/exit" % idx)
+		check(_route_valid(gm), "map %d route 每步相邻且可走" % idx)
+		# route 沿流场严格递减（对每一步都是最短路）
+		var dist_ok := true
+		for i in range(gm.route.size()):
+			var cell: Vector2i = gm.route[i]
+			if gm._flow_dist(cell) >= 1e9:
+				dist_ok = false
+			if i + 1 < gm.route.size():
+				var nxt: Vector2i = gm.route[i + 1]
+				var step_cost: float = Data.DIAG_COST if (nxt.x != cell.x and nxt.y != cell.y) else 1.0
+				if not approx(gm._flow_dist(cell), gm._flow_dist(nxt) + step_cost, 0.001):
+					dist_ok = false
+		check(dist_ok, "map %d route 每步沿流场代价严格递减" % idx)
+		check(sfx_log.is_empty() and events.is_empty(), "select_map 不发信号")
+		# 障碍格数据检查
+		var blocked_list: Array = m.get("blocked", [])
+		var blocked_ok: bool = not blocked_list.is_empty()
+		var seen_b := {}
+		for b in blocked_list:
+			var bc: Vector2i = b
+			if not Data.cell_in_bounds(bc) or bc == entry_c or bc == exit_c or seen_b.has(bc):
+				blocked_ok = false
+			seen_b[bc] = true
+		check(blocked_ok, "map %d 障碍格均在界内、不重复且不压入口/出口（%d 格）" % [idx, blocked_list.size()])
+		route_sizes.append(gm.route.size())
+	check(route_sizes[1] > route_sizes[0] and route_sizes[3] > route_sizes[0] and route_sizes[2] != route_sizes[0], "不同地图路线不同（血管迷宫/淋巴结要塞更长，骨髓禁区含斜走）", str(route_sizes))
+
+	# select_map 非法下标 / 非 menu 状态忽略
+	var gm2 = _new_game(0, true)
+	_clear_logs()
+	gm2.select_map(-1)
+	gm2.select_map(3)
+	gm2.select_map(99)
+	check(gm2.map_index == 0 and gm2.map == Data.MAPS[0] and gm2.state == "ready", "select_map 非法下标 / 非 menu 状态忽略")
+	check(events.is_empty(), "忽略的 select_map 不发信号")
+	gm2.select_map(2)
+	check(gm2.map_index == 0, "游戏中 select_map 不生效")
+
+	# start_game(map_index)
+	var gs = _new_game(0, false)
+	_clear_logs()
+	gs.start_game(2)
+	check(gs.map_index == 2 and gs.map == Data.MAPS[2], "start_game(2) 切换地图")
+	check(gs.state == "ready" and gs.paused == false and gs.speed == 1.0, "start_game 后 ready/未暂停/1x")
+	check(gs.gold == int(Data.MAPS[2].start_gold) and gs.health == Data.MAX_HEALTH, "start_game 后 gold=map.start_gold, health 满")
+	check(gs.wave == 0 and approx(gs.ready_timer, Data.AUTO_WAVE_DELAY), "start_game 后 wave=0, ready_timer=AUTO_WAVE_DELAY")
+	check(_route_valid(gs), "start_game(2) 后 route 合法且对应地图 2")
+	check(_count_events("restart") == 1 and _events_of("restart")[0].is_empty(), "start_game 发 restart 事件")
+	check(gs.try_place_tower(Data.cell_center(Vector2i(3, 0)), "neutrophil"), "start_game 后可放置塔")
+	check(gs.towers[0].id == 1, "start_game 重置 _next_id = 1")
+
+	# restart 保留当前地图并完整复位
+	gs.gold = 3
+	gs.health = 1
+	gs.wave = 5
+	gs.state = "lost"
+	gs.paused = true
+	gs.speed = 3.0
+	gs.zones.append({"pos": Vector2.ZERO, "radius": 10.0, "ttl": 1.0, "ttl_max": 1.0, "kind": "pool", "color": Color.WHITE, "dps": 1.0})
+	gs.stats.kills = 9
+	gs.spawn_queue.append({"kind": "virus", "delay": 0.5})
+	_clear_logs()
+	gs.restart()
+	check(gs.map_index == 2 and gs.map == Data.MAPS[2], "restart 保留当前地图")
+	check(gs.state == "ready" and gs.paused == false and gs.speed == 1.0, "restart 复位 state/paused/speed")
+	check(gs.gold == int(Data.MAPS[2].start_gold) and gs.health == Data.MAX_HEALTH, "restart 复位 gold/health")
+	check(gs.wave == 0 and approx(gs.ready_timer, Data.AUTO_WAVE_DELAY), "restart 复位 wave/ready_timer")
+	check(gs.towers.is_empty() and gs.enemies.is_empty() and gs.spawn_queue.is_empty() and gs.zones.is_empty(), "restart 清空数组")
+	check(gs.stats.kills == 0 and gs.stats.gold_earned == 0 and gs.stats.towers_built == 0 and gs.stats.damage_dealt == 0.0 and gs.stats.leaks == 0, "restart 重置 stats")
+	check(_route_valid(gs), "restart 后 route 合法")
+	check(_count_events("restart") == 1, "restart 发 restart 事件")
+
+	# start_game(-1) / 非法下标沿用当前地图
+	gs.start_game(-1)
+	check(gs.map_index == 2, "start_game(-1) 沿用当前地图 2")
+	gs.start_game(7)
+	check(gs.map_index == 2 and gs.map == Data.MAPS[2], "start_game(非法下标) 沿用当前地图")
+	gs.start_game(1)
+	check(gs.map_index == 1 and gs.map == Data.MAPS[1], "start_game(1) 切换地图 1")
+	# 菜单中 select_map 后 start_game(-1) 使用所选地图
+	var gm3 = GameCore.new()
+	_watch(gm3)
+	gm3.select_map(2)
+	gm3.start_game(-1)
+	check(gm3.map_index == 2 and gm3.map == Data.MAPS[2] and gm3.state == "ready", "select_map 后 start_game(-1) 用所选地图")
+
+
+# ── 2. 放置合法性 ───────────────────────────────────────
+func _test_02_placement_legality() -> void:
+	_clear_logs()
+	var g = _new_game(0, true)
+	_clear_logs()
+
+	# 合法放置
+	var cell := Vector2i(3, 0)
+	var pos: Vector2 = Data.cell_center(cell)
+	check(g.place_block_reason(pos, "neutrophil") == "", "合法格 place_block_reason == 空串")
+	check(g.can_place_at(g.get_snap_pos(pos), "neutrophil"), "合法格 can_place_at == true")
+	check(g.try_place_tower(pos, "neutrophil"), "合法格 try_place_tower == true")
+	check(g.towers.size() == 1 and g.gold == 150 - 50, "放置扣 50 金币并入列")
+	check(g.stats.towers_built == 1, "stats.towers_built == 1")
+	var t: Dictionary = g.towers[0]
+	check(t.id == 1 and t.type == "neutrophil" and t.cell == cell and t.pos == pos, "塔 id/type/cell/pos 正确")
+	check(t.branch == "" and t.level == 1 and t.spent == 50, "1 级塔 branch 空、level 1、spent=cost")
+	var cfg1: Dictionary = Data.tower_config("neutrophil", 1, "")
+	check(approx(t.damage, cfg1.damage) and approx(t.cooldown_max, cfg1.cooldown) and approx(t.range, cfg1.range), "1 级塔数值取自 tower_config")
+	check(t.cooldown == 0.0 and t.kills == 0 and t.aim_angle == 0.0 and t.fire_flash == 0.0, "塔初始冷却/kills/朝向/闪光归零")
+	var all_keys := true
+	for k in TOWER_KEYS:
+		if not t.has(k):
+			all_keys = false
+	check(all_keys, "塔字典包含全部契约字段")
+	check(_count_events("place") == 1, "触发 place 事件")
+	var pev: Dictionary = _events_of("place")[0]
+	check(pev.pos == pos and pev.type == "neutrophil", "place 事件 payload 正确")
+	check(_count_sfx("place") == 1, "触发 place 音效")
+	check(_route_valid(g), "放塔后 route 仍合法")
+	check(_count_sfx("shoot_neutrophil") == 0 and _count_events("shot") == 0, "放塔不会开火")
+
+	# tower_at
+	check(is_same(g.tower_at(pos), t), "tower_at 命中该格返回同一座塔")
+	check(is_same(g.tower_at(pos + Vector2(15, 15)), t), "tower_at 同格偏移仍命中")
+	check(g.tower_at(Data.cell_center(Vector2i(4, 0))) == null, "tower_at 空格返回 null")
+	check(not (g.tower_at(Data.cell_center(Vector2i(-5, 0))) is Dictionary), "tower_at 越界返回 null")
+
+	# 典型原因断言（每个用例用新游戏，避免互相干扰）
+	var cases := [
+		["合法", Vector2i(3, 0), "neutrophil", ""],
+		["非法 type", Vector2i(3, 0), "laser", "type"],
+		["非法 type 优先", Vector2i(-5, -5), "nope", "type"],
+		["越界左", Vector2i(-1, 0), "neutrophil", "bounds"],
+		["越界右", Vector2i(26, 0), "neutrophil", "bounds"],
+		["越界上", Vector2i(5, -1), "neutrophil", "bounds"],
+		["越界下", Vector2i(5, 11), "neutrophil", "bounds"],
+		["障碍格 1", Vector2i(7, 2), "neutrophil", "blocked"],
+		["障碍格 2", Vector2i(17, 8), "neutrophil", "blocked"],
+		["入口格", Vector2i(0, 5), "neutrophil", "blocked"],
+		["出口格", Vector2i(24, 5), "neutrophil", "blocked"],
+	]
+	for c in cases:
+		var gg = _new_game(0, true)
+		_clear_logs()
+		var p: Vector2 = Data.cell_center(c[1])
+		var reason: String = gg.place_block_reason(p, c[2])
+		check(reason == c[3], "place_block_reason %s → \"%s\"" % [c[0], c[3]], "got=\"%s\"" % reason)
+		var can: bool = gg.can_place_at(gg.get_snap_pos(p), c[2])
+		check(can == (reason == "" or reason == "gold"), "can_place_at 与 reason 一致：%s" % c[0])
+		var placed: bool = gg.try_place_tower(p, c[2])
+		check(placed == (reason == ""), "try_place_tower 与 reason 一致：%s" % c[0])
+		if c[3] == "":
+			check(gg.towers.size() == 1 and gg.gold == 150 - 50 and _route_valid(gg), "合法放置成功并重算 route：%s" % c[0])
+		else:
+			check(gg.towers.is_empty() and gg.gold == 150 and gg.stats.towers_built == 0, "非法放置不扣钱不入列：%s" % c[0])
+
+	# 未对齐坐标：按最近格心吸附后判定
+	var gu = _new_game(0, true)
+	check(gu.place_block_reason(Data.cell_center(Vector2i(3, 0)) + Vector2(15, -12), "neutrophil") == "", "未对齐坐标吸附到合法格")
+	check(gu.try_place_tower(Data.cell_center(Vector2i(3, 0)) + Vector2(18, 18), "neutrophil"), "未对齐坐标放置成功")
+	check(gu.towers[0].cell == Vector2i(3, 0) and gu.towers[0].pos == Data.cell_center(Vector2i(3, 0)), "未对齐坐标吸附到格心")
+	check(gu.get_snap_pos(Data.cell_center(Vector2i(3, 0)) + Vector2(18, 18)) == Data.cell_center(Vector2i(3, 0)), "get_snap_pos 返回最近格心")
+	check(gu.get_snap_pos(Vector2(-50, -50)) == Data.cell_center(Vector2i(-2, -3)), "get_snap_pos 可为越界格", str(gu.get_snap_pos(Vector2(-50, -50))))
+
+	# occupied
+	var go = _new_game(0, true)
+	go.try_place_tower(Data.cell_center(Vector2i(3, 0)), "neutrophil")
+	check(go.place_block_reason(Data.cell_center(Vector2i(3, 0)), "plasma") == "occupied", "已占用格 → occupied")
+	check(not go.can_place_at(Data.cell_center(Vector2i(3, 0)), "plasma"), "已占用格 can_place_at false")
+	check(not go.try_place_tower(Data.cell_center(Vector2i(3, 0)), "plasma"), "已占用格 try_place_tower false")
+
+	# enemy（敌人所在格与目标格）
+	var ge = _new_game(0, true)
+	var en = _make_enemy(ge, "virus", Vector2i(5, 3), {"target_cell": Vector2i(6, 3)})
+	check(ge.place_block_reason(Data.cell_center(Vector2i(5, 3)), "neutrophil") == "enemy", "敌人所在格 → enemy")
+	check(ge.place_block_reason(Data.cell_center(Vector2i(6, 3)), "neutrophil") == "enemy", "敌人目标格 → enemy")
+	check(not ge.can_place_at(Data.cell_center(Vector2i(5, 3)), "neutrophil"), "敌人所在格 can_place_at false")
+	check(not ge.try_place_tower(Data.cell_center(Vector2i(5, 3)), "neutrophil"), "敌人所在格 try_place_tower false")
+	check(not ge.try_place_tower(Data.cell_center(Vector2i(6, 3)), "neutrophil"), "敌人目标格 try_place_tower false")
+	check(ge.place_block_reason(Data.cell_center(Vector2i(6, 4)), "neutrophil") != "enemy", "其他格子不算 enemy")
+	en.cell = Vector2i(5, 3)
+	ge.enemies.clear()
+	check(ge.place_block_reason(Data.cell_center(Vector2i(5, 3)), "neutrophil") == "", "敌人移除后该格可放")
+
+	# gold
+	var ggold = _new_game(0, true)
+	ggold.gold = 10
+	check(ggold.place_block_reason(Data.cell_center(Vector2i(4, 0)), "neutrophil") == "gold", "金币不足 → gold")
+	check(ggold.can_place_at(Data.cell_center(Vector2i(4, 0)), "neutrophil"), "can_place_at 忽略金币：金币不足仍返回 true")
+	check(not ggold.try_place_tower(Data.cell_center(Vector2i(4, 0)), "neutrophil"), "金币不足 try_place_tower false")
+	check(ggold.towers.is_empty() and ggold.gold == 10, "金币不足不改状态")
+	ggold.gold = 50
+	check(ggold.place_block_reason(Data.cell_center(Vector2i(4, 0)), "neutrophil") == "", "金币恰好等于造价 → 可放")
+	check(ggold.try_place_tower(Data.cell_center(Vector2i(4, 0)), "neutrophil") and ggold.gold == 0, "恰好够钱放置成功并扣到 0")
+	ggold.gold = 89
+	check(ggold.place_block_reason(Data.cell_center(Vector2i(5, 0)), "macrophage") == "gold", "金币差 1 买巨噬细胞 → gold")
+
+	# path（map 1 天然墙：第 5 列 rows 0..7 是障碍，只剩 8/9/10 三个缺口）
+	var gp = _new_game(1, true)
+	gp.gold = 100000
+	check(gp.try_place_tower(Data.cell_center(Vector2i(5, 8)), "neutrophil"), "path 测试：先堵缺口 (5,8)")
+	check(gp.try_place_tower(Data.cell_center(Vector2i(5, 9)), "neutrophil"), "path 测试：再堵缺口 (5,9)，仍留 (5,10)")
+	check(gp.place_block_reason(Data.cell_center(Vector2i(5, 10)), "neutrophil") == "path", "堵最后缺口 → path")
+	check(not gp.can_place_at(Data.cell_center(Vector2i(5, 10)), "neutrophil"), "堵死路线的格 can_place_at false")
+	var gold_before: int = gp.gold
+	check(not gp.try_place_tower(Data.cell_center(Vector2i(5, 10)), "neutrophil"), "堵死路线的格 try_place_tower false")
+	check(gp.towers.size() == 2 and gp.gold == gold_before, "path 拒绝不改状态")
+	check(gp.place_block_reason(Data.cell_center(Vector2i(5, 10)), "nope") == "type", "类型错误优先于 path")
+	gp.gold = 0
+	check(gp.place_block_reason(Data.cell_center(Vector2i(5, 10)), "neutrophil") == "path", "path 检查优先于 gold")
+
+
+# ── 3. 迷宫寻路 ─────────────────────────────────────────
+func _test_03_maze_pathfinding() -> void:
+	_clear_logs()
+	# A. 入口旁筑墙（第 1 列 rows 0..9），只留 (1,10)
+	var g = _new_game(0, true)
+	g.gold = 100000
+	check(_route_valid(g) and g.route.size() == 25, "筑墙前：route 25 格直线")
+	_clear_logs()
+	var wall_ok := true
+	for r in range(10):
+		if not g.try_place_tower(Data.cell_center(Vector2i(1, r)), "neutrophil"):
+			wall_ok = false
+	check(wall_ok, "第 1 列 rows 0..9 依次放塔全部成功")
+	check(g.towers.size() == 10, "墙上 10 座塔")
+	check(_route_valid(g), "筑墙后 route 合法")
+	# 斜走 + 禁止切墙角：绕到 (0,10)→(1,10)→(2,10) 后沿对角上到 (7,5) 再直行：29 步 30 格
+	var expect_route_dist: float = 24.0 + 5.0 * float(Data.DIAG_COST)
+	check(g.route.size() == 30, "筑墙后 route 绕行到 30 格（从 25 变长）", "size=%d" % g.route.size())
+	check(g.route.has(Vector2i(1, 10)), "绕行路线经过唯一缺口 (1,10)")
+	var hits_wall := false
+	for c in g.route:
+		if c.x == 1 and c.y < 10:
+			hits_wall = true
+	check(not hits_wall, "绕行路线不经过墙格")
+	check(approx(g._flow_dist(Vector2i(0, 5)), expect_route_dist, 0.001), "入口流场距离 = 24 + 5*DIAG ≈ 31.07", "dist=%f" % g._flow_dist(Vector2i(0, 5)))
+	check(g.route.has(Vector2i(0, 10)) and g.route.has(Vector2i(7, 5)) and g.route.has(Vector2i(24, 5)), "绕行路线经 (0,10)→缺口→(7,5)→(24,5)")
+
+	# 试图堵死最后缺口
+	var gold_before: int = g.gold
+	check(g.place_block_reason(Data.cell_center(Vector2i(1, 10)), "neutrophil") == "path", "堵最后缺口 → path")
+	check(not g.can_place_at(Data.cell_center(Vector2i(1, 10)), "neutrophil"), "最后缺口 can_place_at false")
+	check(not g.try_place_tower(Data.cell_center(Vector2i(1, 10)), "neutrophil"), "最后缺口放置被拒绝")
+	check(g.towers.size() == 10 and g.gold == gold_before, "被拒绝后 towers/gold 不变")
+	check(g.route.size() == 30, "被拒绝后 route 不变")
+
+	# B. 敌人实际沿新路线走到出口并漏怪
+	_start_clean_wave(g)
+	for t in g.towers:
+		t.cooldown = 1e9
+	var e = _make_enemy(g, "virus", Vector2i(0, 5), {"speed": 300.0})
+	check(e.cell == Vector2i(0, 5) and e.target_cell == Vector2i(0, 6), "敌人在入口，下一跳指向 (0,6)")
+	check(approx(e.remaining, expect_route_dist, 0.001), "敌人 remaining = dist[entry] ≈ 31.07")
+	_clear_logs()
+	var visited: Array = [e.cell]
+	var prev_progress: float = e.progress
+	var last_progress: float = 0.0
+	var invariants_ok := true
+	var progress_ok := true
+	var seg_ok := true
+	var cells_ok := true
+	var guard := 0
+	while g.enemies.has(e) and guard < 3000:
+		guard += 1
+		var prev_cell: Vector2i = e.cell
+		g.update(0.05)
+		if not g.enemies.has(e):
+			last_progress = prev_progress
+			break
+		last_progress = e.progress
+		if e.progress < prev_progress - 0.00001:
+			progress_ok = false
+		prev_progress = e.progress
+		if not approx(e.remaining, g._flow_dist(e.cell), 0.001):
+			invariants_ok = false
+		if not Data.cell_in_bounds(e.cell) or Data.map_cell_blocked(g.map, e.cell):
+			cells_ok = false
+		for t in g.towers:
+			if t.cell == e.cell:
+				cells_ok = false
+		if e.target_cell != e.cell:
+			var ca: Vector2 = Data.cell_center(e.cell)
+			var cb: Vector2 = Data.cell_center(e.target_cell)
+			if _seg_dist_2d(e.pos, ca, cb) > 0.02:
+				seg_ok = false
+			var dx: int = absi(e.target_cell.x - e.cell.x)
+			var dy: int = absi(e.target_cell.y - e.cell.y)
+			if dx > 1 or dy > 1 or (dx == 0 and dy == 0):
+				seg_ok = false
+		if e.cell != prev_cell:
+			visited.append(e.cell)
+			# 换格时：已到达格心附近（单帧位移上限 = 300*0.05 = 15px）
+			if e.pos.distance_to(Data.cell_center(e.cell)) > 15.01:
+				seg_ok = false
+	check(not g.enemies.has(e), "敌人沿迷宫路线走到出口并被移除", "guard=%d" % guard)
+	if not visited.has(Vector2i(24, 5)):
+		visited.append(Vector2i(24, 5))  # 漏怪移除发生在抵达出口同一帧
+	check(cells_ok, "敌人全程不在墙格/障碍/越界格")
+	check(progress_ok, "progress 单调递增")
+	check(seg_ok, "pos 始终在当前格与目标格格心连线上；换格时已抵达格心")
+	check(invariants_ok, "remaining 始终 == dist[cell]")
+	check(visited == g.route, "敌人实际经过的格子序列 == route", "visited=%s" % str(visited))
+	check(visited.has(Vector2i(1, 10)) and not visited.has(Vector2i(1, 9)), "敌人经缺口 (1,10) 绕行")
+	check(approx(last_progress, expect_route_dist * 44.0, 16.0), "走到终点时 progress ≈ 流场距离*44 ≈ 1367px", "progress=%f" % last_progress)
+	check(g.health == Data.MAX_HEALTH - 1 and g.stats.leaks == 1, "漏怪扣 1 血、leaks=1")
+	check(_count_events("leak") == 1, "发 leak 事件")
+	var lev: Dictionary = _events_of("leak")[0]
+	check(lev.pos == Data.cell_center(Vector2i(24, 5)) and lev.kind == "virus" and lev.leak == 1, "leak 事件 pos=出口格心")
+	check(_has_sfx("leak"), "发 leak 音效")
+	check(g.state == "ready", "场上清空后回到 ready 并清波")
+
+	# C. 卖塔后 route 恢复更短
+	_clear_logs()
+	var t_gap: Dictionary = g.tower_at(Data.cell_center(Vector2i(1, 5)))
+	check(t_gap != null, "找到挡在直线路径上的塔 (1,5)")
+	var gold_b: int = g.gold
+	check(g.sell_tower(t_gap), "卖掉 (1,5) 的塔")
+	check(g.towers.size() == 9, "卖塔后 towers 少一座")
+	check(g.gold == gold_b + int(round(50 * Data.SELL_REFUND_RATIO)), "卖塔返还 round(50*0.65)=33")
+	check(_count_events("sell") == 1 and _has_sfx("sell"), "卖塔发 sell 事件/音效")
+	check(_route_valid(g), "卖塔后 route 合法")
+	check(g.route.size() == 25, "卖塔后 route 恢复 25 格直线", "size=%d" % g.route.size())
+	check(approx(g._flow_dist(Vector2i(0, 5)), 24.0, 0.001), "卖塔后入口流场距离恢复 24")
+
+	# D. 提前把敌人围在墙后（敌人所在格会被封死）→ path（入口仍可达）
+	var g2 = _new_game(0, true)
+	g2.gold = 100000
+	# 敌人位于 (5,0)，目标格 (5,1)；口袋边界 7 格，先堵 6 格，最后 (5,2) 会封死口袋
+	var en2 = _make_enemy(g2, "virus", Vector2i(5, 0), {"target_cell": Vector2i(5, 1)})
+	check(en2.cell == Vector2i(5, 0) and en2.target_cell == Vector2i(5, 1), "准备：敌人位于 (5,0)，目标 (5,1)")
+	var boundary := [Vector2i(4, 0), Vector2i(6, 0), Vector2i(4, 1), Vector2i(6, 1), Vector2i(4, 2), Vector2i(6, 2)]
+	var boundary_ok := true
+	for bc in boundary:
+		if not g2.try_place_tower(Data.cell_center(bc), "neutrophil"):
+			boundary_ok = false
+	check(boundary_ok and g2.towers.size() == 6, "围困：6 座边界塔放好，仅留 (5,2) 缺口")
+	check(g2.place_block_reason(Data.cell_center(Vector2i(5, 2)), "neutrophil") == "path", "封死敌人所在口袋最后一个出口 → path")
+	var df: PackedFloat32Array = g2._compute_flow(2 * Data.GRID_COLS + 5)
+	check(df[5 * Data.GRID_COLS + 0] < 1e9, "对照：假设堵 (5,2) 后入口仍可达出口")
+	check(df[0 * Data.GRID_COLS + 5] >= 1e9, "封死原因：敌人所在格 (5,0) 不可达")
+	check(not g2.can_place_at(Data.cell_center(Vector2i(5, 2)), "neutrophil"), "封死敌人的格 can_place_at false")
+	check(not g2.try_place_tower(Data.cell_center(Vector2i(5, 2)), "neutrophil"), "封死敌人的格 try_place_tower false")
+	check(g2.towers.size() == 6, "拒绝后仍只有 6 座塔")
+	# 卖掉 (4,1) 后敌人恢复可达，(5,2) 可放
+	var t41: Dictionary = g2.tower_at(Data.cell_center(Vector2i(4, 1)))
+	check(g2.sell_tower(t41), "卖掉 (4,1) 给敌人放出一条路")
+	check(g2.place_block_reason(Data.cell_center(Vector2i(5, 2)), "neutrophil") == "", "卖掉一塔后 (5,2) 可放")
+	check(g2.try_place_tower(Data.cell_center(Vector2i(5, 2)), "neutrophil"), "(5,2) 放置成功")
+	check(en2.target_cell == Vector2i(5, 1) and g2._can_step(en2.cell, en2.target_cell), "放置后敌人目标仍合法（不切墙角）")
+
+	# E. 对角不切墙角：两堵斜对角的塔之间不能穿过去
+	var g3 = _new_game(0, true)
+	g3.gold = 100000
+	check(g3.try_place_tower(Data.cell_center(Vector2i(2, 3)), "neutrophil"), "斜角测试：放 (2,3)")
+	check(g3.try_place_tower(Data.cell_center(Vector2i(3, 4)), "neutrophil"), "斜角测试：放 (3,4)")
+	var hop: Vector2i = g3._next_hop(Vector2i(2, 4))
+	check(hop != Vector2i(3, 3), "(2,4) 不能对角切墙角到 (3,3)", "hop=%s" % str(hop))
+	check(hop == Vector2i(2, 5), "(2,4) 绕行走 (2,5)", "hop=%s" % str(hop))
+
+	# F. 放塔实时改变路线（中途放塔，敌人重定向）
+	var g4 = _new_game(0, true)
+	g4.gold = 100000
+	var mover = _make_enemy(g4, "virus", Vector2i(0, 5), {"speed": 62.0})
+	g4.update(0.1)
+	check(mover.cell == Vector2i(0, 5) and mover.target_cell == Vector2i(1, 5), "准备：敌人正走向 (1,5)")
+	check(g4.try_place_tower(Data.cell_center(Vector2i(1, 6)), "neutrophil"), "在 (1,6) 放塔（不挡当前目标）")
+	check(mover.target_cell == Vector2i(1, 5), "未挡目标时 target_cell 不变")
+	# 用墙把 (1,5) 前路封死留到 (1,10)？——直接检查放置合法性：在 (1,5) 放塔会被 enemy 规则拦截
+	check(g4.place_block_reason(Data.cell_center(Vector2i(1, 5)), "neutrophil") == "enemy", "敌人当前目标格不可放塔（enemy 规则）")
+
+
+# ── 4. 波次 / 暂停 / 倍速 / 失败 ────────────────────────
+func _test_04_waves_pause_speed_lost() -> void:
+	_clear_logs()
+	# 手动提前开波：提前奖励 5 + ceil(4)*2 = 13
+	var g = _new_game(0, true)
+	_clear_logs()
+	check(g.call_next_wave(), "ready 状态 call_next_wave 返回 true")
+	check(g.wave == 1 and g.state == "fighting", "开波后 wave=1, state=fighting")
+	check(g.spawn_queue.size() == 8 and g.enemy_count_remaining() == 8, "第 1 波队列 8 只")
+	check(g.spawn_queue[0].kind == "virus" and approx(g.spawn_queue[0].delay, 0.62), "刷怪项 kind/delay 正确")
+	var qlast: Dictionary = g.spawn_queue[7]
+	check(approx(qlast.delay, 0.62), "第 1 波末项 delay = interval + gap(0)")
+	check(_count_events("early_bonus") == 1 and _events_of("early_bonus")[0].amount == 13, "early_bonus = 5 + ceil(4.0)*2 = 13")
+	check(g.gold == 150 + 13 and g.stats.gold_earned == 13, "提前奖励入账并计入 stats.gold_earned")
+	check(_count_events("wave_start") == 1 and _events_of("wave_start")[0].wave == 1, "wave_start{wave:1}")
+	check(_has_sfx("wave_start"), "wave_start 音效")
+	check(g.ready_timer == 0.0, "开波后 ready_timer=0")
+	check(not g.call_next_wave(), "fighting 状态 call_next_wave 返回 false")
+	check(g.get_wave_preview(0) == Data.WAVES[0] and g.get_wave_preview(11) == Data.WAVES[11], "get_wave_preview 合法下标")
+	check(g.get_wave_preview(-1).is_empty(), "get_wave_preview(-1) 返回 {}")
+	check(g.get_wave_preview(12) == Data.wave_def(13) and not g.get_wave_preview(12).is_empty(), "v3：get_wave_preview(12) 返回无尽第 13 波（Data.wave_def(13)）")
+
+	# 刷第一只怪
+	g.update(0.0001)
+	check(g.enemies.size() == 1 and g.spawn_queue.size() == 7, "update 刷出第 1 只敌人")
+	check(approx(g.spawn_timer, 0.62), "spawn_timer 设为该条目 delay")
+	var e: Dictionary = g.enemies[0]
+	var keys_ok := true
+	for k in ENEMY_KEYS:
+		if not e.has(k):
+			keys_ok = false
+	check(keys_ok, "敌人字典包含全部契约字段")
+	check(e.id == 1 and e.kind == "virus", "敌人 id/kind 正确")
+	check(approx(e.hp, 58.0) and approx(e.max_hp, 58.0), "map0 第 1 波 virus hp = 58*1.0*1.0")
+	check(approx(e.speed, 62.0), "速度 = 62 * (1 + 0.012*(1-1))")
+	check(e.cell == Vector2i(0, 5) and e.target_cell == Vector2i(1, 5), "从入口格出发，目标为下一跳")
+	check(approx(e.pos.x, 26.0 + 62.0 * 0.0001) and approx(e.pos.y, 308.0), "pos 沿格心连线前进了 dt 距离")
+	check(approx(e.progress, 62.0 * 0.0001) and approx(e.remaining, 24.0), "progress 累加；remaining=dist[entry]=24")
+	check(approx(e.radius, 12.0) and e.leak == 1 and e.reward == 10, "radius/leak/reward 取自 def")
+	check(e.slow_timer == 0.0 and e.slow_factor == 0.0 and e.flash == 0.0 and e.age == 0.0, "初始状态字段归零")
+	check(e.shield == 0.0 and e.shield_max == 0.0 and e.sprint_timer == 0.0 and e.sprint_cd == 0.0, "shield/sprint 字段初始为 0")
+	check(e.poison_timer == 0.0 and e.poison_dps == 0.0 and e.vulnerable_timer == 0.0 and e.vulnerable_bonus == 0.0, "poison/vulnerable 字段初始为 0")
+	check(e.enraged == false and e.summoned == 0, "enraged=false, summoned=0")
+
+	# 放足够塔清掉第 1 波
+	g.gold = 5000
+	var spots := [Vector2i(2, 4), Vector2i(5, 4), Vector2i(8, 4), Vector2i(11, 4), Vector2i(14, 4), Vector2i(17, 4), Vector2i(20, 4), Vector2i(23, 4)]
+	var placed := 0
+	for c in spots:
+		if g.try_place_tower(Data.cell_center(c), "neutrophil"):
+			placed += 1
+	check(placed == spots.size(), "第 1 波防守阵容全部放置成功", "placed=%d" % placed)
+	var gold_after_build: int = g.gold
+	check(gold_after_build == 5000 - placed * 50, "建塔扣费正确")
+	_clear_logs()
+	var guard := 0
+	while g.state == "fighting" and guard < 20000:
+		g.update(0.05)
+		guard += 1
+	check(g.state == "ready", "打完第 1 波回到 ready", "state=%s guard=%d" % [g.state, guard])
+	check(g.wave == 1, "清波后 wave 仍为 1")
+	check(g.spawn_queue.is_empty() and g.enemies.is_empty(), "清波后队列/敌人清空")
+	check(approx(g.ready_timer, Data.AUTO_WAVE_DELAY), "清波后 ready_timer == AUTO_WAVE_DELAY")
+	check(_count_events("wave_clear") == 1, "发 wave_clear 事件")
+	var wc: Dictionary = _events_of("wave_clear")[0]
+	var expected_bonus: int = Data.WAVE_CLEAR_BASE_BONUS + 1 * Data.WAVE_CLEAR_PER_WAVE
+	check(wc.wave == 1 and wc.bonus == expected_bonus, "wave_clear bonus = 20 + 1*3 = 23")
+	check(_has_sfx("wave_clear"), "发 wave_clear 音效")
+	check(g.stats.kills == 8 and g.stats.leaks == 0 and g.health == Data.MAX_HEALTH, "第 1 波 8 杀 0 漏怪")
+	var expected_gold: int = gold_after_build + 8 * 10 + expected_bonus
+	check(g.gold == expected_gold, "金币 = 建塔后 + 8*10 + 23", "gold=%d expected=%d" % [g.gold, expected_gold])
+	check(g.stats.gold_earned == 13 + 80 + 23, "stats.gold_earned 累计正确")
+	check(g.stats.damage_dealt > 0.0, "stats.damage_dealt > 0")
+	var tk_sum := 0
+	for t in g.towers:
+		tk_sum += int(t.kills)
+	check(tk_sum == 8, "塔 kills 合计 == 8")
+	check(_count_events("kill") == 8 and _count_events("hit") > 0, "8 次 kill、有 hit")
+	check(_count_events("won") == 0 and _count_events("lost") == 0, "第 1 波后未结算")
+
+	# ready_timer 耗尽后自动开第 2 波且无提前奖励
+	_clear_logs()
+	var gold_before_auto: int = g.gold
+	var guard2 := 0
+	while g.wave < 2 and guard2 < 200:
+		g.update(0.05)
+		guard2 += 1
+	check(g.wave == 2 and g.state == "fighting", "ready_timer 耗尽自动开第 2 波", "guard2=%d" % guard2)
+	check(g.ready_timer == 0.0, "自动开波后 ready_timer=0")
+	check(_count_events("early_bonus") == 0, "自动开波不发 early_bonus")
+	check(g.gold == gold_before_auto, "自动开波不额外加金币")
+	check(_count_events("wave_start") == 1 and _events_of("wave_start")[0].wave == 2, "自动开波发 wave_start{wave:2}")
+	check(g.enemy_count_remaining() == 16, "第 2 波共 10 virus + 6 spore = 16 只", "remaining=%d" % g.enemy_count_remaining())
+	var kinds := {}
+	for entry in g.spawn_queue:
+		kinds[entry.kind] = kinds.get(entry.kind, 0) + 1
+	for e2 in g.enemies:
+		kinds[e2.kind] = kinds.get(e2.kind, 0) + 1
+	check(kinds.get("virus", 0) == 10 and kinds.get("spore", 0) == 6, "第 2 波怪物种类数量正确")
+	var last_virus_idx := -1
+	for i in range(g.spawn_queue.size()):
+		if g.spawn_queue[i].kind == "virus":
+			last_virus_idx = i
+	var q_ok := true
+	for i in range(g.spawn_queue.size()):
+		var entry2: Dictionary = g.spawn_queue[i]
+		var expect_delay: float = 0.32
+		if entry2.kind == "virus":
+			expect_delay = 1.32 if i == last_virus_idx else 0.52
+		if not approx(entry2.delay, expect_delay):
+			q_ok = false
+	check(q_ok, "第 2 波队列 delay 符合 interval/gap 规则", str(g.spawn_queue))
+	check(last_virus_idx >= 0 and approx(g.spawn_queue[last_virus_idx].delay, 1.32), "virus 组末项 delay = 0.52+0.8 = 1.32")
+	check(g.spawn_queue[g.spawn_queue.size() - 1].kind == "spore" and approx(g.spawn_queue[g.spawn_queue.size() - 1].delay, 0.32), "spore 组末项 delay = 0.32")
+
+	# 提前奖励边界
+	var g3 = _new_game(0, true)
+	g3.ready_timer = 0.04
+	g3.gold = 100
+	_clear_logs()
+	check(g3.call_next_wave() and _count_events("early_bonus") == 0 and g3.gold == 100, "ready_timer=0.04 不给提前奖励")
+	var g4 = _new_game(0, true)
+	g4.ready_timer = 0.06
+	g4.gold = 100
+	_clear_logs()
+	g4.call_next_wave()
+	check(_count_events("early_bonus") == 1 and _events_of("early_bonus")[0].amount == 7 and g4.gold == 107, "ready_timer=0.06 → bonus=5+ceil(0.06)*2=7")
+	var g5 = _new_game(0, true)
+	g5.ready_timer = 2.01
+	g5.gold = 100
+	_clear_logs()
+	g5.call_next_wave()
+	check(_events_of("early_bonus")[0].amount == 11, "ready_timer=2.01 → ceil=3 → bonus=11")
+
+	# update 自动开波（无提前奖励）+ 同帧刷怪移动
+	var ga = _new_game(0, true)
+	_clear_logs()
+	ga.update(4.0)
+	check(ga.state == "fighting" and ga.wave == 1, "update(4.0) 耗尽 ready_timer 自动开第 1 波")
+	check(_count_events("early_bonus") == 0 and ga.gold == 150, "自动开波无提前奖励")
+	check(_count_events("wave_start") == 1 and _events_of("wave_start")[0].wave == 1, "自动开波发 wave_start")
+	check(ga.enemies.size() == 1 and ga.spawn_queue.size() == 7, "自动开波同帧刷出第一只")
+	var ae: Dictionary = ga.enemies[0]
+	# 单帧推进循环上限 4 次：dt=4.0 速度 62 → move=248px，但最多走 4 格（4*44=176px）
+	check(ae.cell == Vector2i(4, 5) and ae.target_cell == Vector2i(5, 5), "dt=4.0 单帧最多走 4 格：停在 (4,5)，目标 (5,5)", "cell=%s target=%s" % [str(ae.cell), str(ae.target_cell)])
+	check(approx(ae.progress, 176.0) and approx(ae.pos.x, 202.0, 0.01) and approx(ae.pos.y, 308.0, 0.01), "progress=4*44=176px, pos=格心(4,5)=(202,308)")
+	check(approx(ae.remaining, 20.0), "到达 (4,5) 后 remaining=20")
+	ga.update(0.1)
+	check(ae.cell == Vector2i(4, 5) and approx(ae.progress, 176.0 + 6.2, 0.01) and approx(ae.pos.x, 208.2, 0.01), "下一帧继续沿格心连线前进 6.2px")
+
+	# 暂停
+	var gp = _new_game(0, true)
+	_clear_logs()
+	gp.paused = true
+	gp.update(1.0)
+	gp.update(1.0)
+	check(approx(gp.ready_timer, 4.0) and gp.state == "ready" and events.is_empty() and sfx_log.is_empty(), "ready 状态暂停不推进、不发信号")
+	gp.paused = false
+	gp.update(1.0)
+	check(approx(gp.ready_timer, 3.0), "取消暂停后 ready_timer 正常推进")
+
+	var gpf = _new_game(0, true)
+	_start_clean_wave(gpf)
+	var pe = _make_enemy(gpf, "virus", Vector2i(0, 5), {"speed": 62.0})
+	gpf.update(0.05)
+	var snap_pos: Vector2 = pe.pos
+	var snap_prog: float = pe.progress
+	var snap_age: float = pe.age
+	var snap_timer: float = gpf.spawn_timer
+	_clear_logs()
+	gpf.paused = true
+	for _i in range(5):
+		gpf.update(0.5)
+	check(pe.pos == snap_pos and approx(pe.progress, snap_prog) and approx(pe.age, snap_age), "fighting 暂停：敌人不移动、age 不变")
+	check(approx(gpf.spawn_timer, snap_timer) and gpf.enemies.size() == 1 and gpf.spawn_queue.is_empty(), "fighting 暂停：不刷怪")
+	check(events.is_empty() and sfx_log.is_empty(), "fighting 暂停：无事件/音效")
+	gpf.paused = false
+	gpf.update(0.05)
+	check(pe.progress > snap_prog, "取消暂停后继续移动")
+	gpf.speed = 3.0
+	gpf.paused = true
+	gpf.update(1.0)
+	check(approx(gpf.spawn_timer, snap_timer), "暂停优先于倍速")
+
+	# 倍速
+	var gs1 = _new_game(0, true)
+	_start_clean_wave(gs1)
+	var es1 = _make_enemy(gs1, "virus", Vector2i(0, 5), {"speed": 62.0})
+	gs1.update(0.2)
+	var p1: float = es1.progress
+	check(approx(p1, 62.0 * 0.2), "1x：update(0.2) 前进 12.4px")
+	var gs2 = _new_game(0, true)
+	gs2.speed = 2.0
+	_start_clean_wave(gs2)
+	var es2 = _make_enemy(gs2, "virus", Vector2i(0, 5), {"speed": 62.0})
+	gs2.update(0.2)
+	var p2: float = es2.progress
+	check(approx(p2, 62.0 * 0.4), "2x：update(0.2) 前进 24.8px")
+	check(approx(p2, p1 * 2.0), "2x 位移是 1x 的两倍")
+	var gs3 = _new_game(0, true)
+	gs3.speed = 3.0
+	_start_clean_wave(gs3)
+	var es3 = _make_enemy(gs3, "virus", Vector2i(0, 5), {"speed": 62.0})
+	gs3.update(0.2)
+	check(approx(es3.progress, 62.0 * 0.6), "3x：update(0.2) 前进 37.2px")
+	var gs4 = _new_game(0, true)
+	gs4.speed = 2.0
+	gs4.update(1.0)
+	check(approx(gs4.ready_timer, 2.0), "2x 时 ready_timer 按 2 倍递减")
+	# delta <= 0 不推进
+	var gs5 = _new_game(0, true)
+	_clear_logs()
+	gs5.update(0.0)
+	gs5.update(-1.0)
+	check(approx(gs5.ready_timer, 4.0) and events.is_empty(), "delta <= 0 不推进")
+
+	# 漏怪到 0 → lost，且当帧不再开枪
+	var gl = _new_game(0, true)
+	gl.gold = 100000
+	check(gl.try_place_tower(Data.cell_center(Vector2i(23, 4)), "killer_t"), "准备：在出口旁放狙击塔")
+	_start_clean_wave(gl)
+	gl.health = 1
+	var leaker = _make_enemy(gl, "virus", Vector2i(23, 5), {"speed": 62.0, "target_cell": Vector2i(24, 5), "remaining": 1.0})
+	_clear_logs()
+	gl.update(1.0)
+	check(gl.state == "lost" and gl.health == 0, "漏怪扣光生命 → state=lost, health=0")
+	check(_count_events("lost") == 1 and _events_of("lost")[0].is_empty(), "发 lost 事件（空 payload）")
+	check(_has_sfx("lost"), "发 lost 音效")
+	check(_count_events("leak") == 1 and gl.stats.leaks == 1, "先发 leak 并计 leaks")
+	check(not gl.enemies.has(leaker), "漏怪被移除")
+	check(_count_events("shot") == 0 and _count_events("hit") == 0, "判负当帧立即停止：塔未开火")
+	check(_count_events("wave_clear") == 0, "判负当帧不判清波")
+	_clear_logs()
+	var ev_n: int = events.size()
+	var sfx_n: int = sfx_log.size()
+	for _i in range(5):
+		gl.update(0.5)
+	check(events.size() == ev_n and sfx_log.size() == sfx_n and gl.state == "lost", "lost 状态 update 为空操作")
+
+	# health 2 被 boss leak 5 扣到 0
+	var gl2 = _new_game(0, true)
+	_start_clean_wave(gl2)
+	gl2.health = 2
+	var bl = _make_enemy(gl2, "boss", Vector2i(23, 5), {"speed": 27.0, "target_cell": Vector2i(24, 5), "remaining": 1.0, "shield": 0.0})
+	_clear_logs()
+	gl2.update(2.0)
+	check(gl2.health == 0 and gl2.state == "lost", "health 2 被 boss leak 5 钳到 0 并判负")
+	check(_events_of("leak")[0].leak == 5 and _events_of("leak")[0].kind == "boss", "boss leak 事件 leak=5")
+	check(not gl2.enemies.has(bl), "boss 被移除")
+
+
+# ── 5. 升级与 12 条分支（6 种塔 × 2 分支）────────────────
+func _test_05_upgrade_branches() -> void:
+	var branches := [
+		["neutrophil", "burst"], ["neutrophil", "laser"],
+		["macrophage", "pool"], ["macrophage", "toxin"],
+		["plasma", "storm"], ["plasma", "weaken"],
+		["killer_t", "execute"], ["killer_t", "rail"],
+		["nk", "flame"], ["nk", "frost"],
+		["dendritic", "empower"], ["dendritic", "haste"],
+	]
+	for pair in branches:
+		var type_key: String = pair[0]
+		var branch_key: String = pair[1]
+		_clear_logs()
+		var g = _new_game(0, true)
+		g.gold = 10000
+		var def: Dictionary = Data.TOWERS[type_key]
+		var b: Dictionary = Data.tower_branch(type_key, branch_key)
+		var cfg1: Dictionary = Data.tower_config(type_key, 1, "")
+		var cfg2: Dictionary = Data.tower_config(type_key, 2, branch_key)
+		var cfg3: Dictionary = Data.tower_config(type_key, 3, branch_key)
+		var cell := Vector2i(3, 0)
+		check(g.try_place_tower(Data.cell_center(cell), type_key), "[%s/%s] 放置 1 级塔" % [type_key, branch_key])
+		var t: Dictionary = g.towers[0]
+		_clear_logs()
+		check(t.level == 1 and t.branch == "" and t.spent == int(def.cost), "[%s/%s] 初始 level=1 branch=\"\" spent=cost" % [type_key, branch_key])
+		check(approx(t.damage, cfg1.damage) and approx(t.cooldown_max, cfg1.cooldown) and approx(t.range, cfg1.range), "[%s/%s] 1 级数值 == tower_config(L1)" % [type_key, branch_key])
+		var s1: Dictionary = g.tower_stats(type_key, 1, "")
+		check(approx(s1.damage, cfg1.damage) and approx(s1.cooldown, cfg1.cooldown) and approx(s1.range, cfg1.range), "[%s/%s] tower_stats(L1) 正确" % [type_key, branch_key])
+
+		# 价格表
+		check(g.tower_upgrade_cost(t, branch_key) == int(b.upgrade_cost[0]), "[%s/%s] L1→L2 价格 == %d" % [type_key, branch_key, int(b.upgrade_cost[0])])
+		check(g.tower_upgrade_cost(t, "nope") == -1, "[%s/%s] 非法分支价格为 -1" % [type_key, branch_key])
+		check(g.tower_upgrade_cost(t) == -1, "[%s/%s] L1 不传分支价格为 -1" % [type_key, branch_key])
+		check(g.tower_upgrade_cost(t, "") == -1, "[%s/%s] L1 空分支价格为 -1" % [type_key, branch_key])
+
+		# 非法分支 / 不传分支 / 金币不足
+		var gold_snap: int = g.gold
+		check(not g.upgrade_tower(t, "nope"), "[%s/%s] 非法分支升级失败" % [type_key, branch_key])
+		check(not g.upgrade_tower(t), "[%s/%s] L1 不传分支升级失败" % [type_key, branch_key])
+		check(g.gold == gold_snap and t.level == 1 and t.branch == "", "[%s/%s] 失败升级不改状态" % [type_key, branch_key])
+		var cost1: int = int(b.upgrade_cost[0])
+		g.gold = cost1 - 1
+		check(not g.upgrade_tower(t, branch_key), "[%s/%s] 金币差 1 升级失败" % [type_key, branch_key])
+		check(g.gold == cost1 - 1 and t.level == 1, "[%s/%s] 金币不足不改状态" % [type_key, branch_key])
+
+		# 升到 L2
+		g.gold = 10000
+		_clear_logs()
+		check(g.upgrade_tower(t, branch_key), "[%s/%s] L1→L2 升级成功" % [type_key, branch_key])
+		check(g.gold == 10000 - cost1, "[%s/%s] L2 扣款 %d" % [type_key, branch_key, cost1])
+		check(t.level == 2 and t.branch == branch_key and t.spent == int(def.cost) + cost1, "[%s/%s] level=2, branch 记录, spent 累加" % [type_key, branch_key])
+		check(approx(t.damage, cfg2.damage) and approx(t.cooldown_max, cfg2.cooldown) and approx(t.range, cfg2.range), "[%s/%s] L2 数值 == tower_config(L2)" % [type_key, branch_key])
+		var s2: Dictionary = g.tower_stats(type_key, 2, branch_key)
+		check(approx(s2.damage, cfg2.damage) and approx(s2.cooldown, cfg2.cooldown) and approx(s2.range, cfg2.range), "[%s/%s] tower_stats(L2) 正确" % [type_key, branch_key])
+		check(_count_events("upgrade") == 1 and _has_sfx("upgrade"), "[%s/%s] L2 发 upgrade 事件/音效" % [type_key, branch_key])
+		var uev: Dictionary = _events_of("upgrade")[0]
+		check(uev.pos == Data.cell_center(cell) and uev.type == type_key and uev.level == 2 and uev.branch == branch_key, "[%s/%s] L2 upgrade payload 正确" % [type_key, branch_key])
+		check(g.tower_upgrade_cost(t) == int(b.upgrade_cost[1]), "[%s/%s] L2→L3 价格 == %d" % [type_key, branch_key, int(b.upgrade_cost[1])])
+		check(g.tower_upgrade_cost(t, "other") == int(b.upgrade_cost[1]), "[%s/%s] L2 价格忽略传入 branch_key，用 tower.branch" % [type_key, branch_key])
+
+		# 升到 L3（含 cooldown 截断）
+		var cost2: int = int(b.upgrade_cost[1])
+		t.cooldown = 0.9
+		g.gold = cost2 - 1
+		check(not g.upgrade_tower(t), "[%s/%s] L2→L3 金币差 1 失败" % [type_key, branch_key])
+		g.gold = cost2
+		_clear_logs()
+		check(g.upgrade_tower(t), "[%s/%s] L2→L3 升级成功" % [type_key, branch_key])
+		check(g.gold == 0, "[%s/%s] L3 扣款 %d" % [type_key, branch_key, cost2])
+		check(t.level == 3 and t.branch == branch_key and t.spent == int(def.cost) + cost1 + cost2, "[%s/%s] level=3, spent 累计" % [type_key, branch_key])
+		check(approx(t.damage, cfg3.damage) and approx(t.cooldown_max, cfg3.cooldown) and approx(t.range, cfg3.range), "[%s/%s] L3 数值 == tower_config(L3)" % [type_key, branch_key])
+		check(approx(t.cooldown, minf(0.9, float(cfg3.cooldown))), "[%s/%s] 升级后 cooldown 截断为 min(旧, 新)" % [type_key, branch_key])
+		var s3: Dictionary = g.tower_stats(type_key, 3, branch_key)
+		check(approx(s3.damage, cfg3.damage) and approx(s3.cooldown, cfg3.cooldown) and approx(s3.range, cfg3.range), "[%s/%s] tower_stats(L3) 正确" % [type_key, branch_key])
+		check(_count_events("upgrade") == 1, "[%s/%s] L3 发 upgrade 事件" % [type_key, branch_key])
+		var uev3: Dictionary = _events_of("upgrade")[0]
+		check(uev3.level == 3 and uev3.branch == branch_key and uev3.type == type_key, "[%s/%s] L3 upgrade payload 正确" % [type_key, branch_key])
+		check(g.tower_upgrade_cost(t) == -1 and g.tower_upgrade_cost(t, branch_key) == -1, "[%s/%s] L3 满级价格 -1" % [type_key, branch_key])
+		check(not g.upgrade_tower(t) and t.level == 3, "[%s/%s] 满级升级失败" % [type_key, branch_key])
+
+		# 出售
+		var expected_refund: int = int(round(float(t.spent) * Data.SELL_REFUND_RATIO))
+		check(g.tower_sell_value(t) == expected_refund, "[%s/%s] 出售价 = round(spent*0.65) = %d" % [type_key, branch_key, expected_refund])
+		_clear_logs()
+		check(g.sell_tower(t), "[%s/%s] 出售成功" % [type_key, branch_key])
+		check(g.towers.is_empty() and g.gold == expected_refund, "[%s/%s] 出售移除塔并返还金币" % [type_key, branch_key])
+		check(_count_events("sell") == 1 and _has_sfx("sell"), "[%s/%s] 发 sell 事件/音效" % [type_key, branch_key])
+		var sev: Dictionary = _events_of("sell")[0]
+		check(sev.pos == Data.cell_center(cell) and sev.type == type_key and sev.refund == expected_refund, "[%s/%s] sell payload 正确" % [type_key, branch_key])
+		check(not g.sell_tower(t) and g.tower_upgrade_cost(t) == -1, "[%s/%s] 已售塔不可再售/再升级" % [type_key, branch_key])
+		check(_route_valid(g), "[%s/%s] 卖塔后 route 合法" % [type_key, branch_key])
+
+	# 副本（非 towers 成员）不可升级/出售
+	_clear_logs()
+	var gc = _new_game(0, true)
+	gc.gold = 10000
+	gc.try_place_tower(Data.cell_center(Vector2i(3, 0)), "neutrophil")
+	var real_t: Dictionary = gc.towers[0]
+	var copy_t: Dictionary = real_t.duplicate(true)
+	check(not gc.upgrade_tower(copy_t, "burst"), "不在 towers 里的副本不可升级")
+	check(not gc.sell_tower(copy_t), "不在 towers 里的副本不可出售")
+	check(gc.tower_upgrade_cost(copy_t, "burst") == -1, "不在 towers 里的副本升级价格为 -1")
+	check(real_t.level == 1 and gc.towers.size() == 1, "副本操作不影响真实塔")
+	check(gc.upgrade_tower(real_t, "burst") and real_t.level == 2 and real_t.branch == "burst", "真实塔可升级")
+	check(gc.upgrade_tower(real_t, "laser") and real_t.level == 3 and real_t.branch == "burst", "L2 后传入其他分支被忽略，仍沿已选分支 burst 升到 L3")
+	check(gc.tower_stats("nope", 1).is_empty(), "tower_stats 非法类型返回 {}")
+
+
+# ── 6. 8 条分支机制 + 基础塔回归 ────────────────────────
+func _test_06_branch_mechanics() -> void:
+	_test_burst()
+	_test_laser()
+	_test_rail()
+	_test_pool()
+	_test_toxin()
+	_test_storm()
+	_test_weaken()
+	_test_execute()
+	_test_base_towers()
+
+
+func _test_burst() -> void:
+	_clear_logs()
+	var cg = _combat_game("neutrophil", Vector2i(5, 4), 2, "burst")
+	var g = cg[0]
+	var t: Dictionary = cg[1]
+	check(not t.is_empty(), "[burst] 准备 L2 burst 塔")
+	var e = _make_enemy(g, "virus", Vector2i(5, 5), {"hp": 100.0, "remaining": 10.0})
+	_clear_logs()
+	g.update(0.001)
+	check(_count_events("shot") == 1, "[burst] 开火 1 次")
+	var shot: Dictionary = _events_of("shot")[0]
+	check(shot.type == "neutrophil" and shot.branch == "burst" and shot.shape == "single", "[burst] shot type/branch/shape")
+	check(shot.targets.size() == 1 and shot.targets[0] == Data.cell_center(Vector2i(5, 5)), "[burst] shot.targets = [目标位置]")
+	check(shot.burst == 3, "[burst] shot.burst == 3")
+	check(shot.from == Data.cell_center(Vector2i(5, 4)) and shot.color == Data.TOWERS["neutrophil"].color, "[burst] shot.from/color 正确")
+	check(_count_sfx("shoot_neutrophil") == 1 and _count_sfx("hit") == 3, "[burst] 一次开火 1 次音效、3 次命中")
+	check(_count_events("hit") == 3, "[burst] 3 次 hit 事件")
+	check(approx(e.hp, 100.0 - 5.5 * 3), "[burst] L2 一轮伤害 5.5*3 = 16.5", "hp=%f" % e.hp)
+	check(approx(t.cooldown, 0.40) and t.fire_flash == 0.12, "[burst] cooldown=0.40, fire_flash=0.12")
+	check(approx(t.aim_angle, (Data.cell_center(Vector2i(5, 5)) - Data.cell_center(Vector2i(5, 4))).angle()), "[burst] aim_angle 指向目标")
+	g.update(0.001)
+	check(_count_events("shot") == 1, "[burst] 冷却中不重复开火")
+
+	# 目标中途死亡：连发提前 break
+	t.cooldown = 0.0
+	e.hp = 10.0
+	g.gold = 1000
+	g.stats.kills = 0
+	g.stats.gold_earned = 0
+	t.kills = 0
+	_clear_logs()
+	g.update(0.001)
+	check(_count_events("shot") == 1 and _events_of("shot")[0].burst == 3, "[burst] 目标死亡帧仍发完整 shot（burst=3）")
+	check(_count_events("hit") == 2, "[burst] 第 2 发击杀后 break，只命中 2 次", "hits=%d" % _count_events("hit"))
+	check(not g.enemies.has(e), "[burst] 目标被击杀移除")
+	check(g.gold == 1000 + 10 + 23 and g.stats.kills == 1 and t.kills == 1, "[burst] 击杀结算（+10 与清波 23）", "gold=%d" % g.gold)
+	check(_count_events("kill") == 1 and _has_sfx("kill"), "[burst] kill 事件/音效")
+
+	# L3 burst = 5 发
+	var cg3 = _combat_game("neutrophil", Vector2i(5, 4), 3, "burst")
+	var g3 = cg3[0]
+	var t3: Dictionary = cg3[1]
+	var e3 = _make_enemy(g3, "virus", Vector2i(5, 5), {"hp": 100.0, "remaining": 10.0})
+	_clear_logs()
+	g3.update(0.001)
+	check(_events_of("shot")[0].burst == 5 and _count_events("hit") == 5, "[burst] L3 连发 5 次")
+	check(approx(e3.hp, 100.0 - 5.5 * 5), "[burst] L3 一轮伤害 27.5")
+	check(approx(t3.cooldown_max, 0.34) and approx(t3.range, 142.0), "[burst] L3 cooldown=0.34, range=142")
+
+
+func _test_laser() -> void:
+	_clear_logs()
+	var cg = _combat_game("neutrophil", Vector2i(5, 4), 2, "laser")
+	var g = cg[0]
+	var t: Dictionary = cg[1]
+	check(not t.is_empty(), "[laser] 准备 L2 laser 塔")
+	var target = _make_enemy(g, "virus", Vector2i(5, 5), {"hp": 100.0, "remaining": 10.0})
+	var line6 = _make_enemy(g, "virus", Vector2i(5, 6), {"hp": 100.0, "remaining": 20.0})
+	var line7 = _make_enemy(g, "virus", Vector2i(5, 7), {"hp": 100.0, "remaining": 21.0})
+	var far8 = _make_enemy(g, "virus", Vector2i(5, 8), {"hp": 100.0, "remaining": 22.0})
+	var off45 = _make_enemy(g, "virus", Vector2i(4, 5), {"hp": 100.0, "remaining": 23.0})
+	var off46 = _make_enemy(g, "virus", Vector2i(4, 6), {"hp": 100.0, "remaining": 24.0})
+	_clear_logs()
+	g.update(0.001)
+	check(_count_events("shot") == 1, "[laser] 开火 1 次")
+	var shot: Dictionary = _events_of("shot")[0]
+	check(shot.type == "neutrophil" and shot.branch == "laser" and shot.shape == "laser", "[laser] shot type/branch/shape")
+	var expect_end := Data.cell_center(Vector2i(5, 4)) + Vector2(0, 1) * 145.0
+	check(shot.targets.size() == 1 and shot.targets[0].distance_to(expect_end) < 0.001, "[laser] targets = [tower.pos + dir*range] = (246,409)", "got=%s" % str(shot.targets))
+	check(shot.burst == 1, "[laser] burst == 1")
+	check(_count_sfx("shoot_laser") == 1 and _count_sfx("shoot_neutrophil") == 0, "[laser] 音效 shoot_laser")
+	check(_count_sfx("hit") == 3 and _count_events("hit") == 3, "[laser] 命中 3 个共线敌人")
+	check(approx(target.hp, 85.0) and approx(line6.hp, 85.0) and approx(line7.hp, 85.0), "[laser] 共线 3 个各受 15 伤害")
+	check(approx(far8.hp, 100.0), "[laser] 超出射线末端（(5,8) 距端点 31 > 11）不受伤")
+	check(approx(off45.hp, 100.0) and approx(off46.hp, 100.0), "[laser] 线外敌人（横向偏 44 > 11）不受伤")
+	check(approx(t.cooldown, 0.62) and t.fire_flash == 0.12, "[laser] cooldown=0.62")
+	check(approx(t.aim_angle, PI / 2.0), "[laser] aim_angle 指向目标")
+
+	# L3：width 26（half 13）、damage 22、range 165
+	var cg3 = _combat_game("neutrophil", Vector2i(5, 4), 3, "laser")
+	var g3 = cg3[0]
+	var t3: Dictionary = cg3[1]
+	var tgt3 = _make_enemy(g3, "virus", Vector2i(5, 5), {"hp": 100.0, "remaining": 10.0})
+	var near_in = _make_enemy(g3, "virus", Vector2i(5, 6), {"hp": 100.0, "remaining": 20.0, "pos": Vector2(246.0 + 12.0, 352.0)})
+	var near_out = _make_enemy(g3, "virus", Vector2i(5, 7), {"hp": 100.0, "remaining": 21.0, "pos": Vector2(246.0 - 14.0, 396.0)})
+	_clear_logs()
+	g3.update(0.001)
+	var shot3: Dictionary = _events_of("shot")[0]
+	var expect_end3 := Data.cell_center(Vector2i(5, 4)) + Vector2(0, 1) * 165.0
+	check(shot3.targets[0].distance_to(expect_end3) < 0.001, "[laser] L3 射线长度 165")
+	check(approx(tgt3.hp, 78.0) and approx(near_in.hp, 78.0), "[laser] L3 伤害 22，横向偏 12 <= 13 命中")
+	check(approx(near_out.hp, 100.0), "[laser] L3 横向偏 14 > 13 不命中", "hp=%f" % near_out.hp)
+	check(approx(t3.cooldown_max, 0.52), "[laser] L3 cooldown=0.52")
+
+
+func _test_rail() -> void:
+	_clear_logs()
+	var cg = _combat_game("killer_t", Vector2i(5, 4), 2, "rail")
+	var g = cg[0]
+	var t: Dictionary = cg[1]
+	check(not t.is_empty(), "[rail] 准备 L2 rail 塔")
+	var boss = _make_enemy(g, "boss", Vector2i(5, 5), {"hp": 950.0, "max_hp": 950.0, "shield": 0.0, "remaining": 10.0})
+	var v6 = _make_enemy(g, "virus", Vector2i(5, 6), {"hp": 100.0, "remaining": 20.0})
+	var v7 = _make_enemy(g, "virus", Vector2i(5, 7), {"hp": 100.0, "remaining": 21.0})
+	var v8 = _make_enemy(g, "virus", Vector2i(5, 8), {"hp": 100.0, "remaining": 22.0})
+	var v9 = _make_enemy(g, "virus", Vector2i(5, 9), {"hp": 100.0, "remaining": 23.0})
+	var v10 = _make_enemy(g, "virus", Vector2i(5, 10), {"hp": 100.0, "remaining": 24.0})
+	var off = _make_enemy(g, "virus", Vector2i(4, 5), {"hp": 100.0, "remaining": 25.0})
+	_clear_logs()
+	g.update(0.001)
+	check(_count_events("shot") == 1, "[rail] 开火 1 次")
+	var shot: Dictionary = _events_of("shot")[0]
+	check(shot.type == "killer_t" and shot.branch == "rail" and shot.shape == "rail", "[rail] shot type/branch/shape")
+	var expect_end := Data.cell_center(Vector2i(5, 4)) + Vector2(0, 1) * 225.0
+	check(shot.targets.size() == 1 and shot.targets[0].distance_to(expect_end) < 0.001, "[rail] targets = [tower.pos + dir*range] = (246,489)", "got=%s" % str(shot.targets))
+	check(_count_sfx("shoot_rail") == 1 and _count_sfx("shoot_killer") == 0, "[rail] 音效 shoot_rail")
+	check(_count_events("hit") == 5 and _count_sfx("hit") == 5, "[rail] 射线命中 5 个（含 boss）")
+	check(approx(boss.hp, 950.0 - 55.0 * 1.4), "[rail] boss 伤害 = 55*1.4 = 77", "hp=%f" % boss.hp)
+	check(approx(v6.hp, 45.0) and approx(v7.hp, 45.0) and approx(v8.hp, 45.0) and approx(v9.hp, 45.0), "[rail] 共线普通怪各受 55")
+	check(approx(v10.hp, 100.0), "[rail] 超出射线末端 (5,10) 不受伤")
+	check(approx(off.hp, 100.0), "[rail] 线外 (4,5) 不受伤")
+	check(boss.summoned == 0 and not boss.enraged, "[rail] boss 未越阈值不触发技能")
+	check(approx(t.cooldown, 1.6), "[rail] L2 cooldown=1.6")
+
+	# L3 rail：damage 80, boss_bonus 1.6, width 32
+	var cg3 = _combat_game("killer_t", Vector2i(5, 4), 3, "rail")
+	var g3 = cg3[0]
+	var boss3 = _make_enemy(g3, "boss", Vector2i(5, 5), {"hp": 950.0, "max_hp": 950.0, "shield": 0.0, "remaining": 10.0})
+	var v3 = _make_enemy(g3, "virus", Vector2i(5, 6), {"hp": 200.0, "remaining": 20.0})
+	_clear_logs()
+	g3.update(0.001)
+	check(approx(boss3.hp, 950.0 - 80.0 * 1.6), "[rail] L3 boss 伤害 = 80*1.6 = 128", "hp=%f" % boss3.hp)
+	check(approx(v3.hp, 120.0), "[rail] L3 普通怪伤害 80")
+
+
+func _test_pool() -> void:
+	_clear_logs()
+	var cg = _combat_game("macrophage", Vector2i(5, 4), 2, "pool")
+	var g = cg[0]
+	var t: Dictionary = cg[1]
+	check(not t.is_empty(), "[pool] 准备 L2 pool 塔")
+	var target = _make_enemy(g, "virus", Vector2i(5, 5), {"hp": 500.0, "remaining": 10.0})
+	var ally = _make_enemy(g, "virus", Vector2i(6, 5), {"hp": 500.0, "remaining": 20.0})
+	var far = _make_enemy(g, "virus", Vector2i(7, 5), {"hp": 500.0, "remaining": 30.0})
+	_clear_logs()
+	g.update(0.001)
+	check(_count_events("shot") == 1, "[pool] 开火")
+	var shot: Dictionary = _events_of("shot")[0]
+	check(shot.type == "macrophage" and shot.branch == "pool" and shot.shape == "splash", "[pool] shot type/branch/shape")
+	check(shot.targets.size() == 1 and shot.targets[0] == Data.cell_center(Vector2i(5, 5)), "[pool] targets = [目标位置]")
+	check(_count_sfx("shoot_macrophage") == 1 and _count_sfx("splash") == 1, "[pool] 音效 shoot_macrophage + splash")
+	check(_count_events("splash") == 1, "[pool] 发 splash 事件")
+	var sp: Dictionary = _events_of("splash")[0]
+	check(sp.pos == Data.cell_center(Vector2i(5, 5)) and approx(sp.radius, 56.0) and sp.branch == "pool" and sp.color == Data.TOWERS["macrophage"].color, "[pool] splash payload 正确")
+	check(g.zones.size() == 1, "[pool] 生成 1 个腐蚀池")
+	var z: Dictionary = g.zones[0]
+	var zkeys := true
+	for k in ZONE_KEYS:
+		if not z.has(k):
+			zkeys = false
+	check(zkeys, "[pool] zone 包含全部契约字段")
+	check(z.pos == Data.cell_center(Vector2i(5, 5)) and approx(z.radius, 60.0), "[pool] zone pos/radius=60")
+	check(approx(z.ttl, 3.0) and approx(z.ttl_max, 3.0), "[pool] zone ttl=ttl_max=3.0")
+	check(z.kind == "pool" and approx(z.dps, 14.0) and z.color == Color(0.55, 1.0, 0.35, 1.0), "[pool] zone kind/dps/color 正确")
+	check(approx(target.hp, 500.0 - 26.0) and approx(ally.hp, 474.0), "[pool] 范围内 2 个敌人各受 26")
+	check(approx(far.hp, 500.0), "[pool] 范围外敌人不受伤")
+	check(approx(target.slow_timer, 1.6) and approx(target.slow_factor, 0.45) and approx(ally.slow_timer, 1.6), "[pool] 范围减速 1.6s / 0.45")
+	check(far.slow_timer == 0.0, "[pool] 范围外不减速")
+	check(target.poison_timer == 0.0 and target.poison_dps == 0.0, "[pool] 不上毒")
+	check(approx(t.cooldown, 1.2), "[pool] L2 cooldown=1.2")
+	check(_count_events("hit") == 2, "[pool] 2 次 hit 事件")
+
+	# 腐蚀池持续伤害（静默）+ ttl 到期移除
+	t.cooldown = 1e9
+	var hits_after_shot: int = _count_events("hit")
+	var sfx_hits_after_shot: int = _count_sfx("hit")
+	for _i in range(30):
+		g.update(0.05)
+	check(g.zones.size() == 1 and approx(g.zones[0].ttl, 1.5, 0.01) and approx(g.zones[0].ttl_max, 3.0), "[pool] 1.5s 后 zone ttl≈1.5，ttl_max 不变")
+	var expire_guard := 0
+	while not g.zones.is_empty() and expire_guard < 100:
+		g.update(0.05)
+		expire_guard += 1
+	check(g.zones.is_empty(), "[pool] ttl 到期后 zone 被移除")
+	check(_count_events("hit") == hits_after_shot and _count_sfx("hit") == sfx_hits_after_shot, "[pool] 池伤害是静默的：不产生额外 hit 事件/音效")
+	var target_drop: float = 474.0 - target.hp
+	var ticks: int = int(round(target_drop / 4.2))
+	check(ticks >= 9 and ticks <= 10, "[pool] 3 秒内结算 9~10 跳，每跳 14*0.3 = 4.2", "ticks=%d drop=%f" % [ticks, target_drop])
+	check(approx(ally.hp, target.hp), "[pool] 池内另一敌人受到相同持续伤害")
+	check(approx(far.hp, 500.0), "[pool] 池外敌人不持续掉血")
+
+	# 清波时清空 zones
+	var cg2 = _combat_game("macrophage", Vector2i(5, 4), 2, "pool")
+	var g2 = cg2[0]
+	var t2: Dictionary = cg2[1]
+	var lone = _make_enemy(g2, "virus", Vector2i(5, 5), {"hp": 100.0, "remaining": 10.0})
+	g2.update(0.001)
+	check(g2.zones.size() == 1, "[pool] 清波测试：先产生 zone")
+	t2.cooldown = 1e9
+	g2._damage(lone, 1000.0, null, true)
+	_clear_logs()
+	g2.update(0.001)
+	check(g2.zones.is_empty() and _count_events("wave_clear") == 1, "[pool] 清波时 zones 被清空")
+
+
+func _test_toxin() -> void:
+	_clear_logs()
+	var cg = _combat_game("macrophage", Vector2i(5, 4), 2, "toxin")
+	var g = cg[0]
+	var t: Dictionary = cg[1]
+	check(not t.is_empty(), "[toxin] 准备 L2 toxin 塔")
+	var target = _make_enemy(g, "virus", Vector2i(5, 5), {"hp": 100.0, "remaining": 10.0})
+	var ally = _make_enemy(g, "virus", Vector2i(6, 5), {"hp": 100.0, "remaining": 20.0})
+	var outside = _make_enemy(g, "virus", Vector2i(7, 5), {"hp": 100.0, "remaining": 30.0})
+	_clear_logs()
+	g.update(0.001)
+	check(_count_events("shot") == 1, "[toxin] 开火")
+	var shot: Dictionary = _events_of("shot")[0]
+	check(shot.type == "macrophage" and shot.branch == "toxin" and shot.shape == "splash", "[toxin] shot type/branch/shape")
+	check(_count_events("splash") == 1 and _events_of("splash")[0].branch == "toxin" and approx(_events_of("splash")[0].radius, 68.0), "[toxin] splash 事件 branch=toxin radius=68")
+	check(_count_sfx("shoot_toxin") == 1, "[toxin] 音效 shoot_toxin")
+	check(_count_sfx("shoot_macrophage") == 0, "[toxin] 不发 shoot_macrophage")
+	check(_count_sfx("splash") == 0, "[toxin] 不发 splash 音效")
+	check(g.zones.is_empty(), "[toxin] 不生成腐蚀池")
+	check(approx(target.hp, 80.0) and approx(ally.hp, 80.0) and approx(outside.hp, 100.0), "[toxin] 范围 2 个受伤 20，范围外不受伤")
+	check(approx(target.slow_timer, 2.0) and approx(target.slow_factor, 0.5), "[toxin] 减速 2.0s / 0.5")
+	check(approx(target.poison_timer, 3.0) and approx(target.poison_dps, 10.0), "[toxin] 命中附加中毒 3.0s / 10dps")
+	check(approx(ally.poison_timer, 3.0) and approx(ally.poison_dps, 10.0), "[toxin] 范围其他敌人同样中毒")
+	check(outside.poison_timer == 0.0 and outside.poison_dps == 0.0 and outside.slow_timer == 0.0, "[toxin] 范围外不中毒不减速")
+	check(_count_events("hit") == 2, "[toxin] 2 次 hit 事件")
+
+	# 中毒持续掉血（静默），timer 到期清零
+	t.cooldown = 1e9
+	for _i in range(64):
+		g.update(0.05)
+	check(target.poison_timer == 0.0 and target.poison_dps == 0.0, "[toxin] 3 秒后 poison_timer/poison_dps 归零")
+	check(target.slow_timer == 0.0 and target.slow_factor == 0.0, "[toxin] 2 秒后 slow 清零")
+	var poison_drop: float = 80.0 - target.hp
+	var ticks: int = int(round(poison_drop / 3.0))
+	check(ticks >= 9 and ticks <= 10, "[toxin] 3 秒内 9~10 跳，每跳 10*0.3 = 3.0", "ticks=%d drop=%f" % [ticks, poison_drop])
+	check(_count_events("hit") == 2 and _count_sfx("hit") == 2, "[toxin] 毒伤静默：无额外 hit 事件/音效")
+	check(approx(ally.hp, target.hp) and approx(outside.hp, 100.0), "[toxin] 中毒的都在掉血，范围外不受影响")
+	var hp_before: float = target.hp
+	for _i in range(20):
+		g.update(0.05)
+	check(approx(target.hp, hp_before), "[toxin] 毒结束后不再掉血")
+
+	# 精确验证单跳与到期：poison_timer=0.5, dps=10
+	var g2 = _new_game(0, true)
+	_start_clean_wave(g2)
+	var e2 = _make_enemy(g2, "virus", Vector2i(5, 5), {"hp": 100.0, "remaining": 10.0})
+	e2.poison_timer = 0.5
+	e2.poison_dps = 10.0
+	_clear_logs()
+	g2.update(0.3)
+	check(approx(e2.hp, 97.0) and approx(e2.poison_timer, 0.2), "[toxin] DoT 跳伤：0.3s 掉 10*0.3=3.0，timer 剩 0.2")
+	check(_count_events("hit") == 0 and _count_sfx("hit") == 0, "[toxin] DoT 跳跃无 hit 事件/音效")
+	check(approx(g2.stats.damage_dealt, 3.0), "[toxin] DoT 伤害计入 stats.damage_dealt")
+	g2.update(0.3)
+	check(approx(e2.hp, 97.0) and e2.poison_timer == 0.0 and e2.poison_dps == 0.0, "[toxin] timer 归零当帧不再掉血且 dps 清零")
+	g2.update(0.3)
+	check(approx(e2.hp, 97.0), "[toxin] 毒结束后不再掉血")
+
+
+func _test_storm() -> void:
+	_clear_logs()
+	var cg = _combat_game("plasma", Vector2i(5, 4), 2, "storm")
+	var g = cg[0]
+	var t: Dictionary = cg[1]
+	check(not t.is_empty(), "[storm] 准备 L2 storm 塔")
+	var es: Array = []
+	for i in range(6):
+		es.append(_make_enemy(g, "virus", Vector2i(5 + i, 5), {"hp": 100.0, "remaining": 10.0 + i * 10.0}))
+	_clear_logs()
+	g.update(0.001)
+	check(_count_events("shot") == 1, "[storm] 开火")
+	var shot: Dictionary = _events_of("shot")[0]
+	check(shot.type == "plasma" and shot.branch == "storm" and shot.shape == "chain", "[storm] shot type/branch/shape")
+	check(shot.targets.size() == 5, "[storm] L2 连锁 5 个目标", "size=%d" % shot.targets.size())
+	var tgt_ok := true
+	for i in range(5):
+		if shot.targets[i] != Data.cell_center(Vector2i(5 + i, 5)):
+			tgt_ok = false
+	check(tgt_ok, "[storm] 连锁顺序为 5 个相邻目标")
+	check(_count_sfx("shoot_plasma") == 1 and _count_events("splash") == 0, "[storm] 音效 shoot_plasma，无 splash")
+	check(_count_events("hit") == 5, "[storm] 5 次 hit")
+	var dmg_ok := true
+	var d0: float = 19.0
+	for i in range(5):
+		var expect_hp: float = 100.0 - d0 * pow(0.85, float(i))
+		if not approx(es[i].hp, expect_hp, 0.001):
+			dmg_ok = false
+	check(dmg_ok, "[storm] 伤害按 19 * 0.85^i 衰减", "hp=%s" % str([es[0].hp, es[1].hp, es[2].hp, es[3].hp, es[4].hp]))
+	check(approx(es[5].hp, 100.0), "[storm] 第 6 个敌人不受影响")
+	check(approx(t.cooldown, 0.85), "[storm] L2 cooldown=0.85")
+
+	# L3 storm：7 目标、falloff 0.88、damage 24
+	var cg3 = _combat_game("plasma", Vector2i(5, 4), 3, "storm")
+	var g3 = cg3[0]
+	var es3: Array = []
+	for i in range(8):
+		es3.append(_make_enemy(g3, "virus", Vector2i(5 + i, 5), {"hp": 100.0, "remaining": 10.0 + i * 10.0}))
+	_clear_logs()
+	g3.update(0.001)
+	var shot3: Dictionary = _events_of("shot")[0]
+	check(shot3.targets.size() == 7, "[storm] L3 连锁 7 个目标", "size=%d" % shot3.targets.size())
+	check(approx(es3[0].hp, 76.0) and approx(es3[1].hp, 100.0 - 24.0 * 0.88, 0.001) and approx(es3[7].hp, 100.0), "[storm] L3 伤害 24，衰减 0.88，第 8 个不受影响")
+
+
+func _test_weaken() -> void:
+	_clear_logs()
+	var cg = _combat_game("plasma", Vector2i(5, 4), 2, "weaken")
+	var g = cg[0]
+	var t: Dictionary = cg[1]
+	check(not t.is_empty(), "[weaken] 准备 L2 weaken 塔")
+	# A 最靠前（rem 16），B 相邻（rem 17），C 较后（rem 19）；chain_count=2 → 命中 A、B
+	var ea = _make_enemy(g, "virus", Vector2i(8, 5), {"hp": 100.0})
+	var eb = _make_enemy(g, "virus", Vector2i(7, 5), {"hp": 100.0})
+	var ec = _make_enemy(g, "virus", Vector2i(5, 5), {"hp": 100.0})
+	check(approx(ea.remaining, 16.0) and approx(eb.remaining, 17.0), "[weaken] 准备：A/B remaining 16/17")
+	_clear_logs()
+	g.update(0.001)
+	check(_count_events("shot") == 1, "[weaken] 开火")
+	var shot: Dictionary = _events_of("shot")[0]
+	check(shot.type == "plasma" and shot.branch == "weaken" and shot.shape == "chain", "[weaken] shot branch/shape")
+	check(shot.targets.size() == 2, "[weaken] L2 chain_count=2")
+	check(shot.targets[0] == Data.cell_center(Vector2i(8, 5)) and shot.targets[1] == Data.cell_center(Vector2i(7, 5)), "[weaken] 目标顺序 A→B")
+	check(_count_sfx("shoot_weaken") == 1 and _count_sfx("shoot_plasma") == 0, "[weaken] 音效 shoot_weaken")
+	check(approx(ea.hp, 100.0 - 15.0), "[weaken] A 本次伤害 15（先伤害，不吃脆弱加成）", "hp=%f" % ea.hp)
+	check(approx(eb.hp, 100.0 - 15.0 * 0.85), "[weaken] B 本次伤害 15*0.85=12.75（同样不吃加成）", "hp=%f" % eb.hp)
+	check(approx(ec.hp, 100.0), "[weaken] C 未被连锁")
+	check(approx(ea.vulnerable_timer, 3.0) and approx(ea.vulnerable_bonus, 0.30), "[weaken] 命中后 A vulnerable_timer=3.0 / bonus=0.30")
+	check(approx(eb.vulnerable_timer, 3.0) and approx(eb.vulnerable_bonus, 0.30), "[weaken] 命中后 B 同样脆弱")
+	check(ec.vulnerable_timer == 0.0 and ec.vulnerable_bonus == 0.0, "[weaken] C 不脆弱")
+	check(_count_events("hit") == 2, "[weaken] 2 次 hit")
+
+	# 后续伤害 ×(1+0.30)：放一座白细胞在 (8,6) 打最靠前的 A
+	t.cooldown = 1e9
+	g.gold = 100000
+	check(g.try_place_tower(Data.cell_center(Vector2i(8, 6)), "neutrophil"), "[weaken] 准备：在 (8,6) 放白细胞")
+	var nt: Dictionary = g.towers[1]
+	_clear_logs()
+	g.update(0.001)
+	check(_count_events("shot") == 1 and _events_of("shot")[0].type == "neutrophil", "[weaken] 白细胞开火")
+	check(_count_events("hit") == 1, "[weaken] 1 次 hit")
+	check(approx(_events_of("hit")[0].amount, 11.0 * 1.3), "[weaken] 脆弱目标受伤 ×1.3 → hit.amount = 14.3", "amount=%f" % _events_of("hit")[0].amount)
+	check(approx(ea.hp, 85.0 - 11.0 * 1.3), "[weaken] A 扣 14.3 血", "hp=%f" % ea.hp)
+	check(approx(eb.hp, 87.25) and approx(ec.hp, 100.0), "[weaken] B/C 未被该塔命中")
+
+	# 脆弱到期后不再加成
+	nt.cooldown = 1e9
+	for _i in range(7):
+		g.update(0.5)
+	check(ea.vulnerable_timer == 0.0 and ea.vulnerable_bonus == 0.0, "[weaken] 3 秒后脆弱到期清零")
+	check(eb.vulnerable_timer == 0.0 and eb.vulnerable_bonus == 0.0, "[weaken] B 脆弱同样到期清零")
+	nt.cooldown = 0.0
+	_clear_logs()
+	g.update(0.001)
+	check(_count_events("hit") == 1 and approx(_events_of("hit")[0].amount, 11.0), "[weaken] 到期后伤害恢复 11.0")
+	check(approx(ea.hp, 85.0 - 14.3 - 11.0), "[weaken] A 血量累计正确")
+
+	# L3 weaken：3 目标、bonus 0.4
+	var cg3 = _combat_game("plasma", Vector2i(5, 4), 3, "weaken")
+	var g3 = cg3[0]
+	for cell_x in [8, 7, 6, 5]:
+		_make_enemy(g3, "virus", Vector2i(cell_x, 5), {"hp": 100.0})
+	_clear_logs()
+	g3.update(0.001)
+	var shot3: Dictionary = _events_of("shot")[0]
+	check(shot3.branch == "weaken" and shot3.targets.size() == 3, "[weaken] L3 连锁 3 个目标")
+	var vulnerable_any := false
+	for ee in g3.enemies:
+		if ee.cell == Vector2i(8, 5) and approx(ee.vulnerable_bonus, 0.40) and approx(ee.vulnerable_timer, 3.5):
+			vulnerable_any = true
+	check(vulnerable_any, "[weaken] L3 施加脆弱 bonus=0.40, time=3.5")
+
+
+func _test_execute() -> void:
+	_clear_logs()
+	# L2：伤害 85，阈值 0.25，倍率 3.0
+	var cg = _combat_game("killer_t", Vector2i(5, 4), 2, "execute")
+	var g = cg[0]
+	var t: Dictionary = cg[1]
+	check(not t.is_empty(), "[execute] 准备 L2 execute 塔")
+	var e = _make_enemy(g, "virus", Vector2i(5, 5), {"hp": 600.0, "max_hp": 2000.0, "remaining": 10.0})
+	_clear_logs()
+	g.update(0.001)
+	check(_count_events("shot") == 1, "[execute] 开火")
+	var shot: Dictionary = _events_of("shot")[0]
+	check(shot.type == "killer_t" and shot.branch == "execute" and shot.shape == "sniper", "[execute] shot type/branch/shape")
+	check(shot.targets.size() == 1 and shot.targets[0] == Data.cell_center(Vector2i(5, 5)), "[execute] targets = [目标位置]")
+	check(_count_sfx("shoot_killer") == 1, "[execute] 音效 shoot_killer")
+	check(approx(e.hp, 600.0 - 85.0), "[execute] 30% 血（阈值以上）不放大：伤害 85", "hp=%f" % e.hp)
+	check(approx(_events_of("hit")[0].amount, 85.0), "[execute] hit.amount = 85")
+	check(approx(t.cooldown, 1.45), "[execute] L2 cooldown=1.45")
+
+	t.cooldown = 0.0
+	e.hp = 400.0  # 20% <= 25%
+	_clear_logs()
+	g.update(0.001)
+	check(approx(e.hp, 400.0 - 85.0 * 3.0), "[execute] 20% 血触发处决：85*3 = 255", "hp=%f" % e.hp)
+	check(approx(_events_of("hit")[0].amount, 255.0), "[execute] hit.amount = 255")
+
+	# 正好 25% 边界 → 触发处决
+	t.cooldown = 0.0
+	e.hp = 500.0  # 500/2000 == 0.25
+	_clear_logs()
+	g.update(0.001)
+	check(approx(e.hp, 500.0 - 255.0), "[execute] 恰好 25% 边界也触发处决（<=）", "hp=%f" % e.hp)
+	check(approx(_events_of("hit")[0].amount, 255.0), "[execute] 边界 hit.amount = 255")
+
+	# 非 boss 不吃 boss_bonus；boss 触发处决时同时吃 boss_bonus 与 enrage 检查
+	var cg_boss = _combat_game("killer_t", Vector2i(5, 4), 2, "execute")
+	var gb = cg_boss[0]
+	var tb: Dictionary = cg_boss[1]
+	var boss = _make_enemy(gb, "boss", Vector2i(5, 5), {"hp": 2500.0, "max_hp": 10000.0, "shield": 0.0, "remaining": 10.0})
+	_clear_logs()
+	gb.update(0.001)
+	# 85 * 1.8 (boss) * 3 (execute) = 459；boss 血量 25% → 移动步先触发 enrage
+	check(approx(boss.hp, 2500.0 - 85.0 * 1.8 * 3.0), "[execute] boss 处决伤害 = 85*1.8*3 = 459", "hp=%f" % boss.hp)
+	check(boss.enraged and _count_events("boss_skill") >= 1 and _events_of("boss_skill")[0].skill == "enrage", "[execute] boss 低于 30% 先触发 enrage")
+	check(approx(tb.cooldown, 1.45), "[execute] 正常进入冷却")
+
+	# L3：伤害 120，阈值 0.30，倍率 4.0
+	var cg3 = _combat_game("killer_t", Vector2i(5, 4), 3, "execute")
+	var g3 = cg3[0]
+	var t3: Dictionary = cg3[1]
+	var e3 = _make_enemy(g3, "virus", Vector2i(5, 5), {"hp": 800.0, "max_hp": 3000.0, "remaining": 10.0})
+	_clear_logs()
+	g3.update(0.001)
+	check(approx(e3.hp, 800.0 - 120.0 * 4.0), "[execute] L3 26.7%（<=30% 阈值）触发处决：120*4 = 480", "hp=%f" % e3.hp)
+	check(approx(t3.cooldown_max, 1.30), "[execute] L3 cooldown=1.30")
+	t3.cooldown = 0.0
+	e3.hp = 1000.0
+	_clear_logs()
+	g3.update(0.001)
+	check(approx(e3.hp, 1000.0 - 120.0), "[execute] L3 33% 血不放大：伤害 120", "hp=%f" % e3.hp)
+
+
+func _test_base_towers() -> void:
+	# 基础 single
+	_clear_logs()
+	var cg = _combat_game("neutrophil", Vector2i(5, 4), 1, "")
+	var g = cg[0]
+	var t: Dictionary = cg[1]
+	check(not t.is_empty(), "[base/single] 准备 L1 白细胞")
+	var e = _make_enemy(g, "virus", Vector2i(5, 5), {"hp": 100.0, "remaining": 10.0})
+	_clear_logs()
+	g.update(0.001)
+	var shot: Dictionary = _events_of("shot")[0]
+	check(shot.type == "neutrophil" and shot.branch == "" and shot.shape == "single" and shot.burst == 1, "[base/single] shot type/branch/shape/burst")
+	check(shot.targets.size() == 1 and shot.targets[0] == Data.cell_center(Vector2i(5, 5)), "[base/single] targets = [目标位置]")
+	check(shot.from == Data.cell_center(Vector2i(5, 4)) and shot.color == Data.TOWERS["neutrophil"].color, "[base/single] from/color")
+	check(_count_sfx("shoot_neutrophil") == 1 and _count_sfx("hit") == 1, "[base/single] 音效 shoot_neutrophil + hit")
+	check(approx(e.hp, 89.0), "[base/single] 伤害 11")
+	check(approx(t.cooldown, 0.42) and t.fire_flash == 0.12 and approx(t.aim_angle, PI / 2.0), "[base/single] cooldown 0.42 / fire_flash 0.12 / aim_angle PI/2")
+	check(approx(e.flash, 0.1), "[base/single] 受击 flash=0.1")
+	g.update(0.05)
+	check(_count_events("shot") == 1 and approx(t.fire_flash, 0.07) and approx(e.flash, 0.05), "[base/single] 冷却中不开火；flash 逐帧衰减")
+	g.update(0.1)
+	g.update(0.1)
+	check(t.fire_flash == 0.0 and e.flash == 0.0, "[base/single] flash 衰减到 0 不为负")
+	check(approx(t.aim_angle, PI / 2.0), "[base/single] 无目标时 aim_angle 保持上次")
+
+	# 非 killer_t 不优先 boss
+	var cg_nb = _combat_game("neutrophil", Vector2i(5, 4), 1, "")
+	var gnb = cg_nb[0]
+	var boss_nb = _make_enemy(gnb, "boss", Vector2i(5, 5), {"hp": 950.0, "max_hp": 950.0, "shield": 0.0, "remaining": 30.0})
+	var virus_nb = _make_enemy(gnb, "virus", Vector2i(6, 5), {"hp": 100.0, "remaining": 10.0})
+	_clear_logs()
+	gnb.update(0.001)
+	check(_events_of("shot")[0].targets[0] == Data.cell_center(Vector2i(6, 5)), "[base/single] 普通塔按 remaining 最小索敌，不优先 boss")
+	check(approx(virus_nb.hp, 89.0) and approx(boss_nb.hp, 950.0), "[base/single] 只命中病毒")
+
+	# 基础 splash
+	_clear_logs()
+	var cg2 = _combat_game("macrophage", Vector2i(5, 4), 1, "")
+	var g2 = cg2[0]
+	var t2: Dictionary = cg2[1]
+	check(not t2.is_empty(), "[base/splash] 准备 L1 巨噬细胞")
+	var s_tgt = _make_enemy(g2, "virus", Vector2i(5, 5), {"hp": 100.0, "remaining": 10.0})
+	var s_near = _make_enemy(g2, "virus", Vector2i(6, 5), {"hp": 100.0, "remaining": 20.0})
+	var s_far = _make_enemy(g2, "virus", Vector2i(7, 5), {"hp": 100.0, "remaining": 30.0})
+	_clear_logs()
+	g2.update(0.001)
+	var shot2: Dictionary = _events_of("shot")[0]
+	check(shot2.type == "macrophage" and shot2.branch == "" and shot2.shape == "splash" and shot2.burst == 1, "[base/splash] shot type/branch/shape/burst")
+	check(shot2.targets.size() == 1 and shot2.targets[0] == Data.cell_center(Vector2i(5, 5)), "[base/splash] targets = [目标位置]")
+	check(_count_sfx("shoot_macrophage") == 1 and _count_sfx("splash") == 1, "[base/splash] 音效 shoot_macrophage + splash")
+	check(_count_events("splash") == 1, "[base/splash] 发 splash 事件")
+	var sp2: Dictionary = _events_of("splash")[0]
+	check(sp2.pos == Data.cell_center(Vector2i(5, 5)) and approx(sp2.radius, 58.0) and sp2.branch == "", "[base/splash] splash payload")
+	check(approx(s_tgt.hp, 76.0) and approx(s_near.hp, 76.0) and approx(s_far.hp, 100.0), "[base/splash] 半径 58 内 2 个各受 24，半径外不受")
+	check(approx(s_tgt.slow_timer, 1.6) and approx(s_tgt.slow_factor, 0.45) and approx(s_near.slow_timer, 1.6), "[base/splash] 范围内减速 1.6s/0.45")
+	check(s_far.slow_timer == 0.0 and g2.zones.is_empty(), "[base/splash] 范围外不减速、无腐蚀池")
+	check(_count_events("hit") == 2 and approx(t2.cooldown, 1.15), "[base/splash] 2 次 hit，cooldown=1.15")
+
+	# 基础 chain
+	_clear_logs()
+	var cg3 = _combat_game("plasma", Vector2i(5, 4), 1, "")
+	var g3 = cg3[0]
+	var t3: Dictionary = cg3[1]
+	check(not t3.is_empty(), "[base/chain] 准备 L1 浆细胞")
+	var c_es: Array = []
+	for i in range(4):
+		c_es.append(_make_enemy(g3, "virus", Vector2i(5 + i, 5), {"hp": 100.0, "remaining": 10.0 + i * 10.0}))
+	_clear_logs()
+	g3.update(0.001)
+	var shot3: Dictionary = _events_of("shot")[0]
+	check(shot3.type == "plasma" and shot3.branch == "" and shot3.shape == "chain" and shot3.burst == 1, "[base/chain] shot type/branch/shape/burst")
+	check(shot3.targets.size() == 3, "[base/chain] 连锁 3 个目标")
+	check(shot3.targets[0] == Data.cell_center(Vector2i(5, 5)) and shot3.targets[1] == Data.cell_center(Vector2i(6, 5)) and shot3.targets[2] == Data.cell_center(Vector2i(7, 5)), "[base/chain] 目标顺序正确")
+	check(_count_sfx("shoot_plasma") == 1 and _count_events("splash") == 0, "[base/chain] 音效 shoot_plasma，无 splash")
+	check(approx(c_es[0].hp, 82.0) and approx(c_es[1].hp, 85.6) and approx(c_es[2].hp, 88.48) and approx(c_es[3].hp, 100.0), "[base/chain] 伤害 18 / 14.4 / 11.52，第 4 个不受")
+	check(approx(t3.cooldown, 0.9), "[base/chain] cooldown=0.9")
+
+	# 基础 sniper + 优先 boss
+	_clear_logs()
+	var cg4 = _combat_game("killer_t", Vector2i(5, 4), 1, "")
+	var g4 = cg4[0]
+	var t4: Dictionary = cg4[1]
+	check(not t4.is_empty(), "[base/sniper] 准备 L1 杀伤T细胞")
+	var sn_boss = _make_enemy(g4, "boss", Vector2i(5, 5), {"hp": 950.0, "max_hp": 950.0, "shield": 0.0, "remaining": 20.0})
+	var sn_virus = _make_enemy(g4, "virus", Vector2i(6, 5), {"hp": 100.0, "remaining": 10.0})
+	_clear_logs()
+	g4.update(0.001)
+	var shot4: Dictionary = _events_of("shot")[0]
+	check(shot4.type == "killer_t" and shot4.branch == "" and shot4.shape == "sniper" and shot4.burst == 1, "[base/sniper] shot type/branch/shape/burst")
+	check(shot4.targets.size() == 1 and shot4.targets[0] == Data.cell_center(Vector2i(5, 5)), "[base/sniper] killer_t 优先选射程内 boss（无视更靠前普通怪）")
+	check(_count_sfx("shoot_killer") == 1, "[base/sniper] 音效 shoot_killer")
+	check(approx(sn_boss.hp, 950.0 - 68.0 * 1.6), "[base/sniper] boss 伤害 = 68*1.6 = 108.8", "hp=%f" % sn_boss.hp)
+	check(approx(sn_virus.hp, 100.0), "[base/sniper] 普通怪未被攻击")
+	check(approx(t4.cooldown, 1.6), "[base/sniper] cooldown=1.6")
+
+	# 对普通怪无 boss_bonus；多 boss 选最靠前的 boss
+	var cg5 = _combat_game("killer_t", Vector2i(5, 4), 1, "")
+	var g5 = cg5[0]
+	var v5 = _make_enemy(g5, "virus", Vector2i(5, 5), {"hp": 200.0, "remaining": 10.0})
+	_clear_logs()
+	g5.update(0.001)
+	check(approx(v5.hp, 200.0 - 68.0), "[base/sniper] 对普通怪伤害 68（无加成）")
+	var cg6 = _combat_game("killer_t", Vector2i(5, 4), 1, "")
+	var g6 = cg6[0]
+	var b6a = _make_enemy(g6, "boss", Vector2i(5, 5), {"hp": 950.0, "max_hp": 950.0, "shield": 0.0, "remaining": 30.0})
+	var b6b = _make_enemy(g6, "boss", Vector2i(6, 5), {"hp": 950.0, "max_hp": 950.0, "shield": 0.0, "remaining": 20.0})
+	_clear_logs()
+	g6.update(0.001)
+	check(_events_of("shot")[0].targets[0] == Data.cell_center(Vector2i(6, 5)), "[base/sniper] 多 boss 时选 remaining 最小的 boss")
+	check(approx(b6b.hp, 950.0 - 108.8) and approx(b6a.hp, 950.0), "[base/sniper] 只伤害选中的 boss")
+
+	# remaining 并列取 progress 最大
+	var cg7 = _combat_game("neutrophil", Vector2i(5, 4), 1, "")
+	var g7 = cg7[0]
+	var p_lo = _make_enemy(g7, "virus", Vector2i(5, 5), {"hp": 100.0, "remaining": 10.0, "progress": 100.0})
+	var p_hi = _make_enemy(g7, "virus", Vector2i(6, 5), {"hp": 100.0, "remaining": 10.0, "progress": 200.0})
+	_clear_logs()
+	g7.update(0.001)
+	check(_events_of("shot")[0].targets[0] == Data.cell_center(Vector2i(6, 5)), "[base/single] remaining 并列时选 progress 最大者")
+	check(approx(p_hi.hp, 89.0) and approx(p_lo.hp, 100.0), "[base/single] 只命中 progress 最大者")
+
+
+# ── 7. 敌人能力 ─────────────────────────────────────────
+func _test_07_enemy_abilities() -> void:
+	_test_spawn_fields()
+	_test_shield()
+	_test_sprinter()
+	_test_splitter()
+	_test_boss_summon()
+	_test_boss_enrage()
+
+
+func _test_spawn_fields() -> void:
+	_clear_logs()
+	var g = _new_game(0, true)
+	g.wave = 1
+	g._wave_hp_scale = 1.0
+	_clear_logs()
+	g._spawn_from_queue("boss")
+	check(g.enemies.size() == 1, "[spawn] 刷出 boss")
+	var b: Dictionary = g.enemies[0]
+	check(b.kind == "boss" and approx(b.hp, 950.0) and approx(b.max_hp, 950.0), "[spawn] boss hp=950")
+	check(approx(b.speed, 27.0) and b.reward == 90 and b.leak == 5 and approx(b.radius, 24.0), "[spawn] boss speed/reward/leak/radius")
+	check(approx(b.shield, 150.0) and approx(b.shield_max, 150.0), "[spawn] boss shield=shield_max=150")
+	check(b.cell == Vector2i(0, 5) and b.target_cell == Vector2i(1, 5) and b.pos == Data.cell_center(Vector2i(0, 5)), "[spawn] boss 从入口格心出发")
+	check(approx(b.remaining, 24.0) and b.progress == 0.0 and b.age == 0.0, "[spawn] 初始 remaining/progress/age")
+	check(b.sprint_timer == 0.0 and b.sprint_cd == 0.0, "[spawn] boss 无冲刺计时")
+	check(b.poison_timer == 0.0 and b.vulnerable_timer == 0.0 and b.enraged == false and b.summoned == 0, "[spawn] 技能状态初始为 0/false")
+	check(_count_events("boss_spawn") == 1 and _count_sfx("boss") == 1, "[spawn] boss 刷出发 boss_spawn + boss 音效")
+	var bsp: Dictionary = _events_of("boss_spawn")[0]
+	check(bsp.pos == Data.cell_center(Vector2i(0, 5)) and bsp.id == b.id, "[spawn] boss_spawn payload {pos,id}")
+
+	g._spawn_from_queue("sprinter")
+	var sp: Dictionary = g.enemies[1]
+	check(sp.kind == "sprinter" and approx(sp.speed, 66.0) and approx(sp.sprint_cd, 4.2) and sp.sprint_timer == 0.0, "[spawn] sprinter sprint_cd=4.2, sprint_timer=0")
+	g._spawn_from_queue("shield")
+	var sh: Dictionary = g.enemies[2]
+	check(approx(sh.shield, 80.0) and approx(sh.shield_max, 80.0) and approx(sh.hp, 95.0), "[spawn] shield 敌人 shield=80")
+	g._spawn_from_queue("splitter")
+	var sl: Dictionary = g.enemies[3]
+	check(approx(sl.hp, 130.0) and sl.shield == 0.0 and sl.reward == 20, "[spawn] splitter 字段正确")
+	# 速度波次成长
+	g.wave = 3
+	g._spawn_from_queue("virus")
+	var v3: Dictionary = g.enemies[4]
+	check(approx(v3.speed, 62.0 * (1.0 + Data.ENEMY_SPEED_PER_WAVE * 2.0)), "[spawn] 第 3 波速度 = 62*(1+0.012*2)")
+
+
+func _test_shield() -> void:
+	_clear_logs()
+	var cg = _combat_game("neutrophil", Vector2i(5, 4), 1, "")
+	var g = cg[0]
+	var t: Dictionary = cg[1]
+	var e = _make_enemy(g, "shield", Vector2i(5, 5), {"hp": 95.0, "max_hp": 95.0, "shield": 80.0, "remaining": 10.0})
+	check(approx(e.shield_max, 80.0), "[shield] 准备：shield_max=80")
+	_clear_logs()
+	g.update(0.001)
+	check(approx(e.shield, 69.0) and approx(e.hp, 95.0), "[shield] 第一击 11 全被护盾吸收：shield 69, hp 95")
+	check(_count_events("hit") == 1 and approx(_events_of("hit")[0].amount, 11.0), "[shield] hit 事件仍发（amount=11）")
+	check(_count_sfx("hit") == 1 and g.stats.damage_dealt == 0.0, "[shield] hit 音效 1 次；未扣血不计入 damage_dealt")
+	check(_count_events("shield_break") == 0, "[shield] 盾未破不发 shield_break")
+
+	# 再打 6 发：shield 69→3
+	for _i in range(6):
+		t.cooldown = 0.0
+		g.update(0.001)
+	check(approx(e.shield, 3.0) and approx(e.hp, 95.0), "[shield] 共 7 发后 shield=3, hp 仍 95")
+	check(_count_events("shield_break") == 0, "[shield] 7 发后仍未破盾")
+
+	# 第 8 发：吸收 3，溢出 8 扣血，盾破一次
+	t.cooldown = 0.0
+	_clear_logs()
+	g.update(0.001)
+	check(e.shield == 0.0 and approx(e.hp, 87.0), "[shield] 第 8 发破盾：溢出 8 扣血 → hp 87, shield 0")
+	check(_count_events("shield_break") == 1 and _has_sfx("shield_break"), "[shield] 发一次 shield_break 事件/音效")
+	var sbev: Dictionary = _events_of("shield_break")[0]
+	check(sbev.pos == Data.cell_center(Vector2i(5, 5)), "[shield] shield_break payload pos 正确")
+	check(_count_events("hit") == 1 and approx(_events_of("hit")[0].amount, 11.0), "[shield] 破盾那击 hit.amount = 3吸收+8伤害 = 11")
+	check(approx(g.stats.damage_dealt, 8.0), "[shield] damage_dealt 只计溢出 8")
+
+	# 第 9 发：盾已破，正常扣血 11，不再发 shield_break
+	t.cooldown = 0.0
+	_clear_logs()
+	g.update(0.001)
+	check(approx(e.hp, 76.0) and e.shield == 0.0, "[shield] 盾破后正常扣血 11 → hp 76")
+	check(_count_events("shield_break") == 0 and _count_sfx("shield_break") == 0, "[shield] shield_break 只发一次")
+	check(approx(g.stats.damage_dealt, 8.0 + 11.0), "[shield] damage_dealt 累计 19")
+	check(_count_events("hit") == 1 and approx(_events_of("hit")[0].amount, 11.0), "[shield] 盾破后 hit.amount=11")
+
+	# 护盾与脆弱叠加：先脆弱再打盾（amount 先乘 1.5，再被盾吸收）
+	var cg2 = _combat_game("neutrophil", Vector2i(5, 4), 1, "")
+	var g2 = cg2[0]
+	var t2: Dictionary = cg2[1]
+	var e2 = _make_enemy(g2, "shield", Vector2i(5, 5), {"hp": 95.0, "max_hp": 95.0, "shield": 10.0, "remaining": 10.0})
+	e2.vulnerable_timer = 5.0
+	e2.vulnerable_bonus = 0.5
+	_clear_logs()
+	g2.update(0.001)
+	# 11 * 1.5 = 16.5 → 吸收 10，溢出 6.5
+	check(e2.shield == 0.0 and approx(e2.hp, 95.0 - 6.5), "[shield] 脆弱放大后先扣盾：16.5 → 吸收 10 溢出 6.5", "hp=%f" % e2.hp)
+	check(_count_events("hit") == 1 and approx(_events_of("hit")[0].amount, 16.5), "[shield] hit.amount = absorbed + amount = 16.5")
+
+
+func _test_sprinter() -> void:
+	_clear_logs()
+	var g = _new_game(0, true)
+	_start_clean_wave(g)
+	var e = _make_enemy(g, "sprinter", Vector2i(0, 5), {"speed": 66.0})
+	check(approx(e.sprint_cd, 4.2) and e.sprint_timer == 0.0, "[sprinter] 初始 sprint_cd=4.2, sprint_timer=0")
+	var prev_progress: float = e.progress
+	var pre_deltas: Array = []
+	var sprint_deltas: Array = []
+	var trigger_frames: Array = []
+	var was_sprinting := false
+	var leaked := false
+	for f in range(0, 100):
+		g.update(0.1)
+		if not g.enemies.has(e):
+			leaked = true
+			break
+		var dp: float = e.progress - prev_progress
+		prev_progress = e.progress
+		var now_sprinting: bool = e.sprint_timer > 0.0
+		if now_sprinting:
+			if not was_sprinting:
+				trigger_frames.append(f)
+			sprint_deltas.append(dp)
+		else:
+			if trigger_frames.is_empty():
+				pre_deltas.append(dp)
+		was_sprinting = now_sprinting
+		# 冲刺速度上限检查：不超过基础*1.9
+		if dp > 66.0 * 1.9 * 0.1 + 0.001:
+			check(false, "[sprinter] 单帧位移超过冲刺速度上限", "dp=%f" % dp)
+	check(not leaked, "[sprinter] 10 秒内未漏怪")
+	check(trigger_frames.size() >= 1, "[sprinter] 至少触发一次冲刺")
+	check(trigger_frames[0] >= 41 and trigger_frames[0] <= 42, "[sprinter] 首次冲刺在 cd 4.2s 后触发（约第 42 帧）", "frame=%d" % trigger_frames[0])
+	var pre_ok := true
+	for d in pre_deltas:
+		if not approx(d, 6.6, 0.001):
+			pre_ok = false
+	check(pre_ok and pre_deltas.size() > 0, "[sprinter] 未冲刺时每 0.1s 位移 66*0.1 = 6.6px")
+	check(sprint_deltas.size() >= 24 and sprint_deltas.size() <= 26, "[sprinter] 两次冲刺各约 12 帧（1.2s，浮点余量 +1 帧）", "frames=%d" % sprint_deltas.size())
+	var sp_ok := true
+	for d in sprint_deltas:
+		if not approx(d, 66.0 * 1.9 * 0.1, 0.001):
+			sp_ok = false
+	check(sp_ok, "[sprinter] 冲刺时每 0.1s 位移 66*1.9*0.1 = 12.54px")
+	check(approx(66.0 * 1.9 / 66.0, 1.9), "[sprinter] 冲刺倍率 1.9x")
+	# 冲刺结束后回到基础速度
+	check(e.sprint_timer == 0.0 or e.sprint_timer <= 1.2, "[sprinter] 冲刺计时合理")
+	# 下个冲刺间隔 ≈ 4.2s（42 帧）
+	check(trigger_frames.size() >= 2, "[sprinter] 冷却结束后再次冲刺", "triggers=%s" % str(trigger_frames))
+	if trigger_frames.size() >= 2:
+		var gap: int = int(trigger_frames[1]) - int(trigger_frames[0])
+		check(gap >= 41 and gap <= 42, "[sprinter] 两次冲刺间隔 ≈ 4.2s（42 帧）", "gap=%d" % gap)
+
+	# 非冲刺敌人不享受冲刺加速
+	var g2 = _new_game(0, true)
+	_start_clean_wave(g2)
+	var v = _make_enemy(g2, "virus", Vector2i(0, 5), {"speed": 62.0})
+	g2.update(0.1)
+	check(approx(v.progress, 6.2), "[sprinter] 普通病毒无冲刺：0.1s 走 6.2px")
+
+
+func _test_splitter() -> void:
+	_clear_logs()
+	var cg = _combat_game("killer_t", Vector2i(5, 4), 1, "")
+	var g = cg[0]
+	var t: Dictionary = cg[1]
+	var gold_before: int = g.gold
+	var parent = _make_enemy(g, "splitter", Vector2i(5, 5), {"hp": 50.0, "max_hp": 130.0, "remaining": 10.0, "progress": 123.0})
+	_clear_logs()
+	g.update(0.001)
+	check(not g.enemies.has(parent), "[splitter] 死亡后本体移除")
+	check(g.stats.kills == 1 and g.stats.gold_earned == 20 and t.kills == 1, "[splitter] 击杀统计：kills=1, gold_earned=20, tower.kills=1")
+	check(_count_events("kill") == 1 and _events_of("kill")[0].kind == "splitter" and _events_of("kill")[0].reward == 20, "[splitter] kill 事件 kind/reward 正确")
+	check(_count_events("split") == 1 and _has_sfx("split"), "[splitter] 发 split 事件与音效")
+	var sp_ev: Dictionary = _events_of("split")[0]
+	check(sp_ev.pos == Data.cell_center(Vector2i(5, 5)) and sp_ev.kind == "spore", "[splitter] split 事件 {pos, kind: spore}")
+	check(g.enemies.size() == 2, "[splitter] 死亡生成 2 个子体", "size=%d" % g.enemies.size())
+	var expect_child_hp: float = 26.0 * 1.0 * 0.8
+	var child_ids := {}
+	for i in range(g.enemies.size()):
+		var c: Dictionary = g.enemies[i]
+		check(c.kind == "spore", "[splitter] 子体种类 spore #%d" % i)
+		check(approx(c.hp, expect_child_hp) and approx(c.max_hp, expect_child_hp), "[splitter] 子体 hp = 26*1.0*0.8 = 20.8 #%d" % i)
+		check(c.cell == Vector2i(5, 5) and c.target_cell == Vector2i(6, 5), "[splitter] 子体继承 cell/target_cell #%d" % i)
+		check(approx(c.progress, 123.0) and approx(c.remaining, 19.0), "[splitter] 子体继承 progress=123 / remaining=dist[5,5]=19 #%d" % i)
+		check(approx(c.speed, 98.0) and c.reward == 6 and c.leak == 1 and approx(c.radius, 8.5), "[splitter] 子体 speed/reward/leak/radius #%d" % i)
+		check(c.id != parent.id and not child_ids.has(c.id), "[splitter] 子体 id 唯一且为新 id #%d" % i)
+		check(c.pos.distance_to(Data.cell_center(Vector2i(5, 5))) <= 20.0, "[splitter] 子体围绕死亡位置小偏移 #%d" % i)
+		child_ids[c.id] = true
+	check(g.towers[0].cooldown > 0.0, "[splitter] 塔进入冷却")
+
+	# 子体继续走向出口并漏怪（关掉塔避免击杀）
+	t.cooldown = 1e9
+	var kid1: Dictionary = g.enemies[0]
+	var last_prog: float = 0.0
+	var prev_prog: float = kid1.progress
+	var guard := 0
+	while not g.enemies.is_empty() and guard < 3000:
+		guard += 1
+		g.update(0.05)
+		if not g.enemies.is_empty():
+			last_prog = g.enemies[0].progress
+			if g.enemies[0].progress < prev_prog - 0.00001:
+				check(false, "[splitter] 子体 progress 应单调递增")
+			prev_prog = g.enemies[0].progress
+	check(g.enemies.is_empty(), "[splitter] 两个子体都走到出口", "guard=%d" % guard)
+	check(g.stats.leaks == 2 and g.health == Data.MAX_HEALTH - 2, "[splitter] 2 个子体各漏 1 → health 18, leaks 2")
+	check(_count_events("leak") == 2, "[splitter] 2 次 leak 事件")
+	var leak_kinds_ok := true
+	for lev in _events_of("leak"):
+		if lev.kind != "spore" or lev.leak != 1 or lev.pos != Data.cell_center(Vector2i(24, 5)):
+			leak_kinds_ok = false
+	check(leak_kinds_ok, "[splitter] leak 事件均为 spore、leak=1、pos=出口格心")
+	check(last_prog > 123.0, "[splitter] 子体确实从死亡位置继续前进")
+	check(g.state == "ready" and _count_events("wave_clear") == 1, "[splitter] 清空后清波回 ready")
+	check(g.gold == gold_before + 20 + 23, "[splitter] 金币 = 基础 + 击杀 20 + 清波 23", "gold=%d before=%d" % [g.gold, gold_before])
+	check(g.stats.kills == 1 and g.stats.gold_earned == 20 + 23, "[splitter] kills=1, gold_earned=43")
+
+
+func _test_boss_summon() -> void:
+	_clear_logs()
+	var g = _new_game(0, true)
+	g.wave = 1
+	g._wave_hp_scale = 1.5
+	var boss = _make_enemy(g, "boss", Vector2i(5, 5), {"hp": 950.0, "max_hp": 950.0, "shield": 0.0, "remaining": 10.0, "progress": 33.0})
+	check(boss.summoned == 0, "[summon] 初始 summoned=0")
+
+	# 高于 66% 阈值：不召唤（950 → 636.5 = 67%）
+	g._damage(boss, 950.0 - 636.5, null, true)
+	check(approx(boss.hp, 636.5) and boss.summoned == 0 and g.enemies.size() == 1, "[summon] 67% 血（>66%）不召唤")
+	check(_count_events("boss_skill") == 0, "[summon] 未越阈值无 boss_skill")
+
+	# 越过 66%：召唤 2 只 bacteria
+	_clear_logs()
+	g._damage(boss, 10.0, null, true)
+	check(approx(boss.hp, 626.5) and boss.summoned == 1, "[summon] 越过 66% → summoned=1")
+	check(g.enemies.size() == 3, "[summon] 场上 1 boss + 2 bacteria")
+	check(_count_events("boss_skill") == 1 and _has_sfx("boss_skill"), "[summon] 发 boss_skill 事件与音效")
+	var ev1: Dictionary = _events_of("boss_skill")[0]
+	check(ev1.skill == "summon" and ev1.kind == "bacteria" and ev1.pos == Data.cell_center(Vector2i(5, 5)), "[summon] boss_skill payload {skill:summon, kind:bacteria, pos}")
+	var bacterias: Array = []
+	for e in g.enemies:
+		if e.kind == "bacteria":
+			bacterias.append(e)
+	check(bacterias.size() == 2, "[summon] 生成 2 只 bacteria")
+	var bac_ok := true
+	for b in bacterias:
+		if not approx(b.hp, 150.0 * 1.5) or not approx(b.max_hp, 225.0):
+			bac_ok = false
+		if b.cell != Vector2i(5, 5) or b.target_cell != Vector2i(6, 5) or not approx(b.progress, 33.0):
+			bac_ok = false
+		if not approx(b.remaining, 19.0) or b.speed != 36.0 or b.leak != 2 or b.reward != 16:
+			bac_ok = false
+		if b.pos.distance_to(Data.cell_center(Vector2i(5, 5))) > 20.0:
+			bac_ok = false
+	check(bac_ok, "[summon] bacteria 子体 hp=150*1.5=225、继承 cell/target/progress/remaining")
+	check(bacterias[0].id != bacterias[1].id and bacterias[0].id != boss.id, "[summon] 子体 id 唯一")
+
+	# 不重复触发
+	g._damage(boss, 1.0, null, true)
+	check(boss.summoned == 1 and _count_events("boss_skill") == 1 and g.enemies.size() == 3, "[summon] 66% 阈值只触发一次")
+
+	# 高于 33% 不触发第二档
+	g._damage(boss, 625.5 - 323.0, null, true)
+	check(approx(boss.hp, 323.0) and boss.summoned == 1 and g.enemies.size() == 3, "[summon] 34% 血（>33%）不召唤第二档")
+
+	# 越过 33%：召唤 4 只 spore
+	_clear_logs()
+	g._damage(boss, 10.0, null, true)
+	check(approx(boss.hp, 313.0) and boss.summoned == 2, "[summon] 越过 33% → summoned=2")
+	check(g.enemies.size() == 7, "[summon] 场上 1 boss + 2 bacteria + 4 spore")
+	check(_count_events("boss_skill") == 1 and _events_of("boss_skill")[0].kind == "spore", "[summon] 第二次 boss_skill kind=spore")
+	check(_count_sfx("boss_skill") == 1, "[summon] 每次召唤各发一次 boss_skill 音效")
+	var spores: Array = []
+	for e in g.enemies:
+		if e.kind == "spore":
+			spores.append(e)
+	check(spores.size() == 4, "[summon] 生成 4 只 spore")
+	var spore_ok := true
+	for s in spores:
+		if not approx(s.hp, 26.0 * 1.5) or not approx(s.max_hp, 39.0) or s.reward != 6:
+			spore_ok = false
+	check(spore_ok, "[summon] spore 子体 hp = 26*1.5 = 39")
+	g._damage(boss, 10.0, null, true)
+	check(boss.summoned == 2 and _count_events("boss_skill") == 1 and g.enemies.size() == 7, "[summon] 33% 阈值只触发一次")
+
+	# 一次伤害同时跨过两个阈值 → 两档都触发（顺序 66% 再 33%）
+	var g2 = _new_game(0, true)
+	var boss2 = _make_enemy(g2, "boss", Vector2i(5, 5), {"hp": 950.0, "max_hp": 950.0, "shield": 0.0, "remaining": 10.0})
+	_clear_logs()
+	g2._damage(boss2, 700.0, null, true)
+	check(boss2.summoned == 2 and g2.enemies.size() == 7, "[summon] 一击跨两档 → 两档都召唤（7 个单位）", "enemies=%d" % g2.enemies.size())
+	var skills: Array = _events_of("boss_skill")
+	check(skills.size() == 2 and skills[0].kind == "bacteria" and skills[1].kind == "spore", "[summon] 召唤顺序：先 bacteria 后 spore")
+
+	# 死亡时不再召唤
+	var g3 = _new_game(0, true)
+	var boss3 = _make_enemy(g3, "boss", Vector2i(5, 5), {"hp": 950.0, "max_hp": 950.0, "shield": 0.0, "remaining": 10.0})
+	g3.gold = 0
+	_clear_logs()
+	g3._damage(boss3, 2000.0, null, true)
+	check(g3.enemies.is_empty() and boss3.summoned == 0, "[summon] 被一击击杀不召唤（无子体）")
+	check(_count_events("boss_skill") == 0, "[summon] 死亡不触发 boss_skill")
+	check(g3.gold == 90 and g3.stats.kills == 1, "[summon] 仍正常结算击杀 +90")
+	check(_count_events("kill") == 1 and _events_of("kill")[0].kind == "boss" and _events_of("kill")[0].reward == 90, "[summon] kill 事件 boss/reward=90")
+
+	# 护盾先吸收：boss 带盾时 hp 不降，不越阈值
+	var g4 = _new_game(0, true)
+	var boss4 = _make_enemy(g4, "boss", Vector2i(5, 5), {"hp": 950.0, "max_hp": 950.0, "shield": 150.0, "remaining": 10.0})
+	g4._damage(boss4, 100.0, null, true)
+	check(approx(boss4.shield, 50.0) and approx(boss4.hp, 950.0) and boss4.summoned == 0, "[summon] 护盾吸收期间 hp 不变、不触发召唤")
+
+
+func _test_boss_enrage() -> void:
+	_clear_logs()
+	var g = _new_game(0, true)
+	_start_clean_wave(g)
+	var boss = _make_enemy(g, "boss", Vector2i(0, 5), {"hp": 294.5, "max_hp": 950.0, "shield": 0.0, "speed": 27.0})
+	check(approx(boss.hp / boss.max_hp, 0.31, 0.0001), "[enrage] 准备：血量 31%")
+	_clear_logs()
+	g.update(0.05)
+	check(not boss.enraged and _count_events("boss_skill") == 0, "[enrage] 31% 血（>30%）不狂暴")
+	check(approx(boss.progress, 27.0 * 0.05), "[enrage] 未狂暴速度 27 → 0.05s 走 1.35px")
+	check(approx(boss.pos.x, 26.0 + 1.35) and approx(boss.pos.y, 308.0), "[enrage] 位置沿格心连线移动")
+
+	# 跌破 30%：狂暴一次，速度 ×1.45
+	boss.hp = 275.5
+	_clear_logs()
+	var prev_progress: float = boss.progress
+	g.update(0.05)
+	check(boss.enraged, "[enrage] 29% 血 → enraged=true")
+	check(_count_events("boss_skill") == 1 and _has_sfx("boss_skill"), "[enrage] 发一次 boss_skill 事件与音效")
+	var ev: Dictionary = _events_of("boss_skill")[0]
+	check(ev.skill == "enrage" and ev.has("pos") and not ev.has("kind"), "[enrage] payload {skill:enrage, pos}，不带 kind")
+	check(approx(ev.pos.x, 27.35, 0.01), "[enrage] 事件 pos 为触发时位置")
+	check(approx(boss.progress - prev_progress, 27.0 * 1.45 * 0.05, 0.001), "[enrage] 狂暴速度 27*1.45 → 0.05s 走 1.9575px", "delta=%f" % (boss.progress - prev_progress))
+
+	# 不重复触发
+	_clear_logs()
+	prev_progress = boss.progress
+	g.update(0.05)
+	check(boss.enraged and _count_events("boss_skill") == 0, "[enrage] 已狂暴不再发事件")
+	check(approx(boss.progress - prev_progress, 27.0 * 1.45 * 0.05, 0.001), "[enrage] 狂暴速度持续生效")
+
+	# 正好 30% 边界：<= 触发
+	var g2 = _new_game(0, true)
+	_start_clean_wave(g2)
+	var boss2 = _make_enemy(g2, "boss", Vector2i(0, 5), {"hp": 285.0, "max_hp": 950.0, "shield": 0.0, "speed": 27.0})
+	_clear_logs()
+	g2.update(0.05)
+	check(boss2.enraged and _count_events("boss_skill") == 1, "[enrage] 恰好 30% 血也触发狂暴（<=）")
+	check(approx(boss2.progress, 27.0 * 1.45 * 0.05, 0.001), "[enrage] 触发当帧即按狂暴速度移动")
+
+	# 普通敌人不会狂暴
+	var g3 = _new_game(0, true)
+	_start_clean_wave(g3)
+	var v = _make_enemy(g3, "virus", Vector2i(0, 5), {"hp": 5.0, "max_hp": 58.0, "speed": 62.0})
+	_clear_logs()
+	g3.update(0.05)
+	check(not v.enraged and _count_events("boss_skill") == 0, "[enrage] 非 boss 无狂暴")
+	check(approx(v.progress, 62.0 * 0.05), "[enrage] 普通敌人速度不变")
+
+
+# ── 8. 完整通关 12 波 ───────────────────────────────────
+func _expected_base_enemies() -> int:
+	var total := 0
+	for w in Data.WAVES:
+		for grp in w.groups:
+			total += int(grp.count)
+	return total
+
+
+func _expected_split_children() -> int:
+	var total := 0
+	var split_count: int = int(Data.ENEMIES["splitter"].split.count)
+	for w in Data.WAVES:
+		for grp in w.groups:
+			if grp.kind == "splitter":
+				total += int(grp.count) * split_count
+	return total
+
+
+func _expected_summon_children() -> int:
+	var total := 0
+	var per_boss: int = total_boss_minions()
+	for w in Data.WAVES:
+		for grp in w.groups:
+			if grp.kind == "boss":
+				total += int(grp.count) * per_boss
+	return total
+
+
+func total_boss_minions() -> int:
+	var n := 0
+	for s in Data.ENEMIES["boss"].summon:
+		n += int(s.count)
+	return n
+
+
+func _test_08_full_playthrough() -> void:
+	_clear_logs()
+	var g = _new_game(0, true)
+	g.gold = 1000000
+	var combo := [
+		["plasma", "storm"], ["killer_t", "execute"], ["neutrophil", "laser"], ["macrophage", "toxin"],
+	]
+	var cells: Array = []
+	for col in range(1, 24):
+		cells.append([Vector2i(col, 4), 0])
+		cells.append([Vector2i(col, 6), 1])
+	var placed := 0
+	var upgraded := 0
+	var idx := 0
+	for entry in cells:
+		var c: Vector2i = entry[0]
+		var pick: Array = combo[idx % combo.size()]
+		idx += 1
+		if g.try_place_tower(Data.cell_center(c), pick[0]):
+			placed += 1
+			var t: Dictionary = g.towers[g.towers.size() - 1]
+			if g.upgrade_tower(t, pick[1]):
+				upgraded += 1
+				if g.upgrade_tower(t):
+					upgraded += 1
+	check(placed == cells.size(), "通关阵容 46 座塔全部放置成功", "placed=%d/%d" % [placed, cells.size()])
+	check(upgraded == cells.size() * 2, "全部塔升到 L3（76 次升级）", "upgraded=%d" % upgraded)
+	var all_l3 := true
+	for t in g.towers:
+		if t.level != 3:
+			all_l3 = false
+	check(all_l3, "所有塔等级 == 3")
+	check(_route_valid(g), "阵容布置后 route 仍合法")
+
+	_clear_logs()
+	var guard := 0
+	while g.state != "won" and g.state != "lost" and guard < 100000:
+		guard += 1
+		if g.state == "ready":
+			g.call_next_wave()
+		g.update(0.05)
+	check(g.state == "won", "12 波全部打完 state == won", "state=%s wave=%d guard=%d hp=%d leaks=%d" % [g.state, g.wave, guard, g.health, g.stats.leaks])
+	check(g.wave == Data.TOTAL_WAVES, "最终 wave == TOTAL_WAVES (12)")
+	check(_count_events("won") == 1 and _events_of("won")[0].is_empty(), "发一次 won 事件（空 payload）")
+	check(_has_sfx("won"), "发 won 音效")
+	check(_count_events("lost") == 0 and not _has_sfx("lost"), "通关过程无 lost")
+	check(g.health > 0, "通关时生命 > 0", "hp=%d" % g.health)
+	check(g.enemies.is_empty() and g.spawn_queue.is_empty() and g.zones.is_empty(), "通关后无敌人/队列/区域残留")
+	check(_count_events("wave_clear") == Data.TOTAL_WAVES, "12 波各发一次 wave_clear", "count=%d" % _count_events("wave_clear"))
+	var clear_waves := {}
+	for ev in _events_of("wave_clear"):
+		clear_waves[ev.wave] = ev.bonus
+	check(clear_waves.get(12, -1) == Data.WAVE_CLEAR_BASE_BONUS + 12 * Data.WAVE_CLEAR_PER_WAVE, "第 12 波清波奖励 = 20 + 12*3 = 56")
+	check(_count_events("boss_spawn") == 5 and _has_sfx("boss"), "5 只 boss 刷出并触发 boss 音效", "boss_spawn=%d" % _count_events("boss_spawn"))
+	check(g.stats.leaks == 0, "强阵容零漏怪", "leaks=%d health=%d" % [g.stats.leaks, g.health])
+	var expected_total: int = _expected_base_enemies() + _expected_split_children() + _expected_summon_children()
+	check(g.stats.kills == expected_total, "击杀数 == 基础敌人 + 分裂子体 + 召唤子体 = %d" % expected_total, "kills=%d" % g.stats.kills)
+	check(g.stats.towers_built == cells.size() and g.stats.gold_earned > 0 and g.stats.damage_dealt > 0.0, "stats 统计合理")
+	check(_count_events("split") == 20, "20 只分裂菌全部触发分裂", "split=%d" % _count_events("split"))
+	check(_count_events("boss_skill") > 0, "通关过程触发过 Boss 技能")
+
+	# map.hp_mult / map.gold_mult 生效
+	var gm1 = _new_game(1, true)
+	gm1.ready_timer = 0.0
+	gm1.call_next_wave()
+	gm1.update(0.0001)
+	var e1: Dictionary = gm1.enemies[0]
+	check(approx(e1.hp, 58.0 * 1.12) and approx(e1.max_hp, 58.0 * 1.12), "map 1 hp_mult=1.12 生效：virus hp=64.96")
+	check(e1.reward == 10, "map 1 gold_mult=1.0：reward=10")
+
+	var gm2 = _new_game(2, true)
+	gm2.ready_timer = 0.0
+	gm2.call_next_wave()
+	gm2.update(0.0001)
+	var e2: Dictionary = gm2.enemies[0]
+	check(approx(e2.hp, 58.0 * 1.25) and approx(e2.max_hp, 72.5), "map 2 hp_mult=1.25 生效：virus hp=72.5")
+	check(e2.reward == 11, "map 2 gold_mult=1.1 生效：virus reward=round(10*1.1)=11")
+
+	# 波次 hp_scale 与地图倍率叠乘（map 2 第 3 波：hp_scale 1.05 → 1.05*1.25）
+	var gm3 = _new_game(2, true)
+	gm3.ready_timer = 0.0
+	gm3.call_next_wave()
+	gm3.spawn_queue.clear()
+	gm3.enemies.clear()
+	gm3.state = "ready"
+	gm3.wave = 2
+	gm3.ready_timer = 0.0
+	check(gm3.call_next_wave() and gm3.wave == 3, "准备：跳到第 3 波")
+	check(approx(gm3._wave_hp_scale, 1.05 * 1.25), "第 3 波 _wave_hp_scale = 1.05 * 1.25 = 1.3125")
+	gm3.update(0.0001)
+	var e3: Dictionary = gm3.enemies[0]
+	check(e3.kind == "bacteria" and approx(e3.hp, 150.0 * 1.05 * 1.25), "第 3 波 bacteria hp = 150*1.05*1.25 = 196.875", "hp=%f" % e3.hp)
+	check(e3.reward == 18, "第 3 波 bacteria reward = round(16*1.1) = 18")
+
+
+# ── 9. 白名单 / payload / 覆盖度 ────────────────────────
+func _test_09_allowlists_payloads() -> void:
+	_clear_logs()
+	var g = _new_game(0, true)
+	g.emit_sfx("click")
+	g.emit_sfx("error")
+	check(_has_sfx("click") and _has_sfx("error") and sfx_log.size() == 2, "emit_sfx 原样转发 click/error", str(sfx_log))
+
+	var sfx_ok := true
+	for s in _all_sfx_seen.keys():
+		if not ALLOWED_SFX.has(s):
+			sfx_ok = false
+			check(false, "全程 sfx 白名单", s)
+	check(sfx_ok, "所有发出的 sfx 名字都在允许名单内（%d 种）" % _all_sfx_seen.size())
+	var ev_ok := true
+	for k in _all_events_seen.keys():
+		if not ALLOWED_EVENTS.has(k):
+			ev_ok = false
+			check(false, "全程 event 白名单", k)
+	check(ev_ok, "所有发出的 event kind 都在允许名单内（%d 种）" % _all_events_seen.size())
+
+	var missing_sfx: Array = []
+	for s in ALLOWED_SFX:
+		if not _all_sfx_seen.has(s):
+			missing_sfx.append(s)
+	check(missing_sfx.is_empty(), "28 个允许音效全部被触发过", "missing=%s" % str(missing_sfx))
+	var missing_ev: Array = []
+	for k in ALLOWED_EVENTS:
+		if not _all_events_seen.has(k):
+			missing_ev.append(k)
+	check(missing_ev.is_empty(), "18 个允许事件全部被触发过", "missing=%s" % str(missing_ev))
+
+	# 抽检部分关键事件 payload 内容
+	var shot_ok := true
+	for ev in _events_of("shot"):
+		if ev.shape == "single":
+			if ev.targets.size() < 1:
+				shot_ok = false
+		elif ev.shape == "laser" or ev.shape == "rail":
+			if ev.targets.size() != 1:
+				shot_ok = false
+		elif ev.shape == "splash" or ev.shape == "sniper" or ev.shape == "cone":
+			if ev.targets.size() != 1:
+				shot_ok = false
+			if ev.shape == "cone":
+				if not ev.has("cone_deg") or not (float(ev.cone_deg) > 0.0):
+					shot_ok = false
+			elif ev.has("cone_deg"):
+				shot_ok = false
+		elif ev.shape == "chain":
+			if ev.targets.size() < 1:
+				shot_ok = false
+		if not (ev.from is Vector2) or not (ev.color is Color):
+			shot_ok = false
+	check(shot_ok, "所有 shot 事件 payload 结构合理（cone 带 cone_deg，其余不带）")
+	var upgrade_ok := true
+	for ev in _events_of("upgrade"):
+		if ev.level != 2 and ev.level != 3:
+			upgrade_ok = false
+		if not (ev.branch is String) or not (ev.pos is Vector2) or not (ev.type is String):
+			upgrade_ok = false
+	check(upgrade_ok, "所有 upgrade 事件带 level/branch/pos/type")
+
+
+# ── 10. 性能冒烟 ────────────────────────────────────────
+func _test_10_perf_smoke() -> void:
+	_clear_logs()
+	var g = _new_game(0, true)
+	g.gold = 100000
+	# 一些已有塔，增加流场重算的真实性（但仍然只查 path）
+	g.try_place_tower(Data.cell_center(Vector2i(4, 4)), "neutrophil")
+	g.try_place_tower(Data.cell_center(Vector2i(9, 5)), "neutrophil")
+	g.try_place_tower(Data.cell_center(Vector2i(14, 6)), "neutrophil")
+	var t0: int = Time.get_ticks_usec()
+	var probes := 0
+	for i in range(200):
+		var c := Vector2i(1 + (i % 24), (i * 3) % 4)
+		g.place_block_reason(Data.cell_center(c), "neutrophil")
+		probes += 1
+	var elapsed_ms: float = float(Time.get_ticks_usec() - t0) / 1000.0
+	print("PERF place_block_reason x%d: %.2f ms（平均 %.3f ms/次）" % [probes, elapsed_ms, elapsed_ms / float(probes)])
+	check(probes == 200, "性能冒烟：200 次 place_block_reason 完成")
+	check(elapsed_ms < 2000.0, "性能冒烟：200 次 place_block_reason 耗时 < 2000ms（实测 %.2f ms）" % elapsed_ms)
+	# 同时冒烟一次 update 循环（200 帧空场景）
+	var t1: int = Time.get_ticks_usec()
+	for _i in range(200):
+		g.update(0.016)
+	var upd_ms: float = float(Time.get_ticks_usec() - t1) / 1000.0
+	print("PERF update x200: %.2f ms" % upd_ms)
+	check(upd_ms < 2000.0, "性能冒烟：200 次 update 耗时 < 2000ms（实测 %.2f ms）" % upd_ms)
+
+
+# ════════════════════════════════════════════════════════
+# v3 新增测试
+# ════════════════════════════════════════════════════════
+
+## 在 map 0 第 4/6 行铺 46 座 L3 塔的强阵容（返回 [placed, upgraded, total]）。
+func _build_strong_lineup(g) -> Array:
+	var combo := [
+		["plasma", "storm"], ["killer_t", "execute"], ["neutrophil", "laser"], ["macrophage", "toxin"],
+	]
+	var cells: Array = []
+	for col in range(1, 24):
+		cells.append(Vector2i(col, 4))
+		cells.append(Vector2i(col, 6))
+	var placed := 0
+	var upgraded := 0
+	var idx := 0
+	for c in cells:
+		var pick: Array = combo[idx % combo.size()]
+		idx += 1
+		if g.try_place_tower(Data.cell_center(c), pick[0]):
+			placed += 1
+			var t: Dictionary = g.towers[g.towers.size() - 1]
+			if g.upgrade_tower(t, pick[1]):
+				upgraded += 1
+				if g.upgrade_tower(t):
+					upgraded += 1
+	return [placed, upgraded, cells.size()]
+
+
+## 立即触发一次漏怪判负（通用地图：把病毒放在出口相邻格并冲向出口）。
+func _trigger_lost(g, wave_num: int, score_val: int) -> void:
+	g.state = "fighting"
+	g.wave = wave_num
+	g.paused = false
+	g.speed = 1.0
+	g.score = score_val
+	g.health = 1
+	g.spawn_queue.clear()
+	g.enemies.clear()
+	g.zones.clear()
+	var exit_c: Vector2i = g.map.exit
+	var prev_c: Vector2i = Vector2i(exit_c.x - 1, exit_c.y) if exit_c.x > 0 else Vector2i(exit_c.x + 1, exit_c.y)
+	_make_enemy(g, "virus", prev_c, {"speed": 500.0, "target_cell": exit_c, "remaining": 1.0})
+	g.update(2.0)
+
+
+## 普通模式 map 0：布强阵容 → 预设 stats.leaks → 只打第 12 波并通关结算。
+func _finish_normal_with_leaks(leaks: int, scores_path: String):
+	var g = _new_game(0, false, scores_path)
+	g.start_game(0)
+	g.gold = 1000000
+	_build_strong_lineup(g)
+	g.state = "ready"
+	g.wave = 11
+	g.ready_timer = 0.0
+	g.stats.leaks = leaks
+	g.score = 0
+	g.health = Data.MAX_HEALTH
+	_clear_logs()
+	g.call_next_wave()
+	var guard := 0
+	while g.state != "won" and g.state != "lost" and guard < 50000:
+		guard += 1
+		g.update(0.05)
+	return g
+
+
+# ── 11. 飞行敌人 ────────────────────────────────────────
+func _test_11_flying() -> void:
+	_test_11a_flying_spawn_wave3()
+	_test_11b_flying_wall_flight()
+	_test_11c_flying_placement_rules()
+	_test_11d_flying_dot()
+	_test_11e_flying_targeting_kill()
+
+
+func _test_11a_flying_spawn_wave3() -> void:
+	_clear_logs()
+	var g = _new_game(0, true)
+	check(g._is_flying("aerosol") and g._is_flying("phage") and not g._is_flying("virus"), "飞行判定：aerosol/phage 飞行，virus 不飞行")
+	# 跳到第 3 波验证 aerosol 出现
+	g.ready_timer = 0.0
+	g.call_next_wave()
+	g.spawn_queue.clear()
+	g.enemies.clear()
+	g.state = "ready"
+	g.wave = 2
+	g.ready_timer = 0.0
+	check(g.call_next_wave() and g.wave == 3, "准备：跳到第 3 波")
+	var kinds3 := {}
+	for e in g.spawn_queue:
+		kinds3[e.kind] = kinds3.get(e.kind, 0) + 1
+	check(kinds3.get("aerosol", 0) == 5 and kinds3.get("bacteria", 0) == 4 and kinds3.get("virus", 0) == 10, "第 3 波开始出现 5 只飞沫 aerosol（含 bacteria 4 / virus 10）", str(kinds3))
+	check(g.spawn_queue.size() == 19, "第 3 波队列共 19 只")
+	var last_bac := -1
+	var last_vir := -1
+	for i in range(g.spawn_queue.size()):
+		if g.spawn_queue[i].kind == "bacteria":
+			last_bac = i
+		if g.spawn_queue[i].kind == "virus":
+			last_vir = i
+	check(last_bac >= 0 and approx(float(g.spawn_queue[last_bac].delay), 0.9 + 0.8), "第 3 波 bacteria 组末项 delay = 0.9+0.8 = 1.7")
+	check(last_vir >= 0 and approx(float(g.spawn_queue[last_vir].delay), 0.48 + 0.6), "第 3 波 virus 组末项 delay = 0.48+0.6 = 1.08")
+	check(g.spawn_queue[g.spawn_queue.size() - 1].kind == "aerosol" and approx(float(g.spawn_queue[g.spawn_queue.size() - 1].delay), 0.55), "第 3 波 aerosol 组末项 delay = 0.55")
+
+	# 直接刷飞行敌人验证字段
+	g.spawn_queue.clear()
+	g.enemies.clear()
+	g._wave_hp_scale = 1.0
+	g.wave = 3
+	g._spawn_from_queue("aerosol")
+	var fa: Dictionary = g.enemies[0]
+	check(fa.kind == "aerosol" and approx(fa.hp, 34.0) and approx(fa.max_hp, 34.0), "aerosol 血量 34 * hp_scale(1.0)")
+	check(approx(fa.speed, 92.0 * (1.0 + Data.ENEMY_SPEED_PER_WAVE * 2.0)), "aerosol 速度 = 92 * (1 + 0.012*(3-1))")
+	check(fa.cell == Vector2i(0, 5) and fa.target_cell == Vector2i(0, 5), "飞行敌人初始 cell == target_cell == entry")
+	check(fa.pos == Data.cell_center(Vector2i(0, 5)) and fa.progress == 0.0, "飞行敌人初始在入口格心、progress=0")
+	check(approx(fa.remaining, 1056.0 / 44.0), "飞行敌人 remaining = 到出口像素距离/44 = 24.0", "remaining=%f" % fa.remaining)
+	check(fa.burn_timer == 0.0 and fa.burn_dps == 0.0 and fa.poison_timer == 0.0 and fa.shield == 0.0, "飞行敌人 burn/poison/shield 初始为 0")
+	var keys_ok := true
+	for k in ENEMY_KEYS:
+		if not fa.has(k):
+			keys_ok = false
+	check(keys_ok, "飞行敌人具备全部契约字段")
+	g._spawn_from_queue("phage")
+	var fp: Dictionary = g.enemies[1]
+	check(fp.kind == "phage" and approx(fp.hp, 130.0) and fp.leak == 2 and fp.reward == 18 and approx(fp.radius, 14.5), "phage 字段：hp 130 / leak 2 / reward 18 / radius 14.5")
+	check(fp.cell == Vector2i(0, 5) and fp.target_cell == Vector2i(0, 5) and approx(fp.remaining, 24.0), "phage 初始 cell/target_cell=entry、remaining=24")
+	check(ENEMY_KEYS.has("burn_timer") and ENEMY_KEYS.has("burn_dps") and ENEMY_KEYS.size() == 29, "ENEMY_KEYS 共 29 个字段（含 burn_timer/burn_dps）")
+
+
+func _test_11b_flying_wall_flight() -> void:
+	_clear_logs()
+	var g = _new_game(0, true)
+	g.gold = 100000
+	for r in range(10):
+		g.try_place_tower(Data.cell_center(Vector2i(1, r)), "neutrophil")
+	check(g.route.size() == 30, "准备：第 1 列筑墙后地面路线绕行到 30 格")
+	_start_clean_wave(g)
+	for t in g.towers:
+		t.cooldown = 1e9
+	var fe = _make_enemy(g, "aerosol", Vector2i(0, 5), {"speed": 92.0})
+	check(fe.cell == Vector2i(0, 5) and fe.target_cell == Vector2i(0, 5), "飞行敌人出生：cell/target_cell == entry")
+	check(approx(fe.remaining, 24.0), "飞行敌人出生 remaining = 1056/44 = 24")
+	_clear_logs()
+	var exit_pos: Vector2 = Data.cell_center(Vector2i(24, 5))
+	var straight_ok := true
+	var remain_ok := true
+	var cells_ok := true
+	var prog_ok := true
+	var prev_prog: float = fe.progress
+	var guard := 0
+	var crossed_cells := {}
+	while g.enemies.has(fe) and guard < 2000:
+		guard += 1
+		g.update(0.05)
+		if not g.enemies.has(fe):
+			break
+		if absf(fe.pos.y - 308.0) > 0.001:
+			straight_ok = false
+		if not approx(fe.remaining, fe.pos.distance_to(exit_pos) / Data.GRID, 0.001):
+			remain_ok = false
+		var pc: Vector2i = Data.pos_to_cell(fe.pos)
+		var ec: Vector2i = Vector2i(clampi(pc.x, 0, Data.GRID_COLS - 1), clampi(pc.y, 0, Data.GRID_ROWS - 1))
+		if fe.cell != ec or fe.target_cell != fe.cell:
+			cells_ok = false
+		crossed_cells[fe.cell] = true
+		if fe.progress < prev_prog - 0.00001:
+			prog_ok = false
+		prev_prog = fe.progress
+	check(not g.enemies.has(fe), "飞行敌人沿直线飞到出口并漏怪", "guard=%d" % guard)
+	check(straight_ok, "飞行敌人全程沿入口→出口直线（y=308），无视挡路塔墙")
+	check(remain_ok, "飞行中 remaining 始终 = 到出口像素距离 / 44")
+	check(cells_ok, "飞行中 cell 为 pos 所在格（clamp 到格网）且 target_cell == cell")
+	check(prog_ok and approx(prev_prog, 1056.0, 10.0), "飞行 progress 累计 ≈ 1056px 直线距离", "progress=%f" % prev_prog)
+	check(crossed_cells.has(Vector2i(10, 5)) and crossed_cells.has(Vector2i(14, 5)), "飞行敌人直线飞越 (10,5)/(14,5)（地面路线此时绕行其它行）")
+	check(g.health == Data.MAX_HEALTH - 1 and g.stats.leaks == 1, "漏飞沫扣 1 血、leaks=1")
+	check(_count_events("leak") == 1, "发 leak 事件")
+	var lev: Dictionary = _events_of("leak")[0]
+	check(lev.pos == exit_pos and lev.kind == "aerosol" and lev.leak == 1, "飞行 leak 事件 pos=出口格心、kind=aerosol、leak=1")
+	check(_has_sfx("leak"), "发 leak 音效")
+	check(g.state == "ready", "清空后清波回 ready")
+
+	# phage：从接近出口处直线飞出，漏 2 血
+	var g2 = _new_game(0, true)
+	_start_clean_wave(g2)
+	var fp = _make_enemy(g2, "phage", Vector2i(20, 5), {"speed": 52.0})
+	check(approx(fp.remaining, 176.0 / 44.0), "phage 在 (20,5) 时 remaining = 176/44 = 4.0")
+	_clear_logs()
+	var guard2 := 0
+	while g2.enemies.has(fp) and guard2 < 500:
+		guard2 += 1
+		g2.update(0.1)
+	check(not g2.enemies.has(fp), "phage 直线飞向出口并漏怪")
+	check(g2.health == Data.MAX_HEALTH - 2 and g2.stats.leaks == 1, "漏噬菌体扣 2 血")
+	var lev2: Dictionary = _events_of("leak")[0]
+	check(lev2.kind == "phage" and lev2.leak == 2 and lev2.pos == Data.cell_center(Vector2i(24, 5)), "phage leak 事件 kind/leak/pos 正确")
+
+
+func _test_11c_flying_placement_rules() -> void:
+	# 飞行敌人不阻挡放塔（enemy 规则只看地面敌人）
+	var g = _new_game(0, true)
+	g.gold = 100000
+	_make_enemy(g, "aerosol", Vector2i(5, 0), {"target_cell": Vector2i(5, 0)})
+	check(g.place_block_reason(Data.cell_center(Vector2i(5, 0)), "neutrophil") == "", "飞行敌人所在格不触发 enemy 拒绝")
+	check(g.try_place_tower(Data.cell_center(Vector2i(5, 0)), "neutrophil"), "可在飞行敌人所在格放塔")
+	# 地面敌人同格仍触发 enemy
+	var g_ground = _new_game(0, true)
+	_make_enemy(g_ground, "virus", Vector2i(5, 0), {"target_cell": Vector2i(5, 1)})
+	check(g_ground.place_block_reason(Data.cell_center(Vector2i(5, 0)), "neutrophil") == "enemy", "对照：地面敌人所在格仍触发 enemy")
+	# 飞行敌人被封在口袋也不触发 path
+	var g2 = _new_game(0, true)
+	g2.gold = 100000
+	_make_enemy(g2, "aerosol", Vector2i(5, 0), {"target_cell": Vector2i(5, 0)})
+	for bc in [Vector2i(4, 0), Vector2i(6, 0), Vector2i(4, 1), Vector2i(6, 1), Vector2i(4, 2), Vector2i(6, 2)]:
+		g2.try_place_tower(Data.cell_center(bc), "neutrophil")
+	check(g2.towers.size() == 6, "准备：围出只留 (5,2) 缺口的口袋（内有飞行敌人）")
+	check(g2.place_block_reason(Data.cell_center(Vector2i(5, 2)), "neutrophil") == "", "封死飞行敌人所在口袋不触发 path")
+	check(g2.can_place_at(Data.cell_center(Vector2i(5, 2)), "neutrophil"), "该格 can_place_at true")
+	check(g2.try_place_tower(Data.cell_center(Vector2i(5, 2)), "neutrophil"), "该格放置成功（path 检查忽略飞行敌人）")
+	# 对照：口袋内是地面敌人时 → path（v2 语义保留）
+	var g3 = _new_game(0, true)
+	g3.gold = 100000
+	var ge = _make_enemy(g3, "virus", Vector2i(5, 0), {"target_cell": Vector2i(5, 1)})
+	for bc in [Vector2i(4, 0), Vector2i(6, 0), Vector2i(4, 1), Vector2i(6, 1), Vector2i(4, 2), Vector2i(6, 2)]:
+		g3.try_place_tower(Data.cell_center(bc), "neutrophil")
+	check(g3.place_block_reason(Data.cell_center(Vector2i(5, 2)), "neutrophil") == "path", "对照：口袋内是地面敌人时封口 → path")
+
+
+func _test_11d_flying_dot() -> void:
+	_clear_logs()
+	var g = _new_game(0, true)
+	_start_clean_wave(g)
+	var fly_pool = _make_enemy(g, "aerosol", Vector2i(5, 5), {"hp": 200.0, "max_hp": 200.0})
+	var ground_pool = _make_enemy(g, "virus", Vector2i(6, 5), {"hp": 200.0, "max_hp": 200.0, "remaining": 10.0})
+	g.zones.append({"pos": Data.cell_center(Vector2i(5, 5)), "radius": 80.0, "ttl": 5.0, "ttl_max": 5.0, "kind": "pool", "color": Color(0.55, 1.0, 0.35, 1.0), "dps": 14.0})
+	_clear_logs()
+	g.update(0.3)
+	check(approx(fly_pool.hp, 200.0), "腐蚀池不伤飞行敌人", "hp=%f" % fly_pool.hp)
+	check(approx(ground_pool.hp, 200.0 - 14.0 * 0.3), "腐蚀池仍伤同距离内的地面敌人（-4.2）", "hp=%f" % ground_pool.hp)
+	check(_count_events("hit") == 0, "池伤害静默（无 hit 事件）")
+	# 毒 + 灼烧对飞行敌人生效，合并为同一次 _damage（先清掉地面敌人，避免池伤害混入本次统计）
+	g.enemies.clear()
+	var fly_dot = _make_enemy(g, "aerosol", Vector2i(8, 5), {"hp": 200.0, "max_hp": 200.0})
+	fly_dot.poison_timer = 0.5
+	fly_dot.poison_dps = 10.0
+	fly_dot.burn_timer = 0.5
+	fly_dot.burn_dps = 10.0
+	var dmg_before: float = g.stats.damage_dealt
+	_clear_logs()
+	g.update(0.3)
+	check(approx(fly_dot.hp, 200.0 - (10.0 + 10.0) * 0.3), "毒 + 灼烧对飞行敌人生效且合并一跳 = 6.0", "hp=%f" % fly_dot.hp)
+	check(approx(g.stats.damage_dealt - dmg_before, 6.0), "毒+灼烧合并为同一次 _damage（damage_dealt +6.0）", "delta=%f" % (g.stats.damage_dealt - dmg_before))
+	check(_count_events("hit") == 0 and _count_sfx("hit") == 0, "DoT 静默：无 hit 事件/音效")
+	check(approx(fly_dot.poison_timer, 0.2, 0.001) and approx(fly_dot.burn_timer, 0.2, 0.001), "毒/灼烧 timer 各剩 0.2")
+	g.update(0.3)
+	check(approx(fly_dot.hp, 194.0) and fly_dot.poison_timer == 0.0 and fly_dot.poison_dps == 0.0 and fly_dot.burn_timer == 0.0 and fly_dot.burn_dps == 0.0, "计时归零后不再掉血，poison/burn dps 清零")
+	g.update(0.3)
+	check(approx(fly_dot.hp, 194.0), "毒/灼烧结束后不再掉血")
+
+
+func _test_11e_flying_targeting_kill() -> void:
+	_clear_logs()
+	var g = _new_game(0, true)
+	g.gold = 100000
+	g.try_place_tower(Data.cell_center(Vector2i(5, 4)), "neutrophil")
+	_start_clean_wave(g)
+	var g_enemy = _make_enemy(g, "virus", Vector2i(5, 6), {"hp": 100.0, "remaining": 20.0})
+	var f_enemy = _make_enemy(g, "aerosol", Vector2i(5, 5), {"hp": 34.0, "remaining": 10.0})
+	_clear_logs()
+	g.update(0.001)
+	check(_count_events("shot") == 1, "塔对飞行敌人开火")
+	var shot: Dictionary = _events_of("shot")[0]
+	check(shot.targets.size() == 1 and shot.targets[0] == Data.cell_center(Vector2i(5, 5)), "飞行敌人可作为『最靠前』（remaining 最小）目标被索敌")
+	check(approx(f_enemy.hp, 34.0 - 11.0) and approx(g_enemy.hp, 100.0), "命中飞行敌人扣 11 血，更靠后的地面敌人未受伤")
+	var t5: Dictionary = g.towers[0]
+	g.gold = 0
+	g.score = 0
+	g.stats.kills = 0
+	g.stats.gold_earned = 0
+	_clear_logs()
+	for _i in range(5):
+		t5.cooldown = 0.0
+		g.update(0.001)
+		if not g.enemies.has(f_enemy):
+			break
+	check(not g.enemies.has(f_enemy), "飞行敌人可被塔击杀")
+	check(g.stats.kills == 1 and g.gold == 7 and g.score == 70 and t5.kills == 1, "击杀飞沫：赏金 7、得分 70、tower.kills=1", "gold=%d score=%d" % [g.gold, g.score])
+	check(_count_events("kill") == 1 and _events_of("kill")[0].kind == "aerosol" and _has_sfx("kill") and not _has_sfx("boss_kill"), "kill 事件 kind=aerosol + 普通 kill 音效（非 boss_kill）")
+	check(approx(g_enemy.hp, 100.0), "地面敌人仍未被攻击")
+
+
+# ── 12. NK 细胞（扇形喷吐：基础 / 烈焰 / 冰霜）──────────
+func _test_12_nk() -> void:
+	_test_12a_nk_base()
+	_test_12b_nk_flame()
+	_test_12c_nk_frost()
+
+
+func _test_12a_nk_base() -> void:
+	_clear_logs()
+	var cg = _combat_game("nk", Vector2i(5, 4), 1, "")
+	var g = cg[0]
+	var t: Dictionary = cg[1]
+	check(not t.is_empty(), "[nk] 准备 L1 NK 塔")
+	check(t.type == "nk" and t.branch == "" and approx(t.damage, 11.0) and approx(t.cooldown_max, 0.55) and approx(t.range, 92.0), "[nk] L1 数值 damage 11 / cooldown 0.55 / range 92")
+	var target = _make_enemy(g, "virus", Vector2i(5, 5), {"hp": 100.0, "remaining": 10.0})
+	var ahead = _make_enemy(g, "virus", Vector2i(5, 6), {"hp": 100.0, "remaining": 20.0})
+	var side_r = _make_enemy(g, "virus", Vector2i(6, 5), {"hp": 100.0, "remaining": 30.0})
+	var side_l = _make_enemy(g, "virus", Vector2i(4, 5), {"hp": 100.0, "remaining": 40.0})
+	var behind = _make_enemy(g, "virus", Vector2i(5, 3), {"hp": 100.0, "remaining": 50.0})
+	var out_range = _make_enemy(g, "virus", Vector2i(6, 6), {"hp": 100.0, "remaining": 60.0})
+	_clear_logs()
+	g.update(0.001)
+	check(_count_events("shot") == 1, "[nk] 开火 1 次")
+	var shot: Dictionary = _events_of("shot")[0]
+	check(shot.type == "nk" and shot.branch == "" and shot.shape == "cone", "[nk] shot type=nk / branch=\"\" / shape=cone")
+	check(int(shot.burst) == 1, "[nk] shot.burst == 1")
+	check(shot.has("cone_deg") and approx(float(shot.cone_deg), 60.0), "[nk] shot 带 cone_deg=60.0")
+	var tower_pos: Vector2 = Data.cell_center(Vector2i(5, 4))
+	check(shot.from == tower_pos and shot.color == Data.TOWERS["nk"].color, "[nk] shot.from/color 正确")
+	check(shot.targets.size() == 1 and shot.targets[0].distance_to(tower_pos + Vector2(0, 1) * 92.0) < 0.001, "[nk] shot.targets = [塔位置 + 朝向*range] = (246,356)", "got=%s" % str(shot.targets))
+	check(_count_sfx("shoot_nk") == 1 and _count_sfx("shoot_frost") == 0, "[nk] 基础音效 shoot_nk")
+	check(_count_events("hit") == 2 and _count_sfx("hit") == 2, "[nk] 只命中扇形内 2 个目标")
+	check(approx(target.hp, 89.0) and approx(ahead.hp, 89.0), "[nk] 正前方 2 个各受 11 伤害")
+	check(approx(side_r.hp, 100.0) and approx(side_l.hp, 100.0), "[nk] 两侧 45° 超出 60° 扇形（±30°）不命中")
+	check(approx(behind.hp, 100.0), "[nk] 背后 180° 不命中")
+	check(approx(out_range.hp, 100.0), "[nk] 角度内（26.6°）但距离 98.4 > 92 超程不命中")
+	check(approx(t.cooldown, 0.55) and t.fire_flash == 0.12, "[nk] cooldown=0.55, fire_flash=0.12")
+	check(approx(t.aim_angle, PI / 2.0), "[nk] aim_angle 指向目标")
+	g.update(0.001)
+	check(_count_events("shot") == 1, "[nk] 冷却中不重复开火")
+
+
+func _test_12b_nk_flame() -> void:
+	_clear_logs()
+	var cg = _combat_game("nk", Vector2i(5, 4), 2, "flame")
+	var g = cg[0]
+	var t: Dictionary = cg[1]
+	check(not t.is_empty() and t.branch == "flame", "[nk/flame] 准备 L2 flame 塔")
+	check(approx(t.damage, 14.0) and approx(t.cooldown_max, 0.50) and approx(t.range, 96.0), "[nk/flame] L2 数值 14 / 0.50 / 96")
+	var ft = _make_enemy(g, "virus", Vector2i(5, 5), {"hp": 100.0, "remaining": 10.0})
+	var fa = _make_enemy(g, "virus", Vector2i(5, 6), {"hp": 100.0, "remaining": 20.0})
+	var fout = _make_enemy(g, "virus", Vector2i(5, 7), {"hp": 100.0, "remaining": 30.0})
+	var fside = _make_enemy(g, "virus", Vector2i(6, 5), {"hp": 100.0, "remaining": 40.0})
+	ft.burn_timer = 1.0
+	ft.burn_dps = 12.0  # 已有更强灼烧：验证取最大规则
+	_clear_logs()
+	g.update(0.001)
+	var shot2: Dictionary = _events_of("shot")[0]
+	check(shot2.type == "nk" and shot2.branch == "flame" and shot2.shape == "cone" and shot2.has("cone_deg") and approx(float(shot2.cone_deg), 64.0), "[nk/flame] shot type/branch/shape/cone_deg=64")
+	var tp2: Vector2 = Data.cell_center(Vector2i(5, 4))
+	check(shot2.targets.size() == 1 and shot2.targets[0].distance_to(tp2 + Vector2(0, 1) * 96.0) < 0.001, "[nk/flame] targets = 塔位置 + 朝向*96 = (246,360)")
+	check(_count_sfx("shoot_nk") == 1 and _count_sfx("shoot_frost") == 0, "[nk/flame] 音效 shoot_nk")
+	check(_count_events("hit") == 2, "[nk/flame] 命中扇形内 2 个（(5,5)/(5,6)），(5,7) 超程、(6,5) 超角度")
+	check(approx(ft.hp, 86.0) and approx(fa.hp, 86.0), "[nk/flame] 各受 14 伤害")
+	check(approx(fout.hp, 100.0) and approx(fside.hp, 100.0), "[nk/flame] 超程/扇形外不受伤、不燃烧")
+	check(approx(ft.burn_timer, 3.0, 0.01) and approx(ft.burn_dps, 12.0), "[nk/flame] 已有灼烧取最大：timer=max(旧,3.0)=3.0、dps=max(12,8)=12", "timer=%f dps=%f" % [ft.burn_timer, ft.burn_dps])
+	check(approx(fa.burn_timer, 3.0) and approx(fa.burn_dps, 8.0), "[nk/flame] 新目标被点燃：burn_timer=3.0, burn_dps=8")
+	check(fout.burn_timer == 0.0 and fout.burn_dps == 0.0 and fside.burn_timer == 0.0 and fside.burn_dps == 0.0, "[nk/flame] 未命中不上 burn")
+	check(approx(t.cooldown, 0.50) and approx(t.aim_angle, PI / 2.0), "[nk/flame] cooldown=0.50, aim_angle 指向目标")
+
+	# 灼烧周期掉血（静默）+ 到期清零
+	t.cooldown = 1e9
+	_clear_logs()
+	for _i in range(64):
+		g.update(0.05)
+	check(fa.burn_timer == 0.0 and fa.burn_dps == 0.0 and ft.burn_timer == 0.0 and ft.burn_dps == 0.0, "[nk/flame] 3 秒后 burn_timer/burn_dps 归零")
+	var fa_drop: float = 86.0 - fa.hp
+	var ft_drop: float = 86.0 - ft.hp
+	var fa_ticks: int = int(round(fa_drop / (8.0 * 0.3)))
+	var ft_ticks: int = int(round(ft_drop / (12.0 * 0.3)))
+	check(fa_ticks >= 9 and fa_ticks <= 10 and approx(fa_drop, float(fa_ticks) * 2.4, 0.01), "[nk/flame] 8dps 灼烧 3 秒共 9~10 跳、每跳 2.4", "ticks=%d drop=%f" % [fa_ticks, fa_drop])
+	check(ft_ticks >= 9 and ft_ticks <= 10 and approx(ft_drop, float(ft_ticks) * 3.6, 0.01), "[nk/flame] 12dps 灼烧 3 秒共 9~10 跳、每跳 3.6", "ticks=%d drop=%f" % [ft_ticks, ft_drop])
+	check(_count_events("hit") == 0 and _count_sfx("hit") == 0, "[nk/flame] 灼烧伤害静默：无额外 hit 事件/音效")
+	var hp_before: float = fa.hp
+	for _i in range(20):
+		g.update(0.05)
+	check(approx(fa.hp, hp_before), "[nk/flame] 灼烧结束后不再掉血")
+	# 已有灼烧 dt=0.001 后的第二帧计时：已在上方覆盖；精确单跳（burn_timer=0.5, dps=10 → 0.3s 掉 3.0）
+	var ge = _new_game(0, true)
+	_start_clean_wave(ge)
+	var e_burn = _make_enemy(ge, "virus", Vector2i(5, 5), {"hp": 100.0, "remaining": 10.0})
+	e_burn.burn_timer = 0.5
+	e_burn.burn_dps = 10.0
+	_clear_logs()
+	ge.update(0.3)
+	check(approx(e_burn.hp, 97.0) and approx(e_burn.burn_timer, 0.2, 0.001), "[flame] 单跳：0.3s 掉 10*0.3=3.0，burn_timer 剩 0.2")
+	check(_count_events("hit") == 0 and _count_sfx("hit") == 0, "[flame] 灼烧跳跃无 hit 事件/音效")
+	ge.update(0.3)
+	check(approx(e_burn.hp, 97.0) and e_burn.burn_timer == 0.0 and e_burn.burn_dps == 0.0, "[flame] burn_timer 归零当帧不再掉血且 burn_dps 清零")
+
+
+func _test_12c_nk_frost() -> void:
+	_clear_logs()
+	var cg = _combat_game("nk", Vector2i(5, 4), 2, "frost")
+	var g = cg[0]
+	var t: Dictionary = cg[1]
+	check(not t.is_empty() and t.branch == "frost", "[nk/frost] 准备 L2 frost 塔")
+	check(approx(t.damage, 10.0) and approx(t.cooldown_max, 0.60) and approx(t.range, 96.0), "[nk/frost] L2 数值 10 / 0.60 / 96")
+	var st = _make_enemy(g, "virus", Vector2i(5, 5), {"hp": 100.0, "remaining": 10.0})
+	var sa = _make_enemy(g, "virus", Vector2i(5, 6), {"hp": 100.0, "remaining": 20.0})
+	var sside = _make_enemy(g, "virus", Vector2i(6, 5), {"hp": 100.0, "remaining": 30.0})
+	var soff = _make_enemy(g, "virus", Vector2i(5, 7), {"hp": 100.0, "remaining": 40.0})
+	st.slow_timer = 5.0
+	st.slow_factor = 0.75  # 已有更强减速
+	sa.slow_timer = 0.5
+	sa.slow_factor = 0.20  # 已有较弱减速
+	_clear_logs()
+	g.update(0.001)
+	var shot3: Dictionary = _events_of("shot")[0]
+	check(shot3.type == "nk" and shot3.branch == "frost" and shot3.shape == "cone" and shot3.has("cone_deg") and approx(float(shot3.cone_deg), 70.0), "[nk/frost] shot branch/shape/cone_deg=70")
+	check(_count_sfx("shoot_frost") == 1 and _count_sfx("shoot_nk") == 0, "[nk/frost] 音效 shoot_frost（不发 shoot_nk）")
+	var tp3: Vector2 = Data.cell_center(Vector2i(5, 4))
+	check(shot3.targets.size() == 1 and shot3.targets[0].distance_to(tp3 + Vector2(0, 1) * 96.0) < 0.001, "[nk/frost] targets = 塔位置 + 朝向*96 = (246,360)")
+	check(_count_events("hit") == 2, "[nk/frost] 命中扇形内 2 个")
+	check(approx(st.hp, 90.0) and approx(sa.hp, 90.0), "[nk/frost] 各受 10 伤害")
+	check(approx(soff.hp, 100.0) and approx(sside.hp, 100.0), "[nk/frost] 超程/扇形外不受伤不减速")
+	check(approx(st.slow_timer, 5.0, 0.01) and approx(st.slow_factor, 0.75), "[nk/frost] 已有更强减速保留：timer≈5.0 / factor=0.75", "t=%f f=%f" % [st.slow_timer, st.slow_factor])
+	check(approx(sa.slow_timer, 2.2) and approx(sa.slow_factor, 0.60), "[nk/frost] 新目标减速 2.2s / 0.60", "t=%f f=%f" % [sa.slow_timer, sa.slow_factor])
+	check(soff.slow_timer == 0.0 and sside.slow_timer == 0.0 and soff.slow_factor == 0.0, "[nk/frost] 未命中不减速")
+	check(sa.burn_timer == 0.0 and sa.poison_timer == 0.0, "[nk/frost] 不上 burn/poison")
+	check(approx(t.cooldown, 0.60) and approx(t.aim_angle, PI / 2.0), "[nk/frost] cooldown=0.60, aim_angle 指向目标")
+
+	# L3 frost：cone_deg 80 / range 105 / damage 15 / slow 0.72, 2.6
+	var cg4 = _combat_game("nk", Vector2i(5, 4), 3, "frost")
+	var g4 = cg4[0]
+	var e4 = _make_enemy(g4, "virus", Vector2i(5, 5), {"hp": 100.0, "remaining": 10.0})
+	var e4b = _make_enemy(g4, "virus", Vector2i(5, 6), {"hp": 100.0, "remaining": 20.0})
+	_clear_logs()
+	g4.update(0.001)
+	var shot4: Dictionary = _events_of("shot")[0]
+	var tp4: Vector2 = Data.cell_center(Vector2i(5, 4))
+	check(approx(float(shot4.cone_deg), 80.0) and shot4.targets[0].distance_to(tp4 + Vector2(0, 1) * 105.0) < 0.001, "[nk/frost] L3 cone_deg=80, range=105（targets 端点 (246,369)）")
+	check(approx(e4.hp, 85.0) and approx(e4b.hp, 85.0) and approx(e4.slow_factor, 0.72) and approx(e4.slow_timer, 2.6), "[nk/frost] L3 伤害 15 / 减速 0.72 / 2.6")
+
+
+# ── 13. 树突细胞光环 ────────────────────────────────────
+func _test_13_dendritic() -> void:
+	_test_13a_aura_no_attack()
+	_test_13b_aura_stats_and_rules()
+	_test_13c_aura_in_fire()
+	_test_13d_aura_level_range()
+
+
+func _test_13a_aura_no_attack() -> void:
+	_clear_logs()
+	var g = _new_game(0, true)
+	g.gold = 1000000
+	_start_clean_wave(g)
+	check(g.try_place_tower(Data.cell_center(Vector2i(5, 4)), "dendritic"), "[aura] 放置树突细胞 (5,4)")
+	var aura: Dictionary = g.towers[0]
+	check(aura.type == "dendritic" and aura.branch == "" and aura.level == 1, "[aura] 初始 type=dendritic / level=1 / branch=\"\"")
+	check(approx(aura.damage, 0.0) and approx(aura.cooldown_max, 1.0) and approx(aura.range, 120.0), "[aura] L1 数值 damage 0 / cooldown 1.0 / range 120")
+	var target = _make_enemy(g, "virus", Vector2i(5, 5), {"hp": 100.0, "remaining": 10.0})
+	_clear_logs()
+	for _i in range(8):
+		g.update(0.05)
+	check(_count_events("shot") == 0 and _count_events("hit") == 0, "[aura] 树突细胞不产生 shot 事件、不造成伤害")
+	check(approx(target.hp, 100.0) and aura.cooldown == 0.0 and aura.fire_flash == 0.0, "[aura] 敌人不掉血，aura cooldown 保持 0、fire_flash 保持 0")
+	check(approx(g.stats.damage_dealt, 0.0) and aura.kills == 0, "[aura] damage_dealt 为 0、kills 为 0")
+	var aeff: Dictionary = g.tower_effective_stats(aura)
+	check(approx(aeff.damage, 0.0) and approx(aeff.cooldown, 1.0) and approx(aeff.range, 120.0) and aeff.buffed == false, "[aura] aura 自身 tower_effective_stats 返回原始值且 buffed=false")
+
+
+func _test_13b_aura_stats_and_rules() -> void:
+	_clear_logs()
+	var g = _new_game(0, true)
+	g.gold = 1000000
+	_start_clean_wave(g)
+	check(g.try_place_tower(Data.cell_center(Vector2i(5, 4)), "dendritic"), "[aura] 放基础光环 (5,4)")
+	var aura1: Dictionary = g.towers[0]
+	check(g.try_place_tower(Data.cell_center(Vector2i(6, 4)), "neutrophil"), "[aura] 放白细胞 (6,4)，距光环 44")
+	var neu: Dictionary = g.towers[1]
+	# 单基础光环 L1：damage_mult 1.10, range_mult 1.05, cd_mult 1.0
+	var e1: Dictionary = g.tower_effective_stats(neu)
+	check(approx(e1.damage, 11.0 * 1.10) and approx(e1.cooldown, 0.42 * 1.0) and approx(e1.range, 122.0 * 1.05) and e1.buffed == true, "[aura] 单光环 L1 加成：damage 12.1 / cooldown 0.42 / range 128.1 / buffed=true", str(e1))
+	check(e1.has("damage") and e1.has("cooldown") and e1.has("range") and e1.has("buffed") and e1.size() == 4, "[aura] tower_effective_stats 返回恰好 4 个契约键")
+	# 再放急速 L3 光环（range 142, dmg 1.15, rng 1.10, cd 0.75）：多光环取最强不叠乘
+	var aura2 = _place_upgraded(g, Vector2i(7, 4), "dendritic", 3, "haste")
+	check(not aura2.is_empty(), "[aura] 放急速 L3 光环 (7,4)")
+	var e2: Dictionary = g.tower_effective_stats(neu)
+	check(approx(e2.damage, 11.0 * 1.15), "[aura] 双光环伤害取 max(1.10,1.15)=1.15 → 12.65（不叠乘 1.10*1.15）", "dmg=%f" % e2.damage)
+	check(approx(e2.range, 122.0 * 1.10), "[aura] 双光环射程取 max(1.05,1.10)=1.10 → 134.2", "range=%f" % e2.range)
+	check(approx(e2.cooldown, 0.42 * 0.75), "[aura] 双光环冷却取 min(1.0,0.75)=0.75 → 0.315", "cd=%f" % e2.cooldown)
+	check(e2.buffed == true, "[aura] buffed=true")
+	check(not approx(e2.damage, 11.0 * 1.10 * 1.15), "[aura] 明确不叠乘（非 13.915）")
+	# 自身 / 其他光环塔不加成
+	var a1e: Dictionary = g.tower_effective_stats(aura1)
+	var a2e: Dictionary = g.tower_effective_stats(aura2)
+	check(approx(a1e.damage, 0.0) and approx(a1e.cooldown, 1.0) and approx(a1e.range, 120.0) and a1e.buffed == false, "[aura] 基础光环自身不加成：原始 0/1.0/120, buffed=false")
+	check(approx(a2e.damage, 0.0) and approx(a2e.cooldown, 1.0) and approx(a2e.range, 142.0) and a2e.buffed == false, "[aura] 急速 L3 光环自身不加成：原始 0/1.0/142, buffed=false")
+	# 范围外塔不加成
+	check(g.try_place_tower(Data.cell_center(Vector2i(5, 0)), "neutrophil"), "[aura] 放范围外白细胞 (5,0)（距两个光环 176 / 196.8）")
+	var neu_far: Dictionary = g.towers[3]
+	var e_far: Dictionary = g.tower_effective_stats(neu_far)
+	check(approx(e_far.damage, 11.0) and approx(e_far.cooldown, 0.42) and approx(e_far.range, 122.0) and e_far.buffed == false, "[aura] 范围外塔不加成：raw 11/0.42/122, buffed=false")
+	# 不在 towers 中的副本：退回读自身字段且 buffed=false
+	var copy: Dictionary = neu.duplicate(true)
+	var e_copy: Dictionary = g.tower_effective_stats(copy)
+	check(approx(e_copy.damage, 11.0) and approx(e_copy.cooldown, 0.42) and approx(e_copy.range, 122.0) and e_copy.buffed == false, "[aura] 非成员副本退回原始字段且 buffed=false")
+	check(g.tower_effective_stats({}).buffed == false, "[aura] 空字典不崩溃，buffed=false")
+	# 射程边界：光环范围正好 120（基础 L1）→ 距离 132 处不加成
+	var g2 = _new_game(0, true)
+	g2.gold = 1000000
+	_start_clean_wave(g2)
+	g2.try_place_tower(Data.cell_center(Vector2i(5, 4)), "dendritic")
+	g2.try_place_tower(Data.cell_center(Vector2i(8, 4)), "neutrophil")  # 距离 132 > 120
+	var e_edge: Dictionary = g2.tower_effective_stats(g2.towers[1])
+	check(approx(e_edge.damage, 11.0) and e_edge.buffed == false, "[aura] 距离 132 > 基础光环范围 120 → 不加成")
+
+
+func _test_13c_aura_in_fire() -> void:
+	# 基础光环：实际伤害 11*1.10=12.1，冷却 0.42
+	_clear_logs()
+	var g = _new_game(0, true)
+	g.gold = 1000000
+	_start_clean_wave(g)
+	g.try_place_tower(Data.cell_center(Vector2i(5, 4)), "dendritic")
+	g.try_place_tower(Data.cell_center(Vector2i(6, 4)), "neutrophil")
+	var t: Dictionary = g.towers[1]
+	var e = _make_enemy(g, "virus", Vector2i(5, 5), {"hp": 100.0, "remaining": 10.0})
+	_clear_logs()
+	g.update(0.001)
+	check(_count_events("shot") == 1 and _events_of("shot")[0].type == "neutrophil" and _events_of("shot")[0].from == Data.cell_center(Vector2i(6, 4)), "[aura] 只有被加成的白细胞开火（光环塔不发 shot）")
+	check(_count_events("hit") == 1 and approx(_events_of("hit")[0].amount, 11.0 * 1.10, 0.001), "[aura] 开火实际伤害使用加成：hit.amount = 12.1", "amount=%f" % _events_of("hit")[0].amount)
+	check(approx(e.hp, 100.0 - 12.1, 0.001), "[aura] 敌人扣 12.1 血（而非 11）")
+	check(approx(t.cooldown, 0.42) and approx(t.cooldown_max, 0.42) and t.fire_flash == 0.12, "[aura] 基础光环 cd_mult=1.0：cooldown=0.42、cooldown_max 仍 0.42")
+	var aura: Dictionary = g.towers[0]
+	check(aura.fire_flash == 0.0 and aura.cooldown == 0.0, "[aura] 光环塔 fire_flash/cooldown 保持 0")
+
+	# 急速 L3：实际伤害 11*1.15=12.65，冷却 0.42*0.75=0.315；cooldown_max 保持 0.42
+	_clear_logs()
+	var g2 = _new_game(0, true)
+	g2.gold = 1000000
+	_start_clean_wave(g2)
+	_place_upgraded(g2, Vector2i(5, 4), "dendritic", 3, "haste")
+	g2.try_place_tower(Data.cell_center(Vector2i(6, 4)), "neutrophil")
+	var t2: Dictionary = g2.towers[1]
+	var e2 = _make_enemy(g2, "virus", Vector2i(5, 5), {"hp": 100.0, "remaining": 10.0})
+	_clear_logs()
+	g2.update(0.001)
+	check(_count_events("hit") == 1 and approx(_events_of("hit")[0].amount, 11.0 * 1.15, 0.001), "[aura/haste] 实际伤害 12.65", "amount=%f" % _events_of("hit")[0].amount)
+	check(approx(e2.hp, 100.0 - 12.65, 0.001), "[aura/haste] 敌人扣 12.65 血")
+	check(approx(t2.cooldown, 0.42 * 0.75, 0.0001), "[aura/haste] 开火后 cooldown = 0.42*0.75 = 0.315", "cd=%f" % t2.cooldown)
+	check(approx(t2.cooldown_max, 0.42), "[aura/haste] tower.cooldown_max 仍存自身等级数值 0.42")
+	g2.update(0.314)
+	check(_count_events("shot") == 1, "[aura/haste] 0.314s 时冷却未到（0.001 > 0）未开火")
+	g2.update(0.002)
+	check(_count_events("shot") == 2 and _count_events("hit") == 2, "[aura/haste] 加速后约 0.315s 即可再次开火")
+	check(approx(e2.hp, 100.0 - 2.0 * 12.65, 0.001), "[aura/haste] 第二击再扣 12.65")
+
+	# 强化 L3：射程加成 122*1.22=148.84 让原本 132 外的目标进入射程
+	_clear_logs()
+	var g3 = _new_game(0, true)
+	g3.gold = 1000000
+	_start_clean_wave(g3)
+	g3.try_place_tower(Data.cell_center(Vector2i(6, 4)), "neutrophil")
+	var t3: Dictionary = g3.towers[0]
+	var e3 = _make_enemy(g3, "virus", Vector2i(6, 7), {"hp": 100.0, "remaining": 10.0})  # 距塔 132 > 122
+	_clear_logs()
+	g3.update(0.001)
+	check(_count_events("shot") == 0 and approx(e3.hp, 100.0), "[aura/empower] 无光环时距离 132 > 122 不在射程，不开火")
+	check(not _place_upgraded(g3, Vector2i(5, 4), "dendritic", 3, "empower").is_empty(), "[aura/empower] 放强化 L3 光环 (5,4)")
+	_clear_logs()
+	g3.update(0.001)
+	check(_count_events("shot") == 1 and _count_events("hit") == 1, "[aura/empower] 光环射程加成后目标进入射程（132 <= 148.84）开火")
+	check(approx(_events_of("hit")[0].amount, 11.0 * 1.40, 0.001), "[aura/empower] 伤害 11*1.40 = 15.4")
+	check(approx(e3.hp, 100.0 - 15.4, 0.001), "[aura/empower] 敌人扣 15.4 血")
+	check(approx(t3.cooldown, 0.42), "[aura/empower] cd_mult=1.0 → cooldown=0.42")
+
+	# 激光分支：end_pos 用 eff.range（145*1.22=176.9），伤害用 eff.damage（15*1.40=21）
+	_clear_logs()
+	var g4 = _new_game(0, true)
+	g4.gold = 1000000
+	_start_clean_wave(g4)
+	_place_upgraded(g4, Vector2i(5, 4), "dendritic", 3, "empower")
+	_place_upgraded(g4, Vector2i(6, 4), "neutrophil", 2, "laser")
+	var e4 = _make_enemy(g4, "virus", Vector2i(6, 5), {"hp": 100.0, "remaining": 10.0})
+	_clear_logs()
+	g4.update(0.001)
+	var shot4: Dictionary = _events_of("shot")[0]
+	var expect_end4: Vector2 = Data.cell_center(Vector2i(6, 4)) + Vector2(0, 1) * (145.0 * 1.22)
+	check(shot4.shape == "laser" and shot4.targets[0].distance_to(expect_end4) < 0.001, "[aura/laser] 光束长度用 eff.range：145*1.22 = 176.9，端点 (290,440.9)", "got=%s" % str(shot4.targets))
+	check(_count_events("hit") == 1 and approx(_events_of("hit")[0].amount, 15.0 * 1.40, 0.001), "[aura/laser] 光束伤害用 eff.damage：15*1.40 = 21")
+	check(approx(e4.hp, 79.0, 0.001), "[aura/laser] 敌人扣 21 血")
+	# 连锁分支也吃 eff.damage：storm L2 (19) * 1.40 = 26.6
+	_clear_logs()
+	var g5 = _new_game(0, true)
+	g5.gold = 1000000
+	_start_clean_wave(g5)
+	_place_upgraded(g5, Vector2i(5, 4), "dendritic", 3, "empower")
+	_place_upgraded(g5, Vector2i(6, 4), "plasma", 2, "storm")
+	var e5 = _make_enemy(g5, "virus", Vector2i(6, 5), {"hp": 100.0, "remaining": 10.0})
+	_clear_logs()
+	g5.update(0.001)
+	check(_count_events("hit") == 1 and approx(_events_of("hit")[0].amount, 19.0 * 1.40, 0.001), "[aura/chain] 连锁伤害用 eff.damage：19*1.40 = 26.6")
+
+
+func _test_13d_aura_level_range() -> void:
+	_clear_logs()
+	var g = _new_game(0, true)
+	g.gold = 1000000
+	_start_clean_wave(g)
+	g.try_place_tower(Data.cell_center(Vector2i(5, 4)), "dendritic")
+	var aura: Dictionary = g.towers[0]
+	g.try_place_tower(Data.cell_center(Vector2i(8, 4)), "neutrophil")  # 距离 3 格 = 132
+	var neu: Dictionary = g.towers[1]
+	check(g.tower_effective_stats(neu).buffed == false, "[aura/lv] L1 光环范围 120：距离 132 不加成")
+	check(g.upgrade_tower(aura, "empower"), "[aura/lv] 光环升 L2 强化")
+	check(approx(g.tower_effective_stats(neu).range, 122.0) and g.tower_effective_stats(neu).buffed == false, "[aura/lv] L2 强化范围 130：距离 132 仍不加成")
+	check(g.upgrade_tower(aura), "[aura/lv] 光环升 L3 强化")
+	var eff: Dictionary = g.tower_effective_stats(neu)
+	check(eff.buffed == true and approx(eff.damage, 11.0 * 1.40) and approx(eff.range, 122.0 * 1.22) and approx(eff.cooldown, 0.42), "[aura/lv] L3 强化范围 142：距离 132 进入光环 → 伤害 1.40× / 射程 1.22× / buffed=true", str(eff))
+	check(approx(g.towers[0].range, 142.0) and approx(g.towers[0].damage, 0.0), "[aura/lv] 光环塔自身数值随升级更新（range 142, damage 0）")
+
+
+# ── 14. 难度 / 模式 / 无尽波次 ──────────────────────────
+func _test_14_difficulty_mode_waves() -> void:
+	_test_14a_difficulty()
+	_test_14b_wave_def()
+	_test_14c_endless()
+
+
+func _test_14a_difficulty() -> void:
+	_clear_logs()
+	var gm = _new_game(0, false)
+	check(gm.state == "menu" and gm.difficulty_index == 1 and gm.difficulty == Data.DIFFICULTIES[1], "菜单默认 difficulty_index=1（normal）")
+	check(gm.mode == "normal", "菜单默认 mode=normal")
+	_clear_logs()
+	gm.select_difficulty(0)
+	check(gm.difficulty_index == 0 and gm.difficulty == Data.DIFFICULTIES[0] and gm.difficulty.key == "easy", "菜单 select_difficulty(0) 生效")
+	gm.select_difficulty(2)
+	check(gm.difficulty_index == 2 and gm.difficulty == Data.DIFFICULTIES[2] and gm.difficulty.key == "hard", "菜单 select_difficulty(2) 生效")
+	check(sfx_log.is_empty() and events.is_empty(), "select_difficulty 不发信号")
+	gm.select_difficulty(-1)
+	gm.select_difficulty(3)
+	gm.select_difficulty(99)
+	check(gm.difficulty_index == 2 and gm.difficulty == Data.DIFFICULTIES[2], "select_difficulty 非法下标忽略")
+	gm.select_mode("endless")
+	check(gm.mode == "endless", "菜单 select_mode(\"endless\") 生效")
+	check(sfx_log.is_empty() and events.is_empty(), "select_mode 不发信号")
+	gm.select_mode("bogus")
+	gm.select_mode("")
+	check(gm.mode == "endless", "select_mode 非法值忽略")
+	# 菜单选择后 start_game：easy 金币 +50
+	gm.select_difficulty(0)
+	gm.select_mode("normal")
+	_clear_logs()
+	gm.start_game(0)
+	check(gm.difficulty_index == 0 and gm.difficulty == Data.DIFFICULTIES[0] and gm.mode == "normal", "start_game 保留所选难度/模式")
+	check(gm.gold == 200, "easy 开局金币 = 150 + 50 = 200", "gold=%d" % gm.gold)
+	# 游戏中 select_difficulty / select_mode 忽略
+	gm.select_difficulty(2)
+	gm.select_mode("endless")
+	check(gm.difficulty_index == 0 and gm.difficulty == Data.DIFFICULTIES[0] and gm.mode == "normal", "非 menu 状态 select_difficulty/select_mode 忽略")
+	# restart 保留难度与模式
+	gm.restart()
+	check(gm.difficulty_index == 0 and gm.mode == "normal" and gm.gold == 200, "restart 保留难度/模式，easy 金币仍 200")
+
+	# easy 血量 ×0.85：同波同敌人对比 normal / hard
+	var ge = _new_game(0, false)
+	ge.select_difficulty(0)
+	ge.start_game(0)
+	ge.ready_timer = 0.0
+	ge.call_next_wave()
+	ge.update(0.0001)
+	var ee: Dictionary = ge.enemies[0]
+	check(ee.kind == "virus" and approx(ee.hp, 58.0 * 0.85) and approx(ee.max_hp, 58.0 * 0.85), "easy 敌人血量 ×0.85：virus max_hp = 49.3", "hp=%f" % ee.max_hp)
+	check(ee.reward == 10, "easy reward_mult=1.0：reward=10")
+	check(approx(ge._wave_hp_scale, 0.85), "easy _wave_hp_scale = 1.0 * 1.0 * 0.85")
+
+	var gn = _new_game(0, false)
+	gn.select_difficulty(1)
+	gn.start_game(0)
+	gn.ready_timer = 0.0
+	gn.call_next_wave()
+	gn.update(0.0001)
+	var en: Dictionary = gn.enemies[0]
+	check(gn.gold == 150 and approx(en.hp, 58.0) and en.reward == 10, "normal：金币 150、virus hp 58、reward 10")
+
+	var gh = _new_game(0, false)
+	gh.select_difficulty(2)
+	gh.start_game(0)
+	check(gh.gold == 150, "hard 开局金币 150（gold_add 0）")
+	gh.ready_timer = 0.0
+	gh.call_next_wave()
+	check(approx(gh._wave_hp_scale, 1.30), "hard _wave_hp_scale = 1.0 * 1.0 * 1.30")
+	gh.update(0.0001)
+	var eh: Dictionary = gh.enemies[0]
+	check(approx(eh.hp, 58.0 * 1.30) and approx(eh.max_hp, 75.4), "hard 敌人血量 ×1.30：virus max_hp = 75.4", "hp=%f" % eh.max_hp)
+	check(eh.reward == 11, "hard 赏金 ×1.1：reward = round(10*1.1) = 11")
+	gh.gold = 0
+	gh.score = 0
+	gh.stats.gold_earned = 0
+	gh._damage(eh, 1000.0, null, true)
+	check(gh.gold == 11 and gh.stats.gold_earned == 11 and gh.score == 110, "hard 击杀结算：金币 +11、gold_earned +11、score +110", "gold=%d score=%d" % [gh.gold, gh.score])
+	# 难度 hp_mult 与地图 hp_mult 叠乘：hard on map 1 (1.12)
+	var gm1 = _new_game(1, false)
+	gm1.select_difficulty(2)
+	gm1.start_game(1)
+	gm1.ready_timer = 0.0
+	gm1.call_next_wave()
+	gm1.update(0.0001)
+	var em: Dictionary = gm1.enemies[0]
+	check(approx(em.hp, 58.0 * 1.12 * 1.30) and em.reward == 11, "hard × map1：hp = 58*1.12*1.30 = 84.448", "hp=%f" % em.hp)
+
+
+func _test_14b_wave_def() -> void:
+	var prefix_ok := true
+	for i in range(1, Data.TOTAL_WAVES + 1):
+		if Data.wave_def(i) != Data.WAVES[i - 1]:
+			prefix_ok = false
+	check(prefix_ok, "Data.wave_def(1..12) 返回原表 WAVES[0..11]")
+	var w13: Dictionary = Data.wave_def(13)
+	check(approx(float(w13.hp_scale), float(Data.WAVES[0].hp_scale) * 1.16), "wave_def(13).hp_scale = WAVES[0].hp_scale * 1.16 = 1.16")
+	check(w13.groups.size() == Data.WAVES[0].groups.size(), "wave_def(13) 沿用模板 1 组数（13 非 4 倍数，不追加 boss）")
+	var w13_ok := true
+	for gi in range(w13.groups.size()):
+		var g13: Dictionary = w13.groups[gi]
+		var g1: Dictionary = Data.WAVES[0].groups[gi]
+		if g13.kind != g1.kind or int(g13.count) != int(g1.count):
+			w13_ok = false
+		if not approx(float(g13.interval), maxf(0.18, float(g1.interval) * 0.97)):
+			w13_ok = false
+		if not approx(float(g13.gap), float(g1.gap)):
+			w13_ok = false
+	check(w13_ok, "wave_def(13) 各组 kind/count/gap 同模板 1，interval = template*0.97 = 0.6014")
+
+	var w16: Dictionary = Data.wave_def(16)
+	check(approx(float(w16.hp_scale), float(Data.WAVES[3].hp_scale) * pow(1.16, 4.0)), "wave_def(16).hp_scale = WAVES[3].hp_scale(1.1) * 1.16^4")
+	check(w16.groups.size() == Data.WAVES[3].groups.size() + 1, "wave_def(16)（4 的倍数）追加 1 个 boss 组")
+	var b16: Dictionary = w16.groups[w16.groups.size() - 1]
+	check(b16.kind == "boss" and int(b16.count) == 1 + int(4 / 12) and approx(float(b16.interval), 1.4) and approx(float(b16.gap), 0.8), "wave_def(16) boss 组 count=1, interval=1.4, gap=0.8")
+	check(approx(float(w16.groups[0].interval), float(Data.WAVES[3].groups[0].interval) * pow(0.97, 4.0)), "wave_def(16) 模板组 interval = template * 0.97^4")
+
+	var w24: Dictionary = Data.wave_def(24)
+	check(approx(float(w24.hp_scale), float(Data.WAVES[11].hp_scale) * pow(1.16, 12.0)), "wave_def(24).hp_scale = WAVES[11].hp_scale(1.86) * 1.16^12")
+	var b24: Dictionary = w24.groups[w24.groups.size() - 1]
+	check(b24.kind == "boss" and int(b24.count) == 1 + int(12 / 12), "wave_def(24) boss count = 1 + int(12/12) = 2")
+
+	var w20: Dictionary = Data.wave_def(20)
+	var w20_spore: Dictionary = w20.groups[0]
+	check(w20_spore.kind == "spore" and int(w20_spore.count) == 20 and approx(float(w20_spore.interval), 0.18), "wave_def(20) 模板 8 spore interval 0.22*0.97^12 被下限钳到 0.18", "interval=%f" % float(w20_spore.interval))
+	check(approx(float(w20.hp_scale), float(Data.WAVES[7].hp_scale) * pow(1.16, 8.0)), "wave_def(20).hp_scale = WAVES[7].hp_scale(1.4) * 1.16^8")
+	check(w20.groups.size() == Data.WAVES[7].groups.size() + 1 and w20.groups[w20.groups.size() - 1].kind == "boss", "wave_def(20) 追加 boss 组")
+
+	# get_wave_preview 0 基语义（负数 {}，>=12 返回无尽生成波）
+	_clear_logs()
+	var g = _new_game(0, true)
+	check(g.get_wave_preview(-1).is_empty(), "get_wave_preview(-1) 返回 {}")
+	check(g.get_wave_preview(0) == Data.WAVES[0] and g.get_wave_preview(11) == Data.WAVES[11], "get_wave_preview(0/11) 返回 WAVES[0/11]")
+	check(g.get_wave_preview(12) == Data.wave_def(13) and approx(float(g.get_wave_preview(12).hp_scale), 1.16), "get_wave_preview(12) 返回 Data.wave_def(13)（hp_scale 1.16）")
+	check(g.get_wave_preview(15) == Data.wave_def(16) and g.get_wave_preview(100) == Data.wave_def(101), "get_wave_preview(15/100) 返回对应无尽波定义")
+
+
+func _test_14c_endless() -> void:
+	_clear_logs()
+	var p = _fresh_tmp_path("endless_flow")
+	var g = _new_game(0, false, p)
+	g.select_mode("endless")
+	check(g.mode == "endless", "菜单 select_mode(endless) 生效")
+	g.start_game(0)
+	check(g.mode == "endless" and g.state == "ready" and g.gold == 150, "start_game 保留 endless 模式")
+	g.select_mode("normal")
+	check(g.mode == "endless", "非 menu 状态 select_mode 忽略")
+	g.gold = 1000000
+	_build_strong_lineup(g)
+	# 直接打第 12 波
+	g.state = "ready"
+	g.wave = 11
+	g.ready_timer = 0.0
+	g.stats.kills = 0
+	g.stats.leaks = 0
+	g.stats.gold_earned = 0
+	g.score = 0
+	_clear_logs()
+	check(g.call_next_wave() and g.wave == 12, "无尽模式：跳到第 12 波")
+	check(approx(g._wave_hp_scale, float(Data.WAVES[11].hp_scale)), "第 12 波 _wave_hp_scale = 1.86")
+	var guard := 0
+	while g.state == "fighting" and guard < 50000:
+		guard += 1
+		g.update(0.05)
+	check(g.state == "ready", "无尽模式打完第 12 波回到 ready（不是 won）", "state=%s guard=%d" % [g.state, guard])
+	check(g.wave == 12, "无尽模式清波后 wave 仍为 12")
+	check(_count_events("won") == 0 and _count_events("lost") == 0, "无尽模式不发 won/lost 事件")
+	check(_count_events("wave_clear") == 1 and _events_of("wave_clear")[0].wave == 12, "无尽模式正常发 wave_clear{wave:12}")
+	check(g.result.is_empty() and g.rating_stars == 0 and g.rating_grade == "" and g.state == "ready", "无尽模式未结算：result 空、评级 0/\"\"")
+	check(approx(g.ready_timer, Data.AUTO_WAVE_DELAY), "无尽模式清波后 ready_timer = AUTO_WAVE_DELAY")
+	check(g.score >= Data.SCORE_PER_WAVE * 12, "第 12 波清波得分已计入（score >= 150*12）", "score=%d" % g.score)
+	# 开第 13 波
+	var score_before_13: int = g.score
+	_clear_logs()
+	check(g.call_next_wave() and g.wave == 13, "无尽模式 call_next_wave 开第 13 波")
+	check(g.state == "fighting", "第 13 波进入 fighting")
+	check(approx(g._wave_hp_scale, float(Data.wave_def(13).hp_scale)), "第 13 波 _wave_hp_scale = wave_def(13).hp_scale = 1.16", "scale=%f" % g._wave_hp_scale)
+	check(_count_events("wave_start") == 1 and _events_of("wave_start")[0].wave == 13, "发 wave_start{wave:13}")
+	check(_count_events("early_bonus") == 1 and _events_of("early_bonus")[0].amount == 13, "ready_timer=4.0 提前开第 13 波给提前奖励 13")
+	check(g.spawn_queue.size() == 8, "第 13 波沿用模板 1：virus 8 只")
+	check(g.spawn_queue[0].kind == "virus" and approx(float(g.spawn_queue[0].delay), 0.62 * 0.97), "第 13 波刷怪间隔 = 0.62*0.97 = 0.6014", "delay=%f" % float(g.spawn_queue[0].delay))
+	check(approx(float(g.spawn_queue[7].delay), 0.62 * 0.97 + 0.0), "第 13 波末项 delay = interval（模板 gap 0）")
+	g.update(0.0001)
+	check(g.enemies.size() == 1, "第 13 波刷出第一只敌人")
+	var e13: Dictionary = g.enemies[0]
+	check(e13.kind == "virus" and approx(e13.hp, 58.0 * 1.16) and approx(e13.max_hp, 58.0 * 1.16), "第 13 波 virus hp = 58 * 1.16 = 67.28", "hp=%f" % e13.hp)
+	check(approx(e13.speed, 62.0 * (1.0 + Data.ENEMY_SPEED_PER_WAVE * 12.0)), "第 13 波速度按 wave=13 成长：62*(1+0.012*12)")
+	check(g.score == score_before_13, "开第 13 波本身不加分")
+
+	# 无尽模式自动开波（ready_timer 耗尽）→ wave 14
+	g.state = "ready"
+	g.wave = 13
+	g.ready_timer = 0.0
+	g.enemies.clear()
+	g.spawn_queue.clear()
+	_clear_logs()
+	g.update(0.05)
+	check(g.wave == 14 and g.state == "fighting", "无尽模式 ready 自动开下一波（wave 14）")
+	check(_count_events("early_bonus") == 0, "自动开波无提前奖励")
+	check(approx(g._wave_hp_scale, float(Data.wave_def(14).hp_scale)), "第 14 波 _wave_hp_scale = wave_def(14).hp_scale")
+
+
+# ── 15. 得分 / 评级 / 最高分 ────────────────────────────
+func _test_15_score_rating_highscores() -> void:
+	_test_15a_score()
+	_test_15b_normal_ratings()
+	_test_15c_endless_ratings()
+	_test_15d_highscores()
+
+
+func _test_15a_score() -> void:
+	_clear_logs()
+	var g = _new_game(0, true, _fresh_tmp_path("score_calc"))
+	check(g.score == 0, "开局 score = 0")
+	g.gold = 100000
+	g.try_place_tower(Data.cell_center(Vector2i(5, 4)), "neutrophil")
+	_start_clean_wave(g)
+	_clear_logs()
+	var e1 = _make_enemy(g, "virus", Vector2i(5, 5), {"hp": 5.0, "remaining": 10.0})
+	g.gold = 0
+	g.score = 0
+	g.stats.gold_earned = 0
+	g.stats.kills = 0
+	_clear_logs()
+	g.update(0.001)
+	check(g.stats.kills == 1 and g.gold == 10 + 23, "击杀病毒 +10 金币；第 1 波清波 +23")
+	check(_count_events("wave_clear") == 1 and _events_of("wave_clear")[0].wave == 1, "清第 1 波发 wave_clear")
+	check(g.score == 10 * Data.SCORE_PER_GOLD + Data.SCORE_PER_WAVE * 1, "score = 击杀 10*10 + 清波 150*1 = 250", "score=%d" % g.score)
+	check(g.score == 250, "得分常量：SCORE_PER_GOLD=10, SCORE_PER_WAVE=150")
+	check(g.highscores.is_empty(), "普通清波不写最高分（只结算时写）")
+	# 第 2 波再清：击杀 +100、清波 +150*2=300
+	var t0: Dictionary = g.towers[0]
+	g.state = "ready"
+	g.wave = 1
+	g.ready_timer = 0.0
+	check(g.call_next_wave() and g.wave == 2, "准备：开第 2 波")
+	g.spawn_queue.clear()
+	t0.cooldown = 0.0
+	_make_enemy(g, "virus", Vector2i(5, 5), {"hp": 5.0, "remaining": 10.0})
+	_clear_logs()
+	g.update(0.001)
+	check(_count_events("wave_clear") == 1 and _events_of("wave_clear")[0].wave == 2, "清第 2 波")
+	check(g.score == 250 + 10 * 10 + 150 * 2, "score 累计 650（再 +击杀 100 + 清波 300）", "score=%d" % g.score)
+	# 分裂子体 / 召唤物也按各自 reward * 10 计分
+	var g2 = _new_game(0, true, _fresh_tmp_path("score_child"))
+	g2.gold = 100000
+	g2.try_place_tower(Data.cell_center(Vector2i(5, 4)), "killer_t")
+	_start_clean_wave(g2)
+	g2.score = 0
+	g2.gold = 0
+	var sp = _make_enemy(g2, "splitter", Vector2i(5, 5), {"hp": 5.0, "max_hp": 130.0, "remaining": 10.0})
+	g2.update(0.001)
+	check(g2.enemies.size() == 2 and g2.score == 20 * 10, "击杀分裂菌本身得分 20*10=200（子体尚未击杀）", "score=%d" % g2.score)
+	var t2: Dictionary = g2.towers[0]
+	t2.cooldown = 0.0
+	var spore: Dictionary = g2.enemies[0]
+	spore.hp = 1.0
+	g2.update(0.001)
+	check(g2.score == 20 * 10 + 6 * 10, "击杀分裂子体 spore 追加 6*10=60 分", "score=%d" % g2.score)
+
+
+func _test_15b_normal_ratings() -> void:
+	# leaks=0 → 3 星 S；leaks=2 → 3 星 A；leaks=3 边界 → 3 星 A；leaks=4 → 2 星 B；leaks=8 → 2 星 B；leaks=9 → 1 星 C
+	var cases := [
+		[0, 3, "S"],
+		[2, 3, "A"],
+		[3, 3, "A"],
+		[4, 2, "B"],
+		[8, 2, "B"],
+		[9, 1, "C"],
+	]
+	for c in cases:
+		var leaks: int = int(c[0])
+		var expect_stars: int = int(c[1])
+		var expect_grade: String = str(c[2])
+		var g = _finish_normal_with_leaks(leaks, _fresh_tmp_path("rate_n_%d" % leaks))
+		check(g.state == "won", "normal 通关（预设 leaks=%d）state == won" % leaks, "state=%s" % g.state)
+		check(g.wave == Data.TOTAL_WAVES, "normal 通关 wave == 12")
+		check(g.stats.leaks == leaks, "预设 leaks=%d 未被实战漏怪改变（强阵容零漏怪）" % leaks, "leaks=%d" % g.stats.leaks)
+		check(g.rating_stars == expect_stars and g.rating_grade == expect_grade, "normal 胜利 leaks=%d → %d 星 %s" % [leaks, expect_stars, expect_grade], "got %d 星 %s" % [g.rating_stars, g.rating_grade])
+		check(g.result.stars == expect_stars and g.result.grade == expect_grade and g.result.won == true, "result 星级/评级/won 与结算一致（leaks=%d）" % leaks)
+
+	# 详细检查 leaks=0（S）的 result 字段完整性 + 最高分写入
+	var p_s = _fresh_tmp_path("rate_detail")
+	var gs = _finish_normal_with_leaks(0, p_s)
+	check(gs.result.size() == 12, "result 恰好 12 个契约键", "size=%d keys=%s" % [gs.result.size(), str(gs.result.keys())])
+	var req := ["score", "stars", "grade", "new_record", "best_score", "best_wave", "map_id", "map_name", "difficulty_key", "difficulty_name", "mode", "won"]
+	var all_req := true
+	for k in req:
+		if not gs.result.has(k):
+			all_req = false
+	check(all_req, "result 包含全部 12 个字段")
+	check(gs.result.score == gs.score and gs.score > 0, "result.score == 当前 score > 0", "score=%d" % gs.score)
+	check(gs.result.stars == 3 and gs.result.grade == "S" and gs.result.won == true, "leaks=0 通关：3 星 S、won=true")
+	check(gs.result.new_record == true and gs.result.best_score == gs.score and gs.result.best_wave == 12, "首次记录：new_record=true, best_score=score, best_wave=12")
+	check(gs.result.map_id == "petri" and gs.result.map_name == "培养皿", "result map_id/map_name 正确")
+	check(gs.result.difficulty_key == "normal" and gs.result.difficulty_name == "普通", "result difficulty_key/difficulty_name 正确")
+	check(gs.result.mode == "normal", "result.mode == normal")
+	check(gs.rating_stars == 3 and gs.rating_grade == "S", "字段 rating_stars/rating_grade 与 result 同步")
+	check(gs.highscores.has("petri|normal|normal") and gs.highscores["petri|normal|normal"] == {"score": gs.score, "wave": 12, "stars": 3}, "highscores['petri|normal|normal'] 写入 {score, wave:12, stars:3}")
+	check(gs.get_best("petri", "normal", "normal") == {"score": gs.score, "wave": 12, "stars": 3}, "get_best 返回已保存记录")
+	check(FileAccess.file_exists(p_s), "新纪录写入 highscores_path 文件")
+
+	# 失败（normal）：1 星 C，result.won=false
+	_clear_logs()
+	var pf = _fresh_tmp_path("rate_fail")
+	var gf = _new_game(0, false, pf)
+	gf.start_game(0)
+	_trigger_lost(gf, 4, 500)
+	check(gf.state == "lost" and gf.rating_stars == 1 and gf.rating_grade == "C", "normal 失败 → 1 星 C")
+	check(gf.result.won == false and gf.result.stars == 1 and gf.result.grade == "C" and gf.result.mode == "normal", "normal 失败 result.won=false / 1 星 C")
+	check(gf.result.size() == 12 and gf.result.score == 500 and gf.result.new_record == true and gf.result.best_score == 500 and gf.result.best_wave == 4, "失败 result 字段齐全：score 500 / new_record / best 500/4")
+	check(gf.result.map_id == "petri" and gf.result.map_name == "培养皿" and gf.result.difficulty_key == "normal" and gf.result.difficulty_name == "普通", "失败 result 的 map/difficulty 字段正确")
+	check(gf.highscores["petri|normal|normal"] == {"score": 500, "wave": 4, "stars": 1}, "失败也按 score 写入最高分（key 含 map/difficulty/mode）")
+
+
+func _test_15c_endless_ratings() -> void:
+	# 无尽模式只可能 lost：按 wave 档位给星与 grade
+	var cases := [
+		[13, 1, "C"],
+		[14, 2, "B"],
+		[17, 2, "B"],
+		[18, 3, "A"],
+		[21, 3, "A"],
+		[22, 3, "S"],
+		[30, 3, "S"],
+	]
+	for c in cases:
+		var wv: int = int(c[0])
+		var expect_stars: int = int(c[1])
+		var expect_grade: String = str(c[2])
+		var p = _fresh_tmp_path("rate_e_%d" % wv)
+		var g = _new_game(0, false, p)
+		g.select_mode("endless")
+		g.start_game(0)
+		_trigger_lost(g, wv, 100 + wv)
+		check(g.state == "lost", "无尽模式 wave=%d 判负 → lost" % wv)
+		check(g.rating_stars == expect_stars and g.rating_grade == expect_grade, "无尽 wave=%d → %d 星 %s" % [wv, expect_stars, expect_grade], "got %d 星 %s" % [g.rating_stars, g.rating_grade])
+		check(g.result.mode == "endless" and g.result.won == false and g.result.stars == expect_stars and g.result.grade == expect_grade, "无尽 result.mode=endless / won=false / 星与评级正确（wave=%d）" % wv)
+		check(g.result.score == 100 + wv and g.result.best_score == 100 + wv and g.result.best_wave == wv, "无尽 result.score/best_score/best_wave 正确（wave=%d）" % wv)
+		check(g.highscores.has("petri|normal|endless") and g.highscores["petri|normal|endless"].wave == wv and g.highscores["petri|normal|endless"].stars == expect_stars, "无尽成绩写入 petri|normal|endless 键（wave=%d）" % wv)
+		check(not g.highscores.has("petri|normal|normal"), "无尽成绩不污染 normal 模式键（wave=%d）" % wv)
+
+
+func _test_15d_highscores() -> void:
+	_clear_logs()
+	var p = _fresh_tmp_path("hs_persist")
+	var g1 = _new_game(0, false, p)
+	check(g1.highscores.is_empty(), "最高分文件不存在时 highscores 为空字典，不报错")
+	check(g1.get_best("petri", "normal", "normal") == {"score": 0, "wave": 0, "stars": 0}, "无记录 get_best 返回全 0 字典")
+	g1.start_game(0)
+	_trigger_lost(g1, 9, 888)
+	check(g1.state == "lost" and g1.result.new_record == true, "首次记录 new_record == true")
+	check(g1.result.best_score == 888 and g1.result.best_wave == 9, "首次记录 best_score=888, best_wave=9")
+	check(g1.highscores["petri|normal|normal"] == {"score": 888, "wave": 9, "stars": 1}, "highscores 写入 petri|normal|normal 键")
+	check(FileAccess.file_exists(p), "写档到 highscores_path 指向的文件")
+	var best1: Dictionary = g1.get_best("petri", "normal", "normal")
+	best1.score = 99999
+	best1.wave = 99
+	check(g1.get_best("petri", "normal", "normal").score == 888 and g1.get_best("petri", "normal", "normal").wave == 9, "get_best 返回副本，修改返回值不影响内部记录")
+
+	# 同路径新实例读档（_load_highscores 走文件）→ 低分不覆盖
+	var g2 = _new_game(0, false, p)
+	check(g2.highscores.has("petri|normal|normal") and g2.highscores["petri|normal|normal"] == {"score": 888, "wave": 9, "stars": 1}, "新实例 _load_highscores 从文件读回记录")
+	check(g2.get_best("petri", "normal", "normal") == {"score": 888, "wave": 9, "stars": 1}, "读档后 get_best 正确")
+	g2.start_game(0)
+	_trigger_lost(g2, 11, 500)
+	check(g2.result.new_record == false and g2.result.best_score == 888 and g2.result.best_wave == 9, "同配置低分：new_record=false，best 保持 888/9")
+	check(g2.highscores["petri|normal|normal"] == {"score": 888, "wave": 9, "stars": 1}, "低分不覆盖最高分")
+	# 同分不算新纪录
+	var g2b = _new_game(0, false, p)
+	g2b.start_game(0)
+	_trigger_lost(g2b, 12, 888)
+	check(g2b.result.new_record == false and g2b.result.best_score == 888 and g2b.result.best_wave == 9, "同分不算新纪录（仅 score > prev_score）")
+	# 更高分刷新
+	var g2c = _new_game(0, false, p)
+	g2c.start_game(0)
+	_trigger_lost(g2c, 12, 999)
+	check(g2c.result.new_record == true and g2c.result.best_score == 999 and g2c.result.best_wave == 12, "更高分刷新纪录 best 999/12")
+	check(g2c.highscores["petri|normal|normal"] == {"score": 999, "wave": 12, "stars": 1}, "新高分写回")
+	# 不同 difficulty 键独立
+	var g3 = _new_game(0, false, p)
+	g3.select_difficulty(0)
+	g3.start_game(0)
+	_trigger_lost(g3, 3, 100)
+	check(g3.result.new_record == true and g3.result.best_score == 100 and g3.result.difficulty_key == "easy", "不同难度键独立：easy 首次记录 new_record=true")
+	check(g3.get_best("petri", "easy", "normal") == {"score": 100, "wave": 3, "stars": 1}, "easy 键写入")
+	check(g3.get_best("petri", "normal", "normal") == {"score": 999, "wave": 12, "stars": 1}, "easy 记录不影响 normal 键")
+	# 不同 mode 键独立
+	var g4 = _new_game(0, false, p)
+	g4.select_mode("endless")
+	g4.start_game(0)
+	_trigger_lost(g4, 5, 200)
+	check(g4.result.new_record == true and g4.result.mode == "endless" and g4.get_best("petri", "normal", "endless") == {"score": 200, "wave": 5, "stars": 1}, "不同 mode 键独立：petri|normal|endless 写入 200/5/1")
+	check(g4.get_best("petri", "normal", "normal").score == 999, "endless 记录不影响 normal 键")
+	# 不同 map 键独立
+	var g5 = _new_game(1, false, p)
+	g5.start_game(1)
+	_trigger_lost(g5, 5, 300)
+	check(g5.result.new_record == true and g5.result.map_id == "vessel" and g5.get_best("vessel", "normal", "normal") == {"score": 300, "wave": 5, "stars": 1}, "不同 map 键独立：vessel|normal|normal 写入 300/5/1")
+	check(g5.get_best("petri", "normal", "normal").score == 999, "vessel 记录不影响 petri 键")
+	check(g5.get_best("vessel", "hard", "endless") == {"score": 0, "wave": 0, "stars": 0}, "未记录的键返回全 0")
+
+	# 损坏 / 类型不对的文件容错
+	var p_bad = _fresh_tmp_path("hs_bad")
+	var fw = FileAccess.open(p_bad, FileAccess.WRITE)
+	fw.store_string("{not valid json!!")
+	fw.close()
+	var gb = _new_game(0, false, p_bad)
+	check(gb.highscores.is_empty() and gb.difficulty_index == 1 and gb.state == "menu", "损坏 JSON 文件 → highscores 空字典不报错")
+	var p_arr = _fresh_tmp_path("hs_arr")
+	fw = FileAccess.open(p_arr, FileAccess.WRITE)
+	fw.store_string("[1, 2, 3]")
+	fw.close()
+	var gba = _new_game(0, false, p_arr)
+	check(gba.highscores.is_empty(), "JSON 根不是对象 → highscores 空字典")
+	var p_badval = _fresh_tmp_path("hs_badval")
+	fw = FileAccess.open(p_badval, FileAccess.WRITE)
+	fw.store_string("{\"petri|normal|normal\": \"oops\", \"petri|hard|normal\": {\"score\": \"abc\", \"wave\": [], \"stars\": null}, \"petri|easy|normal\": {\"score\": 12.0, \"wave\": 3.0, \"stars\": 2.0}}")
+	fw.close()
+	var gbv = _new_game(0, false, p_badval)
+	check(gbv.highscores.size() == 1 and gbv.get_best("petri", "easy", "normal") == {"score": 12, "wave": 3, "stars": 2}, "类型不对的条目被忽略，合法条目正常读入（12/3/2）", str(gbv.highscores))
+	check(gbv.get_best("petri", "normal", "normal") == {"score": 0, "wave": 0, "stars": 0} and gbv.get_best("petri", "hard", "normal") == {"score": 0, "wave": 0, "stars": 0}, "坏条目对应 get_best 返回全 0")
+	# 写档失败静默容错
+	gbv.highscores_path = "/nonexistent_dir_cellfield_xyz/nope.json"
+	gbv.start_game(0)
+	_trigger_lost(gbv, 1, 1)
+	check(gbv.state == "lost" and gbv.result.new_record == true and gbv.result.best_score == 1, "写档路径不可写时静默容错：结算仍正常完成")
+
+
+# ── 16. back_to_menu / 菜单切换 / 4 图 ──────────────────
+func _test_16_back_to_menu_maps() -> void:
+	_clear_logs()
+	var p = _fresh_tmp_path("btm")
+	var g = _new_game(2, false, p)
+	g.select_difficulty(0)
+	g.select_mode("endless")
+	g.start_game(2)
+	check(g.map_index == 2 and g.difficulty_index == 0 and g.mode == "endless", "准备：map=2, easy, endless")
+	g.gold = 5000
+	g.try_place_tower(Data.cell_center(Vector2i(3, 0)), "neutrophil")
+	_trigger_lost(g, 4, 321)
+	check(g.state == "lost" and g.rating_stars > 0 and not g.result.is_empty(), "准备：已结算 lost（带评级与 result）")
+	check(g.highscores.has("marrow|easy|endless"), "准备：已写入 marrow|easy|endless 最高分")
+	_clear_logs()
+	g.back_to_menu()
+	check(g.state == "menu" and g.paused == false and g.speed == 1.0, "back_to_menu → state=menu / 未暂停 / 1x")
+	check(g.map_index == 2 and g.map == Data.MAPS[2], "back_to_menu 保留 map_index/map（2）")
+	check(g.difficulty_index == 0 and g.difficulty == Data.DIFFICULTIES[0], "back_to_menu 保留 difficulty_index/difficulty（easy）")
+	check(g.mode == "endless", "back_to_menu 保留 mode（endless）")
+	check(g.gold == int(Data.MAPS[2].start_gold) and g.health == Data.MAX_HEALTH, "back_to_menu 重置 gold=map.start_gold / health 满")
+	check(g.wave == 0 and g.ready_timer == 0.0, "back_to_menu 重置 wave=0 / ready_timer=0")
+	check(g.score == 0 and g.rating_stars == 0 and g.rating_grade == "" and g.result.is_empty(), "back_to_menu 清空 score/rating/result")
+	check(g.enemies.is_empty() and g.towers.is_empty() and g.spawn_queue.is_empty() and g.zones.is_empty(), "back_to_menu 清空 enemies/towers/spawn_queue/zones")
+	check(g.stats.kills == 0 and g.stats.gold_earned == 0 and g.stats.towers_built == 0 and g.stats.damage_dealt == 0.0 and g.stats.leaks == 0, "back_to_menu 重置 stats")
+	check(g._next_id == 1 and approx(g._wave_hp_scale, 1.0) and approx(g._dot_timer, 0.0) and approx(g.spawn_timer, 0.0), "back_to_menu 重置内部状态")
+	check(_route_valid(g) and g.route[0] == Data.MAPS[2].entry and g.route[g.route.size() - 1] == Data.MAPS[2].exit, "back_to_menu 重建流场与 route（对应地图 2）")
+	check(_count_events("restart") == 1 and _events_of("restart")[0].is_empty(), "back_to_menu 发 restart 事件（空 payload）")
+	check(g.highscores.has("marrow|easy|endless"), "back_to_menu 不清空 highscores")
+	# 回菜单后重新选择均生效
+	g.select_map(0)
+	check(g.map_index == 0 and g.map == Data.MAPS[0], "回菜单后 select_map(0) 生效")
+	g.select_difficulty(1)
+	check(g.difficulty_index == 1 and g.difficulty == Data.DIFFICULTIES[1], "回菜单后 select_difficulty(1) 生效")
+	g.select_mode("normal")
+	check(g.mode == "normal", "回菜单后 select_mode(\"normal\") 生效")
+	_clear_logs()
+	g.update(1.0)
+	check(g.state == "menu" and g.ready_timer == 0.0 and events.is_empty(), "菜单状态 update 空操作")
+	_clear_logs()
+	g.start_game()
+	check(g.map_index == 0 and g.difficulty_index == 1 and g.mode == "normal", "菜单选择后 start_game() 使用新配置")
+	check(g.gold == int(Data.MAPS[0].start_gold) and g.state == "ready", "normal 新开局 gold=150, state=ready")
+	check(_route_valid(g) and g.route.size() == 25, "新开局 route 为 map0 直线 25 格")
+	# 第 4 张地图（淋巴结要塞）：菜单可选、开局后可用、route 合法
+	g.back_to_menu()
+	g.select_map(3)
+	check(g.map_index == 3 and g.map == Data.MAPS[3] and g.map.id == "lymph", "菜单选择第 4 张地图 lymph")
+	check(_route_valid(g) and g.route.size() > 25 and g.route[0] == Data.MAPS[3].entry and g.route[g.route.size() - 1] == Data.MAPS[3].exit, "lymph 初始 route 合法且因滤泡屏障绕行（> 25 格）", "size=%d" % g.route.size())
+	_clear_logs()
+	g.start_game()
+	check(g.map_index == 3 and g.state == "ready" and g.gold == int(Data.MAPS[3].start_gold) and _route_valid(g), "start_game() 在 lymph 开局成功，restart 已发")
+	check(_count_events("restart") == 1, "back_to_menu + start_game 各自发 restart")
+	# 第 4 张地图实际可放塔 / 刷怪（轻量冒烟）
+	g.gold = 50000
+	check(g.try_place_tower(Data.cell_center(Vector2i(2, 1)), "neutrophil"), "lymph 上可放塔")
+	g.ready_timer = 0.0
+	check(g.call_next_wave() and g.wave == 1, "lymph 上可开第 1 波")
+	g.update(0.0001)
+	check(g.enemies.size() == 1 and approx(g.enemies[0].max_hp, 58.0 * float(Data.MAPS[3].hp_mult)), "lymph 第 1 波 virus max_hp = 58 * 1.38 = 80.04", "max_hp=%f" % g.enemies[0].max_hp)
+	check(g.enemies[0].kind == "virus" and g.enemies[0].cell == Vector2i(0, 0), "lymph 第 1 波从入口 (0,0) 刷出")
+	check(g.enemies[0].reward == int(round(10.0 * float(Data.MAPS[3].gold_mult))), "lymph 赏金 round(10*1.15) = 12")

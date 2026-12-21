@@ -1,0 +1,3151 @@
+extends Node2D
+## 细胞阵地 v2 —— 战场渲染器（纯程序化绘制，不依赖任何外部图片素材）。
+## 迷宫塔防：26×11 格网、3 张主题地图、障碍格、路线预览、持续区域、分支塔、敌人能力与状态。
+## 由 main.gd 实例化并每帧同步属性；只读取 game 的契约字段；对未知事件/缺省字段保持安全。
+
+const Data := preload("res://scripts/data.gd")
+const PALETTE := Data.PALETTE
+
+# ── 接口契约（由 main 每帧设置）──────────────────────────
+var game
+var build_type: String = "neutrophil"
+var selected_tower: Dictionary = {}
+var mouse_pos: Vector2 = Vector2.ZERO
+var hover_enabled: bool = false
+
+# ── 常量 ──────────────────────────────────────────────────
+const VIEW_W := 1152.0
+const VIEW_H := 648.0
+const MAX_PARTICLES := 700
+const MAX_FLOATERS := 64
+const MAX_BEAMS := 64
+const MAX_RINGS := 64
+const FLASH_TIME := 0.12
+
+# ── 运行时状态 ────────────────────────────────────────────
+var _time: float = 0.0
+var _font: Font = null
+var _initialized: bool = false
+var _themes: Dictionary = {}
+var _grid_lines := PackedVector2Array()
+var _pill_box: StyleBoxFlat = null
+
+# 特效容器
+var _particles: Array = []
+var _beams: Array = []
+var _rings: Array = []
+var _floaters: Array = []
+var _tower_mem: Dictionary = {}
+var _enemy_dirs: Dictionary = {}
+
+# 屏幕震动 / 全屏提示
+var _shake := Vector2.ZERO
+var _shake_amp: float = 0.0
+var _shake_dur: float = 0.0
+var _shake_t: float = 0.0
+var _alarm_t: float = 0.0
+var _hurt_t: float = 0.0
+var _pulse_t: float = 0.0
+var _pulse_col: Color = Color(0.35, 0.85, 0.95)
+var _won_t: float = 0.0
+var _fx_seq: int = 0
+
+
+func _ready() -> void:
+	_ensure_init()
+	set_process(true)
+	queue_redraw()
+
+
+# ══════════════════════════════════════════════════════════
+# 初始化 / 每帧更新
+# ══════════════════════════════════════════════════════════
+
+func _ensure_init() -> void:
+	if _initialized:
+		return
+	_initialized = true
+	_font = load("res://fonts/NotoSansSC.otf") as Font
+	if _font == null:
+		_font = ThemeDB.fallback_font
+	_build_grid()
+	_build_themes()
+	_pill_box = StyleBoxFlat.new()
+	_pill_box.bg_color = Color(0.03, 0.04, 0.07, 0.86)
+	_pill_box.border_color = Color(1.0, 0.4, 0.44, 0.6)
+	_pill_box.set_border_width_all(1)
+	_pill_box.set_corner_radius_all(6)
+	_pill_box.anti_aliasing = true
+
+
+func _build_grid() -> void:
+	var pts := PackedVector2Array()
+	var fx: float = Data.FIELD_ORIGIN.x
+	var fy: float = Data.FIELD_ORIGIN.y
+	var fw: float = float(Data.GRID_COLS) * Data.GRID
+	var fh: float = float(Data.GRID_ROWS) * Data.GRID
+	for c in range(Data.GRID_COLS + 1):
+		var x: float = fx + float(c) * Data.GRID + 0.5
+		pts.append(Vector2(x, fy))
+		pts.append(Vector2(x, fy + fh))
+	for r in range(Data.GRID_ROWS + 1):
+		var y: float = fy + float(r) * Data.GRID + 0.5
+		pts.append(Vector2(fx, y))
+		pts.append(Vector2(fx + fw, y))
+	_grid_lines = pts
+
+
+func _build_themes() -> void:
+	var rng := RandomNumberGenerator.new()
+
+	# ── petri：培养皿（深海军蓝 / 青）──
+	rng.seed = 20261218
+	var cols_p: Array = [
+		Color(0.35, 0.85, 0.95), Color(0.35, 0.95, 0.62), Color(0.72, 0.55, 1.0),
+		Color(1.0, 0.62, 0.45), Color(0.45, 0.75, 1.0),
+	]
+	var bp: Array = []
+	for i in range(48):
+		var big: bool = (i % 4 == 0)
+		bp.append({
+			"x": rng.randf_range(0.0, VIEW_W + 80.0), "y": rng.randf_range(0.0, VIEW_H + 80.0),
+			"r": rng.randf_range(10.0, 24.0) if big else rng.randf_range(1.8, 5.5),
+			"vx": rng.randf_range(-6.0, 6.0), "vy": rng.randf_range(-8.0, 4.0),
+			"a": rng.randf_range(0.022, 0.055) if big else rng.randf_range(0.07, 0.19),
+			"col": cols_p[i % cols_p.size()], "kind": "ring" if big else "dot",
+			"ph": rng.randf_range(0.0, TAU),
+		})
+	_themes["petri"] = {
+		"bg": Color(0.024, 0.055, 0.094), "bloom": Color(0.105, 0.225, 0.305),
+		"bokeh": bp, "rock": "agar", "decor": Color(0.45, 0.85, 0.95),
+	}
+
+	# ── vessel：血管迷宫（深绛红 / 酒红）──
+	rng.seed = 20261219
+	var cols_v: Array = [
+		Color(1.0, 0.35, 0.38), Color(1.0, 0.55, 0.55), Color(0.85, 0.22, 0.30),
+		Color(1.0, 0.66, 0.45), Color(0.72, 0.32, 0.52),
+	]
+	var bv: Array = []
+	for i in range(40):
+		var big: bool = (i % 3 == 0)
+		bv.append({
+			"x": rng.randf_range(0.0, VIEW_W + 80.0), "y": rng.randf_range(0.0, VIEW_H + 80.0),
+			"r": rng.randf_range(6.0, 14.0) if big else rng.randf_range(1.5, 4.0),
+			"vx": rng.randf_range(-12.0, 12.0), "vy": rng.randf_range(-7.0, 7.0),
+			"a": rng.randf_range(0.05, 0.10) if big else rng.randf_range(0.06, 0.15),
+			"col": cols_v[i % cols_v.size()], "kind": "rbc" if big else "dot",
+			"ph": rng.randf_range(0.0, TAU),
+		})
+	_themes["vessel"] = {
+		"bg": Color(0.070, 0.020, 0.032), "bloom": Color(0.300, 0.095, 0.120),
+		"bokeh": bv, "rock": "clot", "decor": Color(0.95, 0.42, 0.45),
+	}
+
+	# ── marrow：骨髓禁区（深紫褐 / 暗琥珀）──
+	rng.seed = 20261220
+	var cols_m: Array = [
+		Color(1.0, 0.80, 0.42), Color(1.0, 0.66, 0.28), Color(0.74, 0.54, 0.86),
+		Color(1.0, 0.92, 0.70), Color(0.85, 0.60, 0.34),
+	]
+	var bm: Array = []
+	for i in range(48):
+		var big: bool = (i % 4 == 0)
+		bm.append({
+			"x": rng.randf_range(0.0, VIEW_W + 80.0), "y": rng.randf_range(0.0, VIEW_H + 80.0),
+			"r": rng.randf_range(6.0, 18.0) if big else rng.randf_range(1.2, 3.6),
+			"vx": rng.randf_range(-5.0, 5.0), "vy": rng.randf_range(-9.0, 2.0),
+			"a": rng.randf_range(0.04, 0.085) if big else rng.randf_range(0.08, 0.22),
+			"col": cols_m[i % cols_m.size()], "kind": "droplet" if big else "dot",
+			"ph": rng.randf_range(0.0, TAU),
+		})
+	_themes["marrow"] = {
+		"bg": Color(0.072, 0.050, 0.056), "bloom": Color(0.275, 0.185, 0.130),
+		"bokeh": bm, "rock": "bone", "decor": Color(1.0, 0.78, 0.42),
+	}
+
+	# ── lymph：淋巴结要塞（深翠绿 / 墨绿青）──
+	rng.seed = 20261221
+	var cols_l: Array = [
+		Color(0.45, 0.95, 0.68), Color(0.62, 1.0, 0.82), Color(0.35, 0.85, 0.78),
+		Color(0.85, 1.0, 0.60), Color(0.55, 0.90, 0.95),
+	]
+	var bl: Array = []
+	for i in range(46):
+		var big: bool = (i % 3 == 0)
+		bl.append({
+			"x": rng.randf_range(0.0, VIEW_W + 80.0), "y": rng.randf_range(0.0, VIEW_H + 80.0),
+			"r": rng.randf_range(7.0, 15.0) if big else rng.randf_range(1.5, 4.2),
+			"vx": rng.randf_range(-7.0, 7.0), "vy": rng.randf_range(-8.0, 3.0),
+			"a": rng.randf_range(0.045, 0.09) if big else rng.randf_range(0.06, 0.16),
+			"col": cols_l[i % cols_l.size()], "kind": "lymphocyte" if big else "dot",
+			"ph": rng.randf_range(0.0, TAU),
+		})
+	_themes["lymph"] = {
+		"bg": Color(0.012, 0.050, 0.038), "bloom": Color(0.068, 0.230, 0.165),
+		"bokeh": bl, "rock": "follicle", "decor": Color(0.42, 0.95, 0.66),
+	}
+
+
+func _process(delta: float) -> void:
+	_ensure_init()
+	var dt: float = clampf(delta, 0.0, 0.05)
+	_time += dt
+
+	# 粒子
+	for i in range(_particles.size() - 1, -1, -1):
+		var p: Dictionary = _particles[i]
+		var lf: float = float(p["life"]) - dt
+		if lf <= 0.0:
+			_particles.remove_at(i)
+			continue
+		p["life"] = lf
+		var v: Vector2 = p["v"]
+		v.y += float(p["grav"]) * dt
+		v *= maxf(0.0, 1.0 - float(p["damp"]) * dt)
+		p["v"] = v
+		var pp: Vector2 = p["p"]
+		p["p"] = pp + v * dt
+
+	# 冲刺敌人的拖尾粒子
+	if game != null and _particles.size() < MAX_PARTICLES:
+		var en = game.enemies
+		if en is Array:
+			for e in en:
+				if not (e is Dictionary):
+					continue
+				if float(e.get("sprint_timer", 0.0)) > 0.0 and randf() < dt * 22.0:
+					var ep: Vector2 = e.get("pos", Vector2.ZERO)
+					var eid: int = int(e.get("id", 0))
+					var ed = _enemy_dirs.get(eid, Vector2.RIGHT)
+					var back: Vector2 = -(ed if ed is Vector2 else Vector2.RIGHT)
+					var side := Vector2(-back.y, back.x) * randf_range(-14.0, 14.0)
+					var lf2: float = randf_range(0.16, 0.3)
+					_particles.append({
+						"p": ep + side + Vector2(randf_range(-3.0, 3.0), randf_range(-3.0, 3.0)),
+						"v": back * randf_range(50.0, 110.0) + side * 2.0,
+						"life": lf2, "max": lf2,
+						"size": randf_range(1.6, 2.8),
+						"col": Color(1.0, 0.88, 0.45),
+						"grav": 0.0, "damp": 2.2, "streak": true,
+					})
+
+	# 光束
+	for i in range(_beams.size() - 1, -1, -1):
+		var b: Dictionary = _beams[i]
+		var bt: float = float(b["t"]) + dt
+		b["t"] = bt
+		if bt >= float(b["dur"]):
+			_beams.remove_at(i)
+
+	# 光环
+	for i in range(_rings.size() - 1, -1, -1):
+		var rg: Dictionary = _rings[i]
+		var rt: float = float(rg["t"]) + dt
+		rg["t"] = rt
+		if rt >= float(rg["dur"]):
+			_rings.remove_at(i)
+
+	# 飘字
+	for i in range(_floaters.size() - 1, -1, -1):
+		var f: Dictionary = _floaters[i]
+		var ft: float = float(f["t"]) + dt
+		if ft >= float(f["dur"]):
+			_floaters.remove_at(i)
+			continue
+		f["t"] = ft
+		var fv: Vector2 = f["v"]
+		fv.y += 26.0 * dt
+		fv.x *= maxf(0.0, 1.0 - 1.5 * dt)
+		f["v"] = fv
+		var fp: Vector2 = f["pos"]
+		f["pos"] = fp + fv * dt
+
+	# 塔升级动画计时
+	if not _tower_mem.is_empty():
+		for key in _tower_mem.keys():
+			var m: Dictionary = _tower_mem[key]
+			var up: float = float(m.get("up", 0.0)) - dt
+			if up <= 0.0:
+				_tower_mem.erase(key)
+			else:
+				m["up"] = up
+
+	# 敌人朝向记忆防膨胀
+	if _enemy_dirs.size() > 400:
+		_enemy_dirs.clear()
+
+	# 屏幕效果计时
+	_shake_t += dt
+	if _alarm_t > 0.0:
+		_alarm_t = maxf(0.0, _alarm_t - dt)
+	if _hurt_t > 0.0:
+		_hurt_t = maxf(0.0, _hurt_t - dt)
+	if _pulse_t > 0.0:
+		_pulse_t = maxf(0.0, _pulse_t - dt)
+	if _won_t > 0.0:
+		_won_t = maxf(0.0, _won_t - dt)
+	queue_redraw()
+
+
+# ══════════════════════════════════════════════════════════
+# 事件入口
+# ══════════════════════════════════════════════════════════
+
+func on_event(kind: String, data: Dictionary) -> void:
+	_ensure_init()
+	if data == null:
+		data = {}
+	match kind:
+		"shot":
+			_event_shot(data)
+		"splash":
+			var pos: Vector2 = data.get("pos", Vector2.ZERO)
+			var radius: float = float(data.get("radius", 58.0))
+			var branch: String = str(data.get("branch", ""))
+			var col: Color = data.get("color", Color(1.0, 0.62, 0.25))
+			match branch:
+				"pool":
+					var acid := Color(0.68, 0.95, 0.28)
+					_add_ring(pos, 8.0, radius, acid, 0.36, 5.5, "splash")
+					_add_ring(pos, 4.0, radius * 0.8, acid.lightened(0.3), 0.26, 3.0, "fill")
+					_spawn_burst(pos, acid, 12, 60.0, 190.0, 1.8, 4.0, 0.28, 0.55, true, 160.0, 1.8)
+					_spawn_burst(pos, acid.lightened(0.35), 5, 30.0, 110.0, 1.4, 2.8, 0.22, 0.45, false, 100.0, 2.0)
+				"toxin":
+					var tc := Color(0.78, 0.96, 0.38)
+					_add_ring(pos, 10.0, radius, tc, 0.55, 4.0, "toxin")
+					_add_ring(pos, 4.0, radius * 0.7, tc.lightened(0.2), 0.35, 2.5, "fill")
+					_spawn_burst(pos, tc, 14, 20.0, 80.0, 3.0, 6.5, 0.45, 0.9, false, -30.0, 1.2)
+					_spawn_burst(pos, tc.lightened(0.3), 6, 40.0, 120.0, 1.4, 2.6, 0.25, 0.5, false, 0.0, 1.6)
+				_:
+					_add_ring(pos, 8.0, radius, col, 0.34, 6.0, "splash")
+					_add_ring(pos, 4.0, radius * 0.8, col.lightened(0.35), 0.24, 3.0, "fill")
+					_spawn_burst(pos, col, 10, 50.0, 170.0, 1.6, 3.6, 0.22, 0.5, false, 60.0, 2.0)
+					_spawn_burst(pos, col.lightened(0.4), 4, 30.0, 100.0, 1.2, 2.4, 0.2, 0.4, false, 40.0, 2.0)
+		"hit":
+			var pos: Vector2 = data.get("pos", Vector2.ZERO)
+			var amount: float = float(data.get("amount", 0.0))
+			var col: Color = data.get("color", Color(1.0, 0.95, 0.85))
+			if not (col is Color):
+				col = Color(1.0, 0.95, 0.85)
+			var txt: String = str(int(round(amount)))
+			var big: bool = amount >= 40.0
+			var c: Color = col.lerp(Color(1.0, 1.0, 1.0), 0.35)
+			_add_floater(pos + Vector2(randf_range(-7.0, 7.0), -6.0), txt, c, 22 if big else 16, 0.62, -36.0, randf_range(-10.0, 10.0))
+			_spawn_burst(pos, c, 2, 30.0, 90.0, 1.0, 2.2, 0.12, 0.24, true, 0.0, 2.0)
+		"kill":
+			_event_kill(data)
+		"leak":
+			var leak: int = int(data.get("leak", 1))
+			_add_shake(5.0, 0.25)
+			_hurt_t = maxf(_hurt_t, 0.3)
+			var op: Vector2 = _exit_center(_get_map())
+			_add_ring(op, 10.0, 52.0, Color(1.0, 0.32, 0.36), 0.4, 6.0, "ring")
+			_add_ring(op, 5.0, 34.0, Color(1.0, 0.8, 0.8), 0.25, 3.0, "fill")
+			_spawn_burst(op, Color(1.0, 0.3, 0.35), 16, 60.0, 220.0, 2.0, 4.5, 0.3, 0.6, true, 40.0, 2.0)
+			_add_floater(op + Vector2(-4.0, -36.0), "-%d" % leak, Color(1.0, 0.38, 0.42), 22, 0.9, -40.0, 0.0)
+		"shield_break":
+			var pos: Vector2 = data.get("pos", Vector2.ZERO)
+			_add_ring(pos, 8.0, 40.0, Color(0.45, 0.88, 1.0), 0.36, 4.0, "shield")
+			_add_ring(pos, 4.0, 26.0, Color(0.86, 0.98, 1.0), 0.26, 2.5, "ring")
+			_spawn_burst(pos, Color(0.55, 0.92, 1.0), 16, 70.0, 220.0, 1.8, 3.8, 0.25, 0.5, true, 40.0, 1.8)
+			_spawn_burst(pos, Color(0.90, 0.99, 1.0), 8, 40.0, 140.0, 1.4, 2.6, 0.2, 0.4, false, 20.0, 2.0)
+		"split":
+			var pos: Vector2 = data.get("pos", Vector2.ZERO)
+			var col: Color = Color(0.30, 0.90, 0.66)
+			_add_ring(pos + Vector2(-7.0, -1.5), 4.0, 26.0, col, 0.38, 2.6, "split")
+			_add_ring(pos + Vector2(7.0, 1.5), 4.0, 24.0, col.lightened(0.3), 0.34, 2.2, "split")
+			_spawn_burst(pos, col, 8, 40.0, 130.0, 1.6, 3.2, 0.25, 0.5, false, 20.0, 2.0)
+			_spawn_burst(pos, col.lightened(0.4), 5, 25.0, 90.0, 2.0, 4.0, 0.22, 0.45, false, -20.0, 1.6)
+		"boss_skill":
+			_event_boss_skill(data)
+		"place":
+			var pos: Vector2 = data.get("pos", Vector2.ZERO)
+			var type_key: String = str(data.get("type", "neutrophil"))
+			var td: Dictionary = Data.TOWERS.get(type_key, {})
+			var col: Color = td.get("color", Color(0.4, 0.85, 1.0))
+			var accent: Color = td.get("accent", Color(0.85, 0.96, 1.0))
+			_add_ring(pos, 8.0, 44.0, col, 0.5, 4.0, "ring")
+			_add_ring(pos, 4.0, 30.0, accent, 0.35, 2.5, "ring")
+			_spawn_burst(pos, col, 10, 40.0, 140.0, 1.5, 3.2, 0.3, 0.6, false, -20.0, 2.0)
+			_spawn_burst(pos, accent, 5, 30.0, 100.0, 1.2, 2.4, 0.25, 0.5, false, -30.0, 2.0)
+		"upgrade":
+			var pos: Vector2 = data.get("pos", Vector2.ZERO)
+			var type_key: String = str(data.get("type", "neutrophil"))
+			var level: int = int(data.get("level", 1))
+			var branch: String = str(data.get("branch", ""))
+			var bcol: Color = _branch_color(type_key, branch)
+			_add_ring(pos, 12.0, 46.0, PALETTE.gold, 0.55, 4.5, "ring")
+			_add_ring(pos, 8.0, 36.0, bcol, 0.45, 3.0, "ring")
+			_spawn_burst(pos, PALETTE.gold, 10, 30.0, 110.0, 1.5, 3.2, 0.4, 0.8, false, -90.0, 1.2)
+			_spawn_burst(pos, bcol, 8, 20.0, 80.0, 1.2, 2.4, 0.35, 0.7, false, -70.0, 1.2)
+			_add_floater(pos + Vector2(0.0, -30.0), "Lv.%d" % level, PALETTE.gold, 17, 0.8, -32.0, 0.0)
+			if game != null and game.towers is Array:
+				for tw in game.towers:
+					if tw is Dictionary:
+						var tp: Vector2 = tw.get("pos", Vector2.INF)
+						if tp.distance_to(pos) < 3.0:
+							_tower_mem[int(tw.get("id", -1))] = {"up": 0.7, "col": bcol}
+							break
+		"sell":
+			var pos: Vector2 = data.get("pos", Vector2.ZERO)
+			var type_key: String = str(data.get("type", "neutrophil"))
+			var refund: int = int(data.get("refund", 0))
+			var td: Dictionary = Data.TOWERS.get(type_key, {})
+			var col: Color = td.get("color", Color(0.6, 0.8, 1.0))
+			_add_ring(pos, 8.0, 40.0, col, 0.4, 3.5, "ring")
+			_spawn_burst(pos, col, 12, 40.0, 150.0, 1.5, 3.4, 0.3, 0.6, false, -10.0, 2.2)
+			_spawn_burst(pos, PALETTE.gold, 6, 30.0, 110.0, 1.4, 2.8, 0.3, 0.55, false, -30.0, 2.0)
+			_add_floater(pos + Vector2(0.0, -22.0), "+%d" % refund, PALETTE.gold, 17, 0.8, -36.0, 0.0)
+		"wave_start":
+			_pulse_t = 0.55
+			_pulse_col = Color(0.35, 0.85, 0.95)
+		"early_bonus":
+			var amount: int = int(data.get("amount", 0))
+			_add_floater(Vector2(576.0, 96.0), "+%d 金" % amount, PALETTE.gold, 20, 1.0, -26.0, 0.0)
+		"boss_spawn":
+			var map: Dictionary = _get_map()
+			var ec: Vector2 = _entry_center(map)
+			var dp: Vector2 = data.get("pos", ec)
+			if dp.x >= 0.0 and dp.x <= VIEW_W and dp.y >= Data.FIELD_TOP and dp.y <= Data.FIELD_BOTTOM:
+				ec = dp
+			_alarm_t = 0.95
+			_add_shake(4.5, 0.28)
+			_add_ring(ec, 10.0, 50.0, Color(1.0, 0.28, 0.32), 0.55, 5.5, "ring")
+			_add_ring(ec, 8.0, 74.0, Color(1.0, 0.52, 0.40), 0.75, 3.6, "ring")
+			_add_ring(ec, 6.0, 98.0, Color(1.0, 0.82, 0.42), 0.95, 2.6, "ring")
+			_add_ring(ec, 4.0, 40.0, Color(1.0, 0.84, 0.55), 0.36, 3.2, "fill")
+			_spawn_burst(ec, Color(1.0, 0.36, 0.28), 22, 70.0, 240.0, 2.0, 4.6, 0.35, 0.75, true, 50.0, 1.8)
+			_spawn_burst(ec, Color(1.0, 0.84, 0.42), 14, 40.0, 170.0, 1.8, 3.4, 0.40, 0.85, false, 30.0, 1.6)
+		"wave_clear":
+			_pulse_t = 0.45
+			_pulse_col = Color(0.45, 0.95, 0.72)
+			_add_ring(_exit_center(_get_map()), 16.0, 78.0, Color(0.45, 0.95, 0.72), 0.6, 3.0, "ring")
+		"won":
+			_won_t = 2.2
+			_add_shake(4.0, 0.3)
+			var op: Vector2 = _exit_center(_get_map())
+			_add_ring(op, 10.0, 96.0, Color(1.0, 0.85, 0.4), 0.9, 5.0, "ring")
+			_add_ring(op, 6.0, 64.0, Color(0.45, 0.95, 0.72), 0.7, 3.0, "ring")
+			_spawn_burst(op, PALETTE.gold, 26, 50.0, 200.0, 2.0, 4.5, 0.5, 1.1, false, -70.0, 1.2)
+			_spawn_burst(op, Color(0.45, 0.95, 0.72), 14, 40.0, 160.0, 1.6, 3.4, 0.45, 0.9, false, -50.0, 1.4)
+		"lost":
+			_add_shake(9.0, 0.45)
+			var op: Vector2 = _exit_center(_get_map())
+			_add_ring(op, 12.0, 104.0, Color(1.0, 0.25, 0.3), 0.8, 6.0, "ring")
+			_add_ring(op, 8.0, 64.0, Color(1.0, 0.6, 0.6), 0.5, 3.5, "ring")
+			_spawn_burst(op, Color(1.0, 0.28, 0.34), 34, 60.0, 260.0, 2.0, 5.5, 0.4, 1.0, true, 60.0, 1.8)
+			_spawn_burst(op, Color(0.25, 0.05, 0.08), 14, 30.0, 140.0, 2.0, 4.5, 0.4, 0.9, false, 50.0, 1.6)
+		"restart":
+			_reset_fx()
+		_:
+			pass
+
+
+func _event_shot(data: Dictionary) -> void:
+	var type_key: String = str(data.get("type", "neutrophil"))
+	var branch: String = str(data.get("branch", ""))
+	var shape: String = str(data.get("shape", "single"))
+	var from: Vector2 = data.get("from", Vector2.ZERO)
+	var targets_val = data.get("targets", [])
+	if not (targets_val is Array):
+		return
+	var targets: Array = targets_val
+	if targets.is_empty():
+		return
+	var col = data.get("color", Color(0.6, 0.9, 1.0))
+	if not (col is Color):
+		col = Color(0.6, 0.9, 1.0)
+	var dur: float = 0.14
+	match shape:
+		"single":
+			dur = 0.12
+		"laser":
+			dur = 0.13
+		"rail":
+			dur = 0.24
+		"chain":
+			dur = 0.24
+		"splash":
+			dur = 0.14
+		"sniper":
+			dur = 0.22
+		"cone":
+			dur = 0.20
+		_:
+			dur = 0.15
+	if shape == "rail":
+		_add_shake(2.4, 0.13)
+	if _beams.size() >= MAX_BEAMS:
+		_beams.pop_front()
+	_beams.append({
+		"type": type_key,
+		"branch": branch,
+		"shape": shape,
+		"from": from,
+		"targets": targets.duplicate(),
+		"col": col,
+		"t": 0.0,
+		"dur": dur,
+		"burst": int(data.get("burst", 1)),
+		"cone_deg": float(data.get("cone_deg", 60.0)),
+		"seed": _fx_seq,
+	})
+	_fx_seq += 1
+	var muzzle_col: Color = col
+	if shape == "splash":
+		if branch == "pool":
+			muzzle_col = Color(0.70, 0.95, 0.30)
+		elif branch == "toxin":
+			muzzle_col = Color(0.80, 0.96, 0.40)
+	elif shape == "cone":
+		if branch == "flame":
+			muzzle_col = Color(1.0, 0.58, 0.22)
+		elif branch == "frost":
+			muzzle_col = Color(0.68, 0.92, 1.0)
+	elif branch == "weaken":
+		muzzle_col = Color(1.0, 0.58, 0.84)
+	elif branch == "execute":
+		muzzle_col = Color(1.0, 0.42, 0.42)
+	if shape == "cone":
+		# 扇形喷吐：按方向在扇面中段撒出相应粒子
+		var tgt0 = targets[0]
+		var cdir := Vector2.RIGHT
+		var clen: float = 0.0
+		if tgt0 is Vector2:
+			var tv0: Vector2 = tgt0
+			var d0: Vector2 = tv0 - from
+			clen = d0.length()
+			if clen > 0.5:
+				cdir = d0 / clen
+		var midp: Vector2 = from + cdir * clen * 0.60
+		if branch == "flame":
+			_spawn_burst(midp, Color(1.0, 0.62, 0.24), 8, 20.0, 80.0, 1.6, 3.0, 0.35, 0.7, false, -70.0, 1.3)
+			_spawn_burst(midp, Color(1.0, 0.88, 0.45), 4, 15.0, 60.0, 1.2, 2.2, 0.25, 0.5, false, -50.0, 1.5)
+		elif branch == "frost":
+			_spawn_burst(midp, Color(0.78, 0.95, 1.0), 9, 20.0, 75.0, 1.6, 3.0, 0.4, 0.85, false, 22.0, 1.2)
+			_spawn_burst(midp, Color(1.0, 1.0, 1.0), 5, 10.0, 50.0, 1.2, 2.2, 0.3, 0.6, false, 10.0, 1.4)
+		else:
+			_spawn_burst(midp, col.lightened(0.25), 7, 30.0, 110.0, 1.6, 3.0, 0.25, 0.5, false, 10.0, 1.8)
+		_spawn_burst(from + cdir * 16.0, muzzle_col.lightened(0.25), 3, 30.0, 90.0, 1.2, 2.4, 0.14, 0.26, false, 0.0, 2.0)
+		return
+	_spawn_burst(from, muzzle_col.lightened(0.25), 2, 30.0, 90.0, 1.0, 2.2, 0.12, 0.22, false, 0.0, 2.0)
+
+
+func _event_kill(data: Dictionary) -> void:
+	var pos: Vector2 = data.get("pos", Vector2.ZERO)
+	var kind_name: String = str(data.get("kind", "virus"))
+	var reward: int = int(data.get("reward", 0))
+	var def: Dictionary = Data.ENEMIES.get(kind_name, {})
+	if def.is_empty():
+		def = Data.ENEMIES["boss"] if kind_name == "boss" else Data.ENEMIES["virus"]
+	var col = def.get("color", Color(1.0, 0.5, 0.5))
+	if not (col is Color):
+		col = Color(1.0, 0.5, 0.5)
+	var accent = def.get("accent", Color(1.0, 0.9, 0.9))
+	if not (accent is Color):
+		accent = Color(1.0, 0.9, 0.9)
+	var is_boss: bool = kind_name == "boss" or bool(def.get("is_boss", false))
+	var rad: float = float(def.get("radius", 12.0))
+	if is_boss:
+		# 首领击破：大型多环爆炸 + 金红碎片 + 强震屏 + 大字
+		_add_shake(9.0, 0.42)
+		_add_ring(pos, 10.0, 64.0, col, 0.50, 6.0, "ring")
+		_add_ring(pos, 14.0, 104.0, col, 0.68, 5.0, "ring")
+		_add_ring(pos, 8.0, 84.0, accent, 0.52, 3.6, "ring")
+		_add_ring(pos, 6.0, 56.0, Color(1.0, 0.92, 0.65), 0.36, 4.0, "fill")
+		_spawn_burst(pos, col, 34, 80.0, 300.0, 2.2, 5.6, 0.40, 0.95, true, 40.0, 1.8)
+		_spawn_burst(pos, accent, 22, 60.0, 230.0, 2.0, 5.0, 0.45, 1.05, false, 30.0, 1.6)
+		_spawn_burst(pos, Color(1.0, 0.95, 0.80), 12, 50.0, 190.0, 1.8, 3.4, 0.25, 0.55, true, 0.0, 2.0)
+		_add_floater(pos + Vector2(0.0, -26.0), "首领击破  +%d 金" % reward, PALETTE.gold, 24, 1.5, -30.0, 0.0)
+	else:
+		_spawn_burst(pos, col, 14, 45.0, 185.0, 1.6, 4.0, 0.28, 0.60, true, 40.0, 2.0)
+		_spawn_burst(pos, accent, 7, 30.0, 130.0, 1.2, 3.0, 0.22, 0.50, false, 30.0, 2.0)
+		_add_ring(pos, 6.0, rad * 2.5, col, 0.32, 3.0, "ring")
+		_add_ring(pos, 3.0, rad * 1.6, accent, 0.24, 2.0, "fill")
+		if kind_name == "splitter":
+			_add_ring(pos + Vector2(-7.0, -1.5), 4.0, 26.0, col, 0.38, 2.6, "split")
+			_add_ring(pos + Vector2(7.0, 1.5), 4.0, 24.0, accent, 0.34, 2.2, "split")
+		elif kind_name == "shield":
+			_add_ring(pos, 6.0, 32.0, Color(0.45, 0.88, 1.0), 0.32, 3.0, "shield")
+		elif kind_name == "aerosol":
+			_add_ring(pos, 4.0, 22.0, col, 0.26, 2.0, "ring")
+		elif kind_name == "phage":
+			_add_ring(pos, 5.0, 28.0, col, 0.30, 2.4, "ring")
+		_add_floater(pos + Vector2(0.0, -14.0), "+%d" % reward, PALETTE.gold, 15, 0.75, -34.0, 0.0)
+
+
+func _event_boss_skill(data: Dictionary) -> void:
+	var skill: String = str(data.get("skill", ""))
+	var pos: Vector2 = data.get("pos", Vector2.ZERO)
+	if pos == Vector2.ZERO:
+		pos = _exit_center(_get_map())
+	match skill:
+		"summon":
+			_add_ring(pos, 10.0, 76.0, Color(1.0, 0.44, 0.24), 0.62, 5.0, "ring")
+			_add_ring(pos, 6.0, 52.0, Color(1.0, 0.76, 0.36), 0.46, 3.2, "ring")
+			_add_ring(pos, 4.0, 34.0, Color(1.0, 0.86, 0.55), 0.30, 3.0, "fill")
+			_spawn_burst(pos, Color(1.0, 0.50, 0.25), 22, 50.0, 200.0, 2.0, 4.4, 0.35, 0.75, true, 30.0, 1.8)
+			_spawn_burst(pos, Color(1.0, 0.85, 0.45), 10, 30.0, 120.0, 1.6, 3.2, 0.30, 0.65, false, 10.0, 1.6)
+		"enrage":
+			_add_ring(pos, 14.0, 126.0, Color(1.0, 0.24, 0.22), 0.58, 6.5, "ring")
+			_add_ring(pos, 8.0, 80.0, Color(1.0, 0.52, 0.26), 0.44, 3.8, "ring")
+			_add_ring(pos, 6.0, 56.0, Color(1.0, 0.82, 0.45), 0.32, 3.4, "fill")
+			_add_shake(7.5, 0.34)
+			_alarm_t = maxf(_alarm_t, 0.65)
+			_spawn_burst(pos, Color(1.0, 0.32, 0.24), 28, 60.0, 250.0, 2.0, 4.8, 0.30, 0.68, true, 40.0, 1.8)
+			_spawn_burst(pos, Color(1.0, 0.62, 0.30), 12, 30.0, 140.0, 1.6, 3.2, 0.30, 0.62, false, 20.0, 1.8)
+		_:
+			pass
+
+
+func _reset_fx() -> void:
+	_particles.clear()
+	_beams.clear()
+	_rings.clear()
+	_floaters.clear()
+	_tower_mem.clear()
+	_enemy_dirs.clear()
+	_shake = Vector2.ZERO
+	_shake_amp = 0.0
+	_shake_dur = 0.0
+	_shake_t = 0.0
+	_alarm_t = 0.0
+	_hurt_t = 0.0
+	_pulse_t = 0.0
+	_won_t = 0.0
+	_fx_seq = 0
+
+
+func _add_shake(amp: float, dur: float) -> void:
+	var remaining: float = maxf(0.0, _shake_dur - _shake_t)
+	if remaining <= 0.02 or amp >= _shake_amp:
+		_shake_amp = amp
+		_shake_dur = dur
+		_shake_t = 0.0
+
+
+func _add_ring(pos: Vector2, r0: float, r1: float, col: Color, dur: float, width: float = 3.0, kind: String = "ring") -> void:
+	if _rings.size() >= MAX_RINGS:
+		_rings.pop_front()
+	_rings.append({
+		"pos": pos, "r0": r0, "r1": r1, "col": col,
+		"t": 0.0, "dur": maxf(dur, 0.05), "w": width, "kind": kind,
+	})
+
+
+func _add_floater(pos: Vector2, text: String, col: Color, size: int = 16, dur: float = 0.7, vy: float = -36.0, vx: float = 0.0) -> void:
+	if _floaters.size() >= MAX_FLOATERS:
+		_floaters.pop_front()
+	_floaters.append({
+		"pos": pos, "text": text, "col": col, "size": size,
+		"t": 0.0, "dur": maxf(dur, 0.1), "v": Vector2(vx, vy),
+	})
+
+
+func _spawn_burst(pos: Vector2, col: Color, count: int, spd_min: float, spd_max: float, size_min: float, size_max: float, life_min: float, life_max: float, streak: bool = false, gravity: float = 0.0, damp: float = 2.0) -> void:
+	if col.a <= 0.0:
+		col.a = 1.0
+	for _i in range(count):
+		if _particles.size() >= MAX_PARTICLES:
+			break
+		var ang: float = randf() * TAU
+		var spd: float = randf_range(spd_min, spd_max)
+		var lf: float = randf_range(life_min, life_max)
+		_particles.append({
+			"p": pos + Vector2(randf_range(-3.0, 3.0), randf_range(-3.0, 3.0)),
+			"v": Vector2(cos(ang), sin(ang)) * spd,
+			"life": lf, "max": lf,
+			"size": randf_range(size_min, size_max),
+			"col": col, "grav": gravity, "damp": damp, "streak": streak,
+		})
+
+
+func _branch_color(type_key: String, branch: String) -> Color:
+	match branch:
+		"burst":
+			return Color(0.55, 0.88, 1.0)
+		"laser":
+			return Color(0.55, 0.95, 1.0)
+		"pool":
+			return Color(0.72, 0.95, 0.32)
+		"toxin":
+			return Color(0.82, 0.96, 0.42)
+		"storm":
+			return Color(0.86, 0.62, 1.0)
+		"weaken":
+			return Color(1.0, 0.58, 0.84)
+		"execute":
+			return Color(1.0, 0.42, 0.42)
+		"rail":
+			return Color(0.62, 1.0, 0.86)
+		"flame":
+			return Color(1.0, 0.55, 0.22)
+		"frost":
+			return Color(0.62, 0.90, 1.0)
+		"empower":
+			return Color(1.0, 0.86, 0.42)
+		"haste":
+			return Color(0.42, 0.95, 0.66)
+	var td: Dictionary = Data.TOWERS.get(type_key, {})
+	var c = td.get("color", Color(0.6, 0.85, 1.0))
+	return c if c is Color else Color(0.6, 0.85, 1.0)
+
+
+# ══════════════════════════════════════════════════════════
+# 地图辅助
+# ══════════════════════════════════════════════════════════
+
+func _get_map() -> Dictionary:
+	if game != null:
+		var m = game.map
+		if m is Dictionary and not m.is_empty():
+			return m
+	if Data.MAPS.size() > 0:
+		return Data.MAPS[0]
+	return {}
+
+
+func _map_accent(map: Dictionary) -> Color:
+	var a = map.get("accent", PALETTE.accent)
+	return a if a is Color else PALETTE.accent
+
+
+func _map_cell(map: Dictionary, key: String, fallback: Vector2i) -> Vector2i:
+	var v = map.get(key, fallback)
+	var cell: Vector2i = fallback
+	if v is Vector2i:
+		cell = v
+	return Vector2i(clampi(cell.x, 0, Data.GRID_COLS - 1), clampi(cell.y, 0, Data.GRID_ROWS - 1))
+
+
+func _entry_center(map: Dictionary) -> Vector2:
+	return Data.cell_center(_map_cell(map, "entry", Vector2i(0, 5)))
+
+
+func _exit_center(map: Dictionary) -> Vector2:
+	return Data.cell_center(_map_cell(map, "exit", Vector2i(24, 5)))
+
+
+func _cell_hash(cell: Vector2i) -> int:
+	return absi((cell.x * 73856093) ^ (cell.y * 19349663) ^ 0x5bd1e995)
+
+
+func _hashf(h: int, salt: float) -> float:
+	return fposmod(sin(float(h % 9973) + salt * 12.9898) * 43758.5453, 1.0)
+
+
+# ══════════════════════════════════════════════════════════
+# 绘制主入口
+# ══════════════════════════════════════════════════════════
+
+func _draw() -> void:
+	if game == null:
+		return
+	_ensure_init()
+	_update_shake()
+	var state: String = str(game.state)
+	var map: Dictionary = _get_map()
+	var style: String = str(map.get("bg_style", "petri"))
+	var theme: Dictionary = _themes.get(style, _themes["petri"])
+	var accent: Color = _map_accent(map)
+
+	# ① 背景（不随震动）
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	_draw_background(theme, accent)
+
+	# ② 世界层（统一偏移震动）
+	draw_set_transform(_shake, 0.0, Vector2.ONE)
+	_draw_grid(accent)
+	_draw_blocked(map, str(theme.get("rock", "agar")), accent)
+	_draw_route(accent)
+	_draw_zones()
+	_draw_entry(map)
+	_draw_organ(map)
+	_draw_towers(state)
+	_draw_enemies()
+	_draw_rings()
+	_draw_beams()
+	_draw_particles()
+	_draw_floaters()
+
+	# ③ 屏幕层（不随震动）
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	_draw_preview(state)
+	_draw_overlays(state)
+
+
+func _update_shake() -> void:
+	_shake = Vector2.ZERO
+	if _shake_dur > 0.0 and _shake_t < _shake_dur:
+		var k: float = 1.0 - _shake_t / _shake_dur
+		var amp: float = _shake_amp * k * k
+		_shake = Vector2(
+			sin(_time * 137.0) * 0.7 + sin(_time * 211.0) * 0.3,
+			cos(_time * 163.0) * 0.7 + cos(_time * 97.0) * 0.3
+		) * amp
+
+
+func _set_local(pos: Vector2, rot: float, scl: Vector2) -> void:
+	draw_set_transform(pos + _shake, rot, scl)
+
+
+func _reset_local() -> void:
+	draw_set_transform(_shake, 0.0, Vector2.ONE)
+
+
+func _with_a(c: Color, a: float) -> Color:
+	return Color(c.r, c.g, c.b, clampf(a, 0.0, 1.0))
+
+
+# ══════════════════════════════════════════════════════════
+# 主题背景
+# ══════════════════════════════════════════════════════════
+
+func _draw_background(theme: Dictionary, accent: Color) -> void:
+	var bg: Color = theme.get("bg", PALETTE.bg)
+	var bloom: Color = theme.get("bloom", Color(0.105, 0.225, 0.305))
+	draw_rect(Rect2(0.0, 0.0, VIEW_W, VIEW_H), bg)
+
+	# 显微镜视野式径向光晕（8 层叠加近似渐变）
+	var center := Vector2(VIEW_W * 0.5, 310.0)
+	draw_circle(center, 800.0, _with_a(bloom, 0.12))
+	draw_circle(center, 660.0, _with_a(bloom, 0.12))
+	draw_circle(center, 530.0, _with_a(bloom, 0.12))
+	draw_circle(center, 420.0, _with_a(bloom, 0.12))
+	draw_circle(center, 325.0, _with_a(bloom, 0.12))
+	draw_circle(center, 240.0, _with_a(bloom, 0.12))
+
+	# 缓慢游走的柔和光团
+	var b1: Vector2 = center + Vector2(cos(_time * 0.11) * 280.0, sin(_time * 0.17) * 110.0)
+	var b2: Vector2 = center + Vector2(cos(_time * 0.13 + 2.1) * 310.0, sin(_time * 0.09 + 1.0) * 115.0)
+	draw_circle(b1, 180.0, _with_a(accent.lerp(bloom, 0.55), 0.032))
+	draw_circle(b2, 150.0, _with_a(bloom.lightened(0.28), 0.032))
+
+	# 主题纹理
+	match str(theme.get("rock", "agar")):
+		"clot":
+			_decor_vessel(theme)
+		"bone":
+			_decor_marrow(theme)
+		"follicle":
+			_decor_lymph(theme, accent)
+		_:
+			_decor_petri(accent)
+
+	# 景深光斑 / 微粒
+	for b in theme.get("bokeh", []):
+		var bx: float = fposmod(float(b["x"]) + _time * float(b["vx"]) + 40.0, VIEW_W + 80.0) - 40.0
+		var by: float = fposmod(float(b["y"]) + _time * float(b["vy"]) + 40.0, VIEW_H + 80.0) - 40.0
+		var p := Vector2(bx, by)
+		var col: Color = b["col"]
+		var rad: float = float(b["r"])
+		var a: float = float(b["a"]) * (0.75 + 0.25 * sin(_time * 0.7 + float(b["ph"])))
+		match str(b["kind"]):
+			"ring":
+				draw_circle(p, rad, Color(col.r, col.g, col.b, a * 0.55))
+				draw_arc(p, rad, 0.0, TAU, 20, Color(col.r, col.g, col.b, a * 1.5), 1.1, true)
+				draw_circle(p, rad * 0.24, Color(col.r, col.g, col.b, a * 1.6))
+			"rbc":
+				draw_circle(p, rad, Color(col.r, col.g, col.b, a * 0.95))
+				draw_circle(p, rad * 0.52, Color(col.r * 0.42, col.g * 0.30, col.b * 0.32, a * 0.95))
+				draw_arc(p, rad, 0.0, TAU, 16, Color(col.r, col.g, col.b, a * 1.6), 1.1, true)
+			"droplet":
+				draw_circle(p, rad, Color(col.r, col.g, col.b, a * 0.85))
+				draw_circle(p + Vector2(-rad * 0.3, -rad * 0.35), rad * 0.27, Color(1.0, 0.95, 0.80, a * 2.0))
+				draw_arc(p, rad, 0.0, TAU, 16, Color(col.r, col.g, col.b, a * 1.5), 1.0, true)
+			"lymphocyte":
+				draw_circle(p, rad, Color(col.r, col.g, col.b, a * 0.62))
+				draw_circle(p + Vector2(rad * 0.10, rad * 0.08), rad * 0.52, Color(col.r * 0.50, col.g * 0.70, col.b * 0.60, a * 1.60))
+				draw_circle(p + Vector2(-rad * 0.36, -rad * 0.38), rad * 0.2, Color(1.0, 1.0, 0.95, a * 1.7))
+			_:
+				draw_circle(p, rad, Color(col.r, col.g, col.b, a))
+
+
+func _decor_petri(accent: Color) -> void:
+	var center := Vector2(VIEW_W * 0.5, 306.0)
+	var ring_col: Color = accent.lerp(Color(0.35, 0.80, 0.90), 0.5)
+	# 视野同心圈
+	for i in range(5):
+		var rr: float = 112.0 + float(i) * 94.0 + sin(_time * 0.25 + float(i) * 1.3) * 10.0
+		var ra: float = 0.040 + 0.014 * sin(_time * 0.4 + float(i) * 0.9)
+		draw_arc(center, rr, 0.0, TAU, 48, Color(ring_col.r, ring_col.g, ring_col.b, ra), 1.3, true)
+	# 培养皿玻璃边缘高光弧（左上 / 右下）+ 刻度
+	var dish_c := Vector2(VIEW_W * 0.5, VIEW_H * 0.5)
+	var glass := Color(0.72, 0.94, 1.0)
+	draw_arc(dish_c, 600.0, 3.22, 3.82, 26, Color(glass.r, glass.g, glass.b, 0.10), 5.0, true)
+	draw_arc(dish_c, 600.0, 3.22, 3.82, 26, Color(1.0, 1.0, 1.0, 0.065), 1.6, true)
+	draw_arc(dish_c, 600.0, 0.24, 0.82, 26, Color(glass.r, glass.g, glass.b, 0.080), 4.0, true)
+	for i in range(6):
+		var a: float = lerpf(3.27, 3.77, float(i) / 5.0)
+		var dv := Vector2(cos(a), sin(a))
+		draw_line(dish_c + dv * 594.0, dish_c + dv * (604.0 + 7.0 * float(i % 2)), Color(glass.r, glass.g, glass.b, 0.10), 1.6, true)
+	# 冷凝水珠
+	var drops: Array = [
+		[Vector2(70.0, 96.0), 5.0], [Vector2(1084.0, 512.0), 6.2], [Vector2(984.0, 86.0), 4.0],
+		[Vector2(44.0, 504.0), 4.4], [Vector2(612.0, 560.0), 3.2], [Vector2(430.0, 42.0), 3.0],
+		[Vector2(1122.0, 188.0), 3.6],
+	]
+	for d in drops:
+		var dp: Vector2 = d[0]
+		var dr: float = float(d[1])
+		draw_circle(dp, dr, Color(0.70, 0.92, 1.0, 0.07))
+		draw_arc(dp, dr, 0.0, TAU, 12, Color(0.85, 0.98, 1.0, 0.22), 1.0, true)
+		draw_circle(dp + Vector2(-dr * 0.32, -dr * 0.34), dr * 0.26, Color(1.0, 1.0, 1.0, 0.32))
+	# 缓慢上浮的气泡
+	for i in range(4):
+		var bx: float = 120.0 + float(i) * 285.0 + sin(_time * 0.22 + float(i) * 1.9) * 18.0
+		var by: float = fposmod(VIEW_H - (_time * (9.0 + float(i) * 2.5) + float(i) * 97.0), VIEW_H + 40.0) - 20.0
+		var br: float = 3.5 + float(i % 2) * 2.0
+		draw_arc(Vector2(bx, by), br, 0.0, TAU, 12, Color(0.75, 0.94, 1.0, 0.16), 1.1, true)
+		draw_circle(Vector2(bx - br * 0.3, by - br * 0.3), br * 0.28, Color(1.0, 1.0, 1.0, 0.22))
+
+
+func _decor_vessel(theme: Dictionary) -> void:
+	var dc: Color = theme.get("decor", Color(0.95, 0.42, 0.45))
+	var wob: float = sin(_time * 0.18) * 14.0
+	var p1: PackedVector2Array = _bezier_pts(Vector2(-60.0, 150.0 + wob), Vector2(300.0, 20.0 + wob), Vector2(640.0, 200.0 + wob), 12)
+	var p2: PackedVector2Array = _bezier_pts(Vector2(420.0, 680.0 - wob), Vector2(760.0, 400.0 - wob), Vector2(1220.0, 470.0 - wob), 12)
+	var p3: PackedVector2Array = _bezier_pts(Vector2(880.0, -20.0), Vector2(1000.0, 160.0), Vector2(1150.0, 330.0), 10)
+	var p4: PackedVector2Array = _bezier_pts(Vector2(60.0, 560.0 + wob * 0.6), Vector2(360.0, 660.0 - wob * 0.6), Vector2(700.0, 590.0), 10)
+	for pts in [p1, p2, p3, p4]:
+		var pv: PackedVector2Array = pts
+		draw_polyline(pv, Color(dc.r, dc.g, dc.b, 0.042), 46.0, true)
+		draw_polyline(pv, Color(dc.r * 0.65, dc.g * 0.65, dc.b * 0.65, 0.080), 14.0, true)
+		draw_polyline(pv, Color(1.0, 0.78, 0.80, 0.060), 1.8, true)
+	# 血管壁弧形褶皱（半透明宽弧）
+	var wall_c := Vector2(VIEW_W * 0.5, VIEW_H * 0.5)
+	draw_arc(wall_c, 520.0, 2.55, 3.35, 30, Color(dc.r, dc.g, dc.b, 0.035), 30.0, true)
+	draw_arc(wall_c, 520.0, -0.55, 0.25, 30, Color(dc.r, dc.g, dc.b, 0.030), 26.0, true)
+	# 瓣膜状装饰（两处对合瓣叶）
+	var valves: Array = [[Vector2(336.0, 272.0), 26.0], [Vector2(792.0, 436.0), 30.0]]
+	for v in valves:
+		var vc: Vector2 = v[0]
+		var vs: float = float(v[1])
+		var top1: PackedVector2Array = _bezier_pts(vc + Vector2(-vs, 0.0), vc + Vector2(-vs * 0.25, -vs * 0.62), vc + Vector2(0.0, 0.0), 6)
+		var bot1: PackedVector2Array = _bezier_pts(vc + Vector2(-vs, 0.0), vc + Vector2(-vs * 0.25, vs * 0.62), vc + Vector2(0.0, 0.0), 6)
+		var top2: PackedVector2Array = _bezier_pts(vc + Vector2(vs, 0.0), vc + Vector2(vs * 0.25, -vs * 0.62), vc + Vector2(0.0, 0.0), 6)
+		var bot2: PackedVector2Array = _bezier_pts(vc + Vector2(vs, 0.0), vc + Vector2(vs * 0.25, vs * 0.62), vc + Vector2(0.0, 0.0), 6)
+		for lp in [top1, bot1, top2, bot2]:
+			var pv: PackedVector2Array = lp
+			draw_polyline(pv, Color(dc.r, dc.g, dc.b, 0.075), 2.6, true)
+			draw_polyline(pv, Color(1.0, 0.74, 0.76, 0.055), 1.2, true)
+		draw_line(vc + Vector2(0.0, -vs * 0.34), vc + Vector2(0.0, vs * 0.34), Color(0.10, 0.02, 0.03, 0.35), 2.0, true)
+
+
+func _decor_marrow(theme: Dictionary) -> void:
+	var dc: Color = theme.get("decor", Color(1.0, 0.78, 0.42))
+	var s1: float = _time * 0.15
+	var strands: Array = [
+		[Vector2(70.0, 86.0), Vector2(150.0, 132.0 + sin(s1) * 8.0), Vector2(255.0, 108.0)],
+		[Vector2(118.0, 470.0), Vector2(200.0, 452.0), Vector2(305.0, 488.0 + sin(s1 + 1.0) * 8.0)],
+		[Vector2(868.0, 92.0), Vector2(960.0, 140.0), Vector2(1088.0, 112.0 + sin(s1 + 2.0) * 8.0)],
+		[Vector2(812.0, 486.0), Vector2(900.0, 440.0), Vector2(1040.0, 492.0 + sin(s1 + 3.0) * 8.0)],
+		[Vector2(420.0, 82.0), Vector2(500.0, 118.0), Vector2(600.0, 86.0 + sin(s1 + 4.0) * 8.0)],
+		[Vector2(330.0, 330.0), Vector2(400.0, 380.0), Vector2(520.0, 356.0 + sin(s1 + 5.0) * 8.0)],
+		[Vector2(640.0, 560.0), Vector2(740.0, 500.0), Vector2(860.0, 548.0 + sin(s1 + 6.0) * 8.0)],
+	]
+	for st in strands:
+		var pts: PackedVector2Array = _bezier_pts(st[0], st[1], st[2], 8)
+		draw_polyline(pts, Color(dc.r, dc.g, dc.b, 0.048), 9.0, true)
+		draw_polyline(pts, Color(dc.r, dc.g, dc.b, 0.120), 1.6, true)
+	# 骨小梁小分支
+	var branches: Array = [
+		[Vector2(150.0, 105.0), Vector2(176.0, 74.0)],
+		[Vector2(200.0, 445.0), Vector2(228.0, 420.0)],
+		[Vector2(960.0, 138.0), Vector2(986.0, 168.0)],
+		[Vector2(900.0, 442.0), Vector2(922.0, 412.0)],
+		[Vector2(400.0, 380.0), Vector2(372.0, 408.0)],
+		[Vector2(400.0, 380.0), Vector2(436.0, 352.0)],
+		[Vector2(740.0, 500.0), Vector2(770.0, 468.0)],
+		[Vector2(740.0, 500.0), Vector2(704.0, 524.0)],
+	]
+	for br in branches:
+		draw_line(br[0], br[1], Color(dc.r, dc.g, dc.b, 0.095), 5.0, true)
+		draw_line(br[0], br[1], Color(dc.r, dc.g, dc.b, 0.15), 1.4, true)
+	# 脂肪滴高光 + 钙化微粒
+	var fat: Array = [[Vector2(540.0, 210.0), 22.0], [Vector2(210.0, 540.0), 16.0], [Vector2(1010.0, 330.0), 18.0]]
+	for f in fat:
+		var fp: Vector2 = f[0]
+		var fr: float = float(f[1]) + sin(s1 * 2.0 + fp.x * 0.01) * 1.5
+		draw_circle(fp, fr, Color(1.0, 0.86, 0.50, 0.045))
+		draw_arc(fp, fr, 0.0, TAU, 24, Color(1.0, 0.86, 0.50, 0.11), 1.5, true)
+		draw_circle(fp + Vector2(-fr * 0.34, -fr * 0.36), fr * 0.2, Color(1.0, 0.96, 0.80, 0.22))
+	for i in range(7):
+		var sp: Vector2 = Vector2(80.0 + float(i) * 165.0, 120.0 + float((i * 137) % 440))
+		draw_circle(sp, 1.6 + float(i % 2), Color(1.0, 0.86, 0.55, 0.13))
+
+
+func _decor_lymph(theme: Dictionary, accent: Color) -> void:
+	var dc: Color = accent.lerp(Color(0.55, 1.0, 0.80), 0.35)
+	# 被膜弧线（左上 / 右下）
+	var c := Vector2(VIEW_W * 0.5, VIEW_H * 0.5)
+	draw_arc(c, 600.0, 3.22, 3.82, 26, Color(dc.r, dc.g, dc.b, 0.085), 5.0, true)
+	draw_arc(c, 600.0, 3.22, 3.82, 26, Color(0.85, 1.0, 0.92, 0.055), 1.6, true)
+	draw_arc(c, 600.0, 0.24, 0.82, 26, Color(dc.r, dc.g, dc.b, 0.070), 4.0, true)
+	# 淋巴管纹路
+	var wob: float = sin(_time * 0.16) * 10.0
+	var l1: PackedVector2Array = _bezier_pts(Vector2(-40.0, 470.0 + wob), Vector2(300.0, 580.0 + wob), Vector2(640.0, 500.0 + wob), 10)
+	var l2: PackedVector2Array = _bezier_pts(Vector2(520.0, -20.0), Vector2(820.0, 90.0), Vector2(1200.0, 30.0 + wob), 10)
+	for lp in [l1, l2]:
+		var pv: PackedVector2Array = lp
+		draw_polyline(pv, Color(dc.r, dc.g, dc.b, 0.038), 34.0, true)
+		draw_polyline(pv, Color(dc.r, dc.g, dc.b, 0.080), 2.0, true)
+	# 滤泡同心环（3 组）
+	var foll: Array = [[Vector2(210.0, 190.0), 66.0], [Vector2(930.0, 430.0), 76.0], [Vector2(590.0, 112.0), 50.0]]
+	for fo in foll:
+		var fc: Vector2 = fo[0]
+		var fr: float = float(fo[1])
+		draw_circle(fc, fr, Color(dc.r, dc.g, dc.b, 0.028))
+		draw_arc(fc, fr, 0.0, TAU, 40, Color(dc.r, dc.g, dc.b, 0.065), 1.8, true)
+		draw_arc(fc, fr * 0.62, 0.0, TAU, 32, Color(dc.r, dc.g, dc.b, 0.048), 1.3, true)
+		draw_circle(fc + Vector2(-fr * 0.16, -fr * 0.18), fr * 0.11, Color(dc.r, dc.g, dc.b, 0.070))
+	# 输出淋巴管瓣膜短纹
+	for i in range(4):
+		var vx: float = 120.0 + float(i) * 270.0 + sin(_time * 0.2 + float(i)) * 12.0
+		var vy: float = 88.0 if (i % 2) == 0 else 548.0
+		draw_line(Vector2(vx - 14.0, vy + 5.0), Vector2(vx, vy), Color(dc.r, dc.g, dc.b, 0.11), 1.8, true)
+		draw_line(Vector2(vx + 14.0, vy + 5.0), Vector2(vx, vy), Color(dc.r, dc.g, dc.b, 0.11), 1.8, true)
+
+
+# ══════════════════════════════════════════════════════════
+# 格网 / 障碍 / 路线 / 区域
+# ══════════════════════════════════════════════════════════
+
+func _draw_grid(accent: Color) -> void:
+	var field := Rect2(Data.FIELD_ORIGIN, Vector2(float(Data.GRID_COLS) * Data.GRID, float(Data.GRID_ROWS) * Data.GRID))
+	draw_rect(field, Color(accent.r, accent.g, accent.b, 0.032))
+	# 极淡棋盘
+	var chk: Color = Color(accent.r * 0.7 + 0.15, accent.g * 0.7 + 0.15, accent.b * 0.7 + 0.15, 0.030)
+	for r in range(Data.GRID_ROWS):
+		for c in range(Data.GRID_COLS):
+			if (c + r) % 2 == 0:
+				draw_rect(Data.cell_rect(Vector2i(c, r)), chk)
+	# 细网格线
+	if _grid_lines.size() > 0:
+		draw_multiline(_grid_lines, Color(accent.r, accent.g, accent.b, 0.075), 1.0, true)
+	# 外框柔光
+	draw_rect(field.grow(3.0), Color(accent.r, accent.g, accent.b, 0.06), false, 3.0)
+	draw_rect(field, Color(accent.r, accent.g, accent.b, 0.20), false, 1.6)
+
+
+func _draw_blocked(map: Dictionary, rock: String, accent: Color) -> void:
+	var bl = map.get("blocked", [])
+	if not (bl is Array):
+		return
+	for c in bl:
+		if not (c is Vector2i):
+			continue
+		var cell: Vector2i = c
+		if not Data.cell_in_bounds(cell):
+			continue
+		var ctr: Vector2 = Data.cell_center(cell)
+		var h: int = _cell_hash(cell)
+		match rock:
+			"clot":
+				_block_vessel(ctr, h)
+			"bone":
+				_block_marrow(ctr, h)
+			"follicle":
+				_block_lymph(ctr, h)
+			_:
+				_block_petri(ctr, h, accent)
+
+
+func _block_petri(ctr: Vector2, h: int, accent: Color) -> void:
+	draw_circle(ctr + Vector2(1.5, 4.0), 19.0, Color(0.0, 0.02, 0.04, 0.30))
+	var s: float = 18.0
+	var r := Rect2(ctr.x - s, ctr.y - s, s * 2.0, s * 2.0)
+	var edge_col: Color = accent.lerp(Color(0.70, 0.94, 1.0), 0.55)
+	# 琼脂 / 玻璃质方糖
+	draw_rect(r, Color(0.52, 0.86, 0.96, 0.11))
+	draw_rect(Rect2(r.position.x, r.position.y, s * 2.0, s * 0.72), Color(0.78, 0.96, 1.0, 0.10))
+	draw_rect(Rect2(r.position.x + 3.0, r.position.y + 3.0, s * 2.0 - 6.0, 3.0), Color(0.85, 0.98, 1.0, 0.20))
+	draw_rect(r, Color(edge_col.r, edge_col.g, edge_col.b, 0.58), false, 1.8)
+	draw_rect(r.grow(-5.0), Color(0.80, 0.96, 1.0, 0.14), false, 1.2)
+	# 斜向高光
+	draw_line(ctr + Vector2(-11.0, -3.0), ctr + Vector2(-3.0, -11.0), Color(1.0, 1.0, 1.0, 0.55), 2.4, true)
+	draw_line(ctr + Vector2(-11.0, 2.5), ctr + Vector2(2.5, -11.0), Color(1.0, 1.0, 1.0, 0.28), 1.6, true)
+	# 内部气泡
+	var bx: float = -7.0 + _hashf(h, 1.0) * 14.0
+	var by: float = -4.0 + _hashf(h, 2.0) * 12.0
+	draw_circle(ctr + Vector2(bx, by), 3.2, Color(0.75, 0.95, 1.0, 0.16))
+	draw_arc(ctr + Vector2(bx, by), 3.2, 0.0, TAU, 12, Color(0.85, 0.98, 1.0, 0.48), 1.1, true)
+	draw_circle(ctr + Vector2(bx + 6.0, by - 5.0), 1.8, Color(0.85, 0.98, 1.0, 0.35))
+
+
+func _block_vessel(ctr: Vector2, h: int) -> void:
+	draw_circle(ctr + Vector2(1.5, 4.0), 19.0, Color(0.02, 0.0, 0.01, 0.36))
+	# 不规则血栓团块
+	var n: int = 10
+	var pts_out := PackedVector2Array()
+	var pts_in := PackedVector2Array()
+	var rot: float = _hashf(h, 1.0) * TAU
+	for i in range(n):
+		var a: float = rot + float(i) * TAU / float(n)
+		var rr: float = 17.0 + 2.4 * sin(a * 3.0 + float(h % 17)) + 1.4 * sin(a * 5.0 + float(h % 11))
+		var dv := Vector2(cos(a), sin(a))
+		pts_out.append(ctr + dv * rr)
+		pts_in.append(ctr + dv * (rr - 4.0))
+	draw_colored_polygon(pts_out, Color(0.16, 0.025, 0.045, 0.96))
+	draw_colored_polygon(pts_in, Color(0.42, 0.085, 0.120, 0.95))
+	# 纤维纹理
+	draw_arc(ctr + Vector2(-2.0, 1.0), 9.5, rot, rot + 2.4, 8, Color(0.13, 0.02, 0.04, 0.85), 2.2, true)
+	draw_arc(ctr + Vector2(3.0, -2.0), 6.0, rot + 2.6, rot + 4.9, 8, Color(0.13, 0.02, 0.04, 0.70), 1.8, true)
+	draw_circle(ctr + Vector2(-6.0, -7.0), 2.6, Color(1.0, 0.5, 0.52, 0.35))
+	draw_circle(ctr + Vector2(6.0, 5.0), 1.8, Color(1.0, 0.5, 0.52, 0.25))
+
+
+func _block_marrow(ctr: Vector2, h: int) -> void:
+	draw_circle(ctr + Vector2(1.5, 4.0), 18.0, Color(0.02, 0.01, 0.0, 0.36))
+	# 硬边骨片
+	var n: int = 6
+	var rot: float = _hashf(h, 1.0) * TAU
+	var outer := PackedVector2Array()
+	var inner := PackedVector2Array()
+	for i in range(n):
+		var a: float = rot + float(i) * TAU / 6.0 + (_hashf(h, 10.0 + float(i)) - 0.5) * 0.35
+		var rr: float = 16.5 + _hashf(h, 20.0 + float(i)) * 3.0
+		var dv := Vector2(cos(a), sin(a))
+		outer.append(ctr + dv * rr)
+		inner.append(ctr + Vector2(dv.x * (rr - 5.0), dv.y * (rr - 5.0) - 2.0))
+	draw_colored_polygon(outer, Color(0.24, 0.19, 0.12, 0.96))
+	draw_colored_polygon(inner, Color(0.64, 0.55, 0.40, 0.95))
+	# 受光棱线
+	draw_line(inner[0].lerp(ctr, 0.15), inner[1].lerp(ctr, 0.15), Color(0.90, 0.82, 0.62, 0.62), 2.0, true)
+	draw_line(inner[1].lerp(ctr, 0.15), inner[2].lerp(ctr, 0.15), Color(0.90, 0.82, 0.62, 0.34), 1.6, true)
+	# 骨纹
+	draw_arc(ctr + Vector2(-1.0, 0.0), 8.0, rot + 0.4, rot + 2.2, 7, Color(0.30, 0.23, 0.14, 0.82), 1.8, true)
+	draw_line(ctr + Vector2(-6.0, 4.0), ctr + Vector2(-1.0, 1.0), Color(0.30, 0.23, 0.14, 0.72), 1.6, true)
+	draw_circle(ctr + Vector2(-5.0, -6.0), 2.2, Color(1.0, 0.93, 0.72, 0.36))
+
+
+func _block_lymph(ctr: Vector2, h: int) -> void:
+	draw_circle(ctr + Vector2(1.5, 4.0), 19.0, Color(0.0, 0.02, 0.01, 0.32))
+	# 滤泡结节：圆润多边形 + 同心环 + 生发中心
+	var n: int = 9
+	var rot: float = _hashf(h, 1.0) * TAU
+	var outer := PackedVector2Array()
+	var inner := PackedVector2Array()
+	for i in range(n):
+		var a: float = rot + float(i) * TAU / float(n)
+		var rr: float = 17.0 + 1.8 * sin(a * 3.0 + float(h % 13)) + 1.0 * sin(a * 2.0 + float(h % 7))
+		var dv := Vector2(cos(a), sin(a))
+		outer.append(ctr + dv * rr)
+		inner.append(ctr + dv * (rr - 3.6))
+	draw_colored_polygon(outer, Color(0.025, 0.14, 0.10, 0.96))
+	draw_colored_polygon(inner, Color(0.10, 0.34, 0.24, 0.95))
+	draw_arc(ctr + Vector2(-1.0, 0.5), 9.6, rot, rot + TAU * 0.86, 18, Color(0.36, 0.82, 0.60, 0.62), 2.0, true)
+	draw_circle(ctr + Vector2(-1.5 + _hashf(h, 2.0) * 3.0, 1.0), 5.2, Color(0.20, 0.56, 0.42, 0.85))
+	draw_circle(ctr + Vector2(-6.5, -6.5), 2.6, Color(0.72, 1.0, 0.85, 0.42))
+
+
+func _draw_route(accent: Color) -> void:
+	if game == null:
+		return
+	var rv = game.route
+	if not (rv is Array) or rv.size() < 2:
+		return
+	var pts := PackedVector2Array()
+	for c in rv:
+		if c is Vector2i:
+			var cell: Vector2i = c
+			if Data.cell_in_bounds(cell):
+				pts.append(Data.cell_center(cell))
+	if pts.size() < 2:
+		return
+	var n: int = pts.size()
+	var cum := PackedFloat32Array()
+	cum.resize(n)
+	cum[0] = 0.0
+	for i in range(1, n):
+		cum[i] = cum[i - 1] + pts[i - 1].distance_to(pts[i])
+	var total: float = cum[n - 1]
+	if total < 1.0:
+		return
+	var line_col: Color = accent.lerp(Color(1.0, 1.0, 1.0), 0.32)
+	# 整条路径柔光（1 次绘制）
+	draw_polyline(pts, Color(line_col.r, line_col.g, line_col.b, 0.065), 9.0, true)
+	# 引导虚线 + 格心节点
+	var dash_col := Color(line_col.r, line_col.g, line_col.b, 0.30)
+	var dot_col := Color(line_col.r, line_col.g, line_col.b, 0.32)
+	var dot_step: int = 2 if n > 26 else 1
+	for i in range(n - 1):
+		var a: Vector2 = pts[i]
+		var b: Vector2 = pts[i + 1]
+		if a.distance_squared_to(b) < 1.0:
+			continue
+		draw_dashed_line(a, b, dash_col, 2.4, 7.0, true, true)
+		if i % dot_step == 0:
+			draw_circle(a, 2.2, dot_col)
+	draw_circle(pts[n - 1], 2.2, dot_col)
+	# 流动方向箭头
+	var count: int = clampi(int(total / 140.0), 3, 12)
+	var flow_speed: float = 74.0
+	for k in range(count):
+		var d: float = fposmod(float(k) * (total / float(count)) + _time * flow_speed, total)
+		var seg_i: int = 0
+		while seg_i < n - 2 and cum[seg_i + 1] < d:
+			seg_i += 1
+		var seg: float = cum[seg_i + 1] - cum[seg_i]
+		if seg <= 0.001:
+			continue
+		var f: float = clampf((d - cum[seg_i]) / seg, 0.0, 1.0)
+		var p: Vector2 = pts[seg_i].lerp(pts[seg_i + 1], f)
+		var dir: Vector2 = (pts[seg_i + 1] - pts[seg_i]) / seg
+		var perp := Vector2(-dir.y, dir.x)
+		var tip: Vector2 = p + dir * 6.0
+		var ac := Color(line_col.r, line_col.g, line_col.b, 0.46)
+		draw_line(p - dir * 3.5 + perp * 5.5, tip, ac, 2.2, true)
+		draw_line(p - dir * 3.5 - perp * 5.5, tip, ac, 2.2, true)
+
+
+func _draw_zones() -> void:
+	if game == null:
+		return
+	var zs = game.zones
+	if not (zs is Array):
+		return
+	for z in zs:
+		if not (z is Dictionary):
+			continue
+		var pos: Vector2 = z.get("pos", Vector2.ZERO)
+		var radius: float = maxf(float(z.get("radius", 50.0)), 4.0)
+		var ttl: float = float(z.get("ttl", 1.0))
+		var ttl_max: float = maxf(float(z.get("ttl_max", ttl)), 0.001)
+		var kind: String = str(z.get("kind", "pool"))
+		var zc = z.get("color", Color(0.68, 0.95, 0.28))
+		if not (zc is Color):
+			zc = Color(0.68, 0.95, 0.28)
+		var fade: float = clampf(ttl / maxf(ttl_max * 0.28, 0.05), 0.0, 1.0)
+		var grow: float = clampf((ttl_max - ttl) / 0.2, 0.0, 1.0)
+		var rad: float = radius * (0.82 + 0.18 * grow)
+		match kind:
+			"pool":
+				var acid := Color(0.62, 0.92, 0.26)
+				var acid_l := Color(0.86, 1.0, 0.52)
+				draw_circle(pos, rad, Color(0.30, 0.50, 0.10, 0.14 * fade))
+				var n: int = 30
+				var poly := PackedVector2Array()
+				for i in range(n):
+					var a: float = float(i) * TAU / float(n)
+					var wob: float = 1.0 + 0.032 * sin(a * 5.0 + _time * 2.6 + pos.x * 0.02) + 0.018 * sin(a * 3.0 - _time * 1.7 + pos.y * 0.013)
+					poly.append(pos + Vector2(cos(a), sin(a)) * rad * wob)
+				draw_colored_polygon(poly, Color(acid.r, acid.g, acid.b, 0.14 * fade))
+				var outline := poly.duplicate()
+				outline.append(poly[0])
+				draw_polyline(outline, Color(acid_l.r, acid_l.g, acid_l.b, 0.58 * fade), 2.2, true)
+				draw_arc(pos, rad * 0.66, 0.0, TAU, 26, Color(acid_l.r, acid_l.g, acid_l.b, 0.16 * fade), 1.6, true)
+				draw_circle(pos, rad * 0.56, Color(acid.r, acid.g, acid.b, 0.12 * fade))
+				# 冒泡
+				for i in range(4):
+					var hh: float = fposmod(_time * (0.55 + 0.13 * float(i)) + float(i) * 0.27, 1.0)
+					var ba: float = _time * 0.6 + float(i) * 2.1
+					var brad: float = rad * (0.18 + 0.55 * float(i % 2))
+					var bp: Vector2 = pos + Vector2(cos(ba), sin(ba * 1.3)) * brad
+					bp.y -= (hh - 0.5) * 10.0
+					var bsz: float = 2.6 + 2.2 * hh
+					draw_circle(bp, bsz, Color(acid_l.r, acid_l.g, acid_l.b, (1.0 - hh) * 0.55 * fade))
+					draw_arc(bp, bsz, 0.0, TAU, 10, Color(1.0, 1.0, 0.85, (1.0 - hh) * 0.50 * fade), 1.0, true)
+			_:
+				draw_circle(pos, rad, Color(zc.r, zc.g, zc.b, 0.18 * fade))
+				draw_arc(pos, rad, 0.0, TAU, 28, Color(zc.r, zc.g, zc.b, 0.55 * fade), 2.2, true)
+
+
+# ══════════════════════════════════════════════════════════
+# 入口 / 出口（器官）
+# ══════════════════════════════════════════════════════════
+
+func _bezier_pts(p0: Vector2, p1: Vector2, p2: Vector2, steps: int) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	for i in range(steps + 1):
+		var t: float = float(i) / float(steps)
+		out.append(p0.lerp(p1, t).lerp(p1.lerp(p2, t), t))
+	return out
+
+
+func _draw_entry(map: Dictionary) -> void:
+	var c: Vector2 = _entry_center(map)
+	# 外层柔光
+	draw_circle(c, 20.5, Color(1.0, 0.22, 0.35, 0.09))
+	# 脉冲环
+	for i in range(2):
+		var phase: float = fposmod(_time * 0.6 + float(i) * 0.5, 1.0)
+		var rad: float = 10.0 + phase * 10.0
+		draw_arc(c, rad, 0.0, TAU, 26, Color(1.0, 0.32, 0.44, (1.0 - phase) * 0.55), 2.2, true)
+	# 旋转弧漩涡
+	var spin: float = _time * 1.6
+	for i in range(3):
+		var a0: float = spin + float(i) * TAU / 3.0
+		draw_arc(c, 9.5, a0, a0 + 1.45, 10, Color(1.0, 0.40, 0.55, 0.85), 2.6, true)
+		draw_arc(c, 6.0, -a0 * 1.4, -a0 * 1.4 + 1.3, 8, Color(1.0, 0.62, 0.72, 0.75), 2.0, true)
+	# 裂口核心
+	draw_circle(c, 6.6, Color(0.10, 0.02, 0.05, 0.95))
+	draw_circle(c, 4.4 + 1.1 * sin(_time * 4.0), Color(0.72, 0.12, 0.24, 0.95))
+	draw_circle(c, 1.9 + 0.6 * sin(_time * 5.0), Color(1.0, 0.55, 0.62, 0.95))
+	# 溢出微粒
+	for i in range(3):
+		var a: float = spin * 0.7 + float(i) * TAU / 3.0
+		var rr: float = 12.0 + 3.0 * sin(_time * 2.0 + float(i) * 1.5)
+		draw_circle(c + Vector2(cos(a), sin(a)) * rr, 1.8, Color(1.0, 0.60, 0.68, 0.85))
+	# 标签
+	if _font != null:
+		var label: String = "入口"
+		var fs: int = 11
+		var tw: float = _font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+		var lx: float = clampf(c.x, 22.0, VIEW_W - 22.0)
+		var ly: float = clampf(c.y + 23.0, Data.FIELD_TOP + 16.0, Data.FIELD_BOTTOM - 8.0)
+		draw_string(_font, Vector2(lx - tw * 0.5 + 1.0, ly + 1.2), label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.0, 0.0, 0.0, 0.78))
+		draw_string(_font, Vector2(lx - tw * 0.5, ly), label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.95, 0.70, 0.72, 0.94))
+
+
+func _draw_organ(map: Dictionary) -> void:
+	var state: String = str(game.state)
+	var health: float = float(game.health)
+	var ratio: float = clampf(health / float(Data.MAX_HEALTH), 0.0, 1.0)
+	var c: Vector2 = _exit_center(map)
+	# 血量越低跳得越快、颜色越暗
+	var rate: float = lerpf(8.5, 3.4, ratio)
+	var ph: float = _time * rate
+	var beat: float = pow(maxf(0.0, sin(ph)), 5.0)
+	var beat2: float = 0.45 * pow(maxf(0.0, sin(ph - 1.25)), 7.0)
+	var pulse: float = 1.0 + 0.07 * (beat + beat2)
+	var base: Color = PALETTE.organ.lerp(Color(0.34, 0.10, 0.12), (1.0 - ratio) * 0.85)
+	var dim: float = lerpf(0.62, 1.0, ratio)
+	var core_col: Color = _map_accent(map)
+
+	# ① 外晕（≤ 30）
+	var glow: Color = PALETTE.organ_glow
+	draw_circle(c, 26.0 * pulse, Color(glow.r, glow.g, glow.b, 0.19 * dim))
+
+	# ② 基地底座与保护环（≤ 28）：深色底盘 + 金属边 + 能量护盾弧 + 四根小支柱
+	draw_circle(c, 23.5, Color(0.035, 0.050, 0.080, 0.90 * dim))
+	draw_circle(c, 20.5, Color(0.062, 0.078, 0.108, 0.92 * dim))
+	draw_arc(c, 23.0, 0.0, TAU, 36, Color(0.62, 0.52, 0.58, 0.55 * dim), 1.8, true)
+	# 旋转的能量护盾弧（与地图主色呼应，低血量时更快更闪）
+	var sh_col: Color = PALETTE.organ.lerp(core_col, 0.45)
+	var spin: float = _time * (1.1 if ratio >= 0.4 else 2.4)
+	var sh_a: float = (0.36 + 0.22 * beat) * dim
+	draw_arc(c, 26.8, spin, spin + 1.15, 14, Color(sh_col.r, sh_col.g, sh_col.b, sh_a), 2.0, true)
+	draw_arc(c, 26.8, spin + PI, spin + PI + 1.15, 14, Color(sh_col.r, sh_col.g, sh_col.b, sh_a), 2.0, true)
+	draw_arc(c, 26.8, spin + PI * 0.5, spin + PI * 0.5 + 0.5, 8, Color(1.0, 0.86, 0.88, sh_a * 0.7), 1.4, true)
+	draw_arc(c, 26.8, spin + PI * 1.5, spin + PI * 1.5 + 0.5, 8, Color(1.0, 0.86, 0.88, sh_a * 0.7), 1.4, true)
+	# 四根小支柱 + 节点灯
+	for i in range(4):
+		var pa: float = PI * 0.25 + float(i) * PI * 0.5
+		var pdv := Vector2(cos(pa), sin(pa))
+		draw_line(c + pdv * 17.5, c + pdv * 23.5, Color(0.10, 0.09, 0.12, 0.95 * dim), 3.6, true)
+		draw_line(c + pdv * 18.0, c + pdv * 22.5, Color(0.60, 0.54, 0.58, 0.75 * dim), 1.5, true)
+		draw_circle(c + pdv * 24.2, 2.3, Color(sh_col.r, sh_col.g, sh_col.b, (0.55 + 0.35 * beat) * dim))
+
+	# ③ 细小血管（最多延伸到 24px）
+	var vcol := Color(0.56, 0.16, 0.22, dim)
+	var vdark := Color(0.20, 0.04, 0.07, dim)
+	var v_paths: Array = [
+		_bezier_pts(c + Vector2(-8.0, -4.0), c + Vector2(-15.0, -11.0), c + Vector2(-23.0, -9.0), 5),
+		_bezier_pts(c + Vector2(-9.0, 5.0), c + Vector2(-17.0, 10.0), c + Vector2(-24.0, 8.0), 5),
+		_bezier_pts(c + Vector2(6.0, -8.0), c + Vector2(14.0, -16.0), c + Vector2(22.0, -15.0), 5),
+	]
+	for vp in v_paths:
+		var pts: PackedVector2Array = vp
+		draw_polyline(pts, vdark, 3.2, true)
+		draw_polyline(pts, vcol, 1.5, true)
+
+	# ④ 心脏主体（视觉半径 ≤ 19）
+	draw_circle(c, 20.5 * pulse, Color(glow.r, glow.g, glow.b, 0.16 * dim))
+	var lobe_col: Color = base.darkened(0.22)
+	draw_circle(c + Vector2(-8.0, -6.0) * pulse, 9.2 * pulse, lobe_col)
+	draw_circle(c + Vector2(7.0, -8.0) * pulse, 8.2 * pulse, lobe_col)
+	draw_circle(c + Vector2(0.5, 2.0) * pulse, 15.6 * pulse, base)
+	draw_circle(c + Vector2(2.0, 4.0) * pulse, 11.0 * pulse, base.darkened(0.16))
+	# 血管纹理
+	draw_arc(c + Vector2(1.0, 2.0) * pulse, 12.5 * pulse, -2.5, -1.2, 8, Color(0.35, 0.06, 0.10, 0.75 * dim), 1.8, true)
+	draw_arc(c + Vector2(1.5, 2.5) * pulse, 8.6 * pulse, 0.5, 1.9, 8, Color(0.35, 0.06, 0.10, 0.65 * dim), 1.6, true)
+	# 高光
+	draw_circle(c + Vector2(-6.0, -6.0) * pulse, 3.8 * pulse, Color(1.0, 0.84, 0.86, 0.32 * dim))
+	draw_circle(c + Vector2(-7.0, -7.0) * pulse, 1.6 * pulse, Color(1.0, 1.0, 1.0, 0.58 * dim))
+	draw_circle(c + Vector2(7.0, -8.0) * pulse, 1.9 * pulse, Color(1.0, 0.84, 0.86, 0.24 * dim))
+	# ⑤ 脉搏环（≤ 28）
+	draw_arc(c, 21.0 + 4.5 * beat + 1.5 * pulse, 0.0, TAU, 32, Color(PALETTE.organ.r, PALETTE.organ.g, PALETTE.organ.b, (0.10 + 0.36 * beat) * dim), 2.0, true)
+	# 低血量警示圈（≤ 28）
+	if ratio < 0.4 and state != "menu":
+		var wa: float = 0.45 + 0.55 * absf(sin(_time * lerpf(10.0, 5.0, ratio / 0.4)))
+		draw_arc(c, 26.0 + 1.8 * sin(_time * 9.0), 0.0, TAU, 32, Color(1.0, 0.28, 0.32, 0.62 * wa), 2.0, true)
+	# 标签
+	if _font != null:
+		var label: String = "器官"
+		var fs: int = 11
+		var tw: float = _font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+		var ly: float = clampf(c.y + 25.0, Data.FIELD_TOP + 16.0, Data.FIELD_BOTTOM - 6.0)
+		draw_string(_font, Vector2(c.x - tw * 0.5 + 1.0, ly + 1.2), label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.0, 0.0, 0.0, 0.78))
+		draw_string(_font, Vector2(c.x - tw * 0.5, ly), label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.98, 0.72, 0.74, 0.94))
+
+
+# ══════════════════════════════════════════════════════════
+# 防御塔
+# ══════════════════════════════════════════════════════════
+
+func _tower_range(t: Dictionary, td: Dictionary) -> float:
+	if game != null and game.has_method("tower_effective_stats"):
+		var st = game.tower_effective_stats(t)
+		if st is Dictionary:
+			var r = st.get("range", null)
+			if r != null:
+				return float(r)
+	return float(t.get("range", td.get("range", 100.0)))
+
+
+func _tower_buffed(t: Dictionary) -> bool:
+	if game != null and game.has_method("tower_effective_stats"):
+		var st = game.tower_effective_stats(t)
+		if st is Dictionary:
+			return bool(st.get("buffed", false))
+	return false
+
+
+func _draw_auras(infos: Array) -> Dictionary:
+	# 树突细胞光环 + 到范围内非光环塔的增益连线；返回 {塔id: 增益色}
+	var buff_map: Dictionary = {}
+	var total_links: int = 0
+	# 选中的光环塔优先处理（保证它的连线不会被别的光环挤掉）
+	var order: Array = []
+	for info in infos:
+		if not info["aura"]:
+			continue
+		if bool(info["is_sel"]):
+			order.push_front(info)
+		else:
+			order.append(info)
+	for info in order:
+		var pos: Vector2 = info["pos"]
+		var rng: float = float(info["range"])
+		var branch: String = info["branch"]
+		var tid: int = int(info["id"])
+		var hot: bool = bool(info["is_sel"]) or bool(info["hovered"])
+		var acol: Color = Color(0.42, 0.95, 0.66) if branch == "haste" else Color(1.0, 0.84, 0.40)
+		if branch == "":
+			acol = Color(1.0, 0.88, 0.55)
+		# 光环填充 + 柔光边
+		draw_circle(pos, rng, _with_a(acol, 0.075 if hot else 0.048))
+		draw_arc(pos, rng, 0.0, TAU, 60, _with_a(acol, 0.18 if hot else 0.10), 9.0, true)
+		# 虚线（选中/悬停）或细描边脉冲
+		var off: float = _time * (0.55 if branch == "haste" else -0.32)
+		if hot:
+			var n: int = 22
+			var step: float = TAU / float(n)
+			for i in range(n):
+				var a0: float = off + float(i) * step
+				draw_arc(pos, rng, a0, a0 + step * 0.55, 4, _with_a(acol, 0.92), 2.2, true)
+		else:
+			draw_arc(pos, rng, 0.0, TAU, 56, _with_a(acol, 0.42), 1.9, true)
+			draw_arc(pos, rng, off, off + PI * 0.5, 14, _with_a(acol, 0.72), 2.4, true)
+			draw_arc(pos, rng, off + PI, off + PI * 1.5, 14, _with_a(acol, 0.72), 2.4, true)
+		# 扩散涟漪
+		var ph: float = fposmod(_time * 0.55 + float(tid) * 0.17, 1.0)
+		draw_arc(pos, rng * (0.86 + 0.13 * ph), 0.0, TAU, 44, _with_a(acol, (1.0 - ph) * (0.30 if hot else 0.16)), 2.0, true)
+		if branch == "empower":
+			draw_arc(pos, rng * 0.96, _time * 0.4, _time * 0.4 + PI * 0.7, 18, _with_a(Color(1.0, 0.92, 0.60), 0.40 if hot else 0.22), 2.4, true)
+		# 连线到范围内最近的 12 座非光环塔
+		var cand: Array = []
+		for other in infos:
+			if other["aura"]:
+				continue
+			var d: float = pos.distance_squared_to(other["pos"])
+			if d <= (rng + 1.0) * (rng + 1.0) and d > 1.0:
+				cand.append({"d": d, "info": other})
+		cand.sort_custom(func(a, b): return float(a["d"]) < float(b["d"]))
+		var linked: int = 0
+		for c in cand:
+			if linked >= 12 or total_links >= 26:
+				break
+			var oi: Dictionary = c["info"]
+			var opos: Vector2 = oi["pos"]
+			var oid: int = int(oi["id"])
+			draw_line(pos, opos, _with_a(acol, 0.30 if hot else 0.16), 2.4 if hot else 1.6, true)
+			var dots: int = 3 if hot else 1
+			for k in range(dots):
+				var f: float = fposmod(_time * 0.7 + float(k) / float(dots) + float(linked) * 0.19, 1.0)
+				draw_circle(pos.lerp(opos, f), 3.0 if hot else 2.2, _with_a(acol.lightened(0.25), 0.92 if hot else 0.66))
+			if not buff_map.has(oid):
+				buff_map[oid] = acol
+			linked += 1
+			total_links += 1
+	# 若 game 明确标记某塔被强化但几何连线遗漏，也补上标记
+	for info in infos:
+		if info["aura"]:
+			continue
+		var oid2: int = int(info["id"])
+		if buff_map.has(oid2):
+			continue
+		if not _tower_buffed(info["t"]):
+			continue
+		var opos2: Vector2 = info["pos"]
+		var best_col := Color(1.0, 0.84, 0.40)
+		var best_d: float = INF
+		for ainfo in infos:
+			if not ainfo["aura"]:
+				continue
+			var dd: float = opos2.distance_squared_to(ainfo["pos"])
+			if dd < best_d:
+				best_d = dd
+				best_col = Color(0.42, 0.95, 0.66) if str(ainfo["branch"]) == "haste" else Color(1.0, 0.84, 0.40)
+		buff_map[oid2] = best_col
+	return buff_map
+
+
+func _draw_towers(state: String) -> void:
+	var towers = game.towers
+	if not (towers is Array):
+		return
+	var sel_id: int = -1
+	if selected_tower is Dictionary and not selected_tower.is_empty():
+		sel_id = int(selected_tower.get("id", -1))
+	# 鼠标悬停在哪个格（用于悬停提亮）
+	var hover_cell := Vector2i(-99, -99)
+	var can_hover: bool = (state == "ready" or state == "fighting") and not bool(game.paused) and hover_enabled
+	if can_hover:
+		hover_cell = Data.pos_to_cell(mouse_pos)
+	# 收集有效塔信息
+	var infos: Array = []
+	for t in towers:
+		if not (t is Dictionary):
+			continue
+		var type_key: String = str(t.get("type", "neutrophil"))
+		if not Data.TOWERS.has(type_key):
+			type_key = "neutrophil"
+		var td: Dictionary = Data.TOWERS[type_key]
+		var branch: String = str(t.get("branch", ""))
+		if branch != "" and Data.tower_branch(type_key, branch).is_empty():
+			branch = ""
+		var pos: Vector2 = t.get("pos", Data.cell_center(Vector2i(0, 0)))
+		var tid: int = int(t.get("id", -1))
+		var is_sel: bool = (sel_id >= 0 and tid == sel_id)
+		var hovered: bool = false
+		if can_hover and not is_sel:
+			var tc = t.get("cell", null)
+			if tc is Vector2i:
+				hovered = (tc == hover_cell)
+			else:
+				hovered = pos.distance_to(mouse_pos) < 22.0
+		infos.append({
+			"t": t, "type": type_key, "branch": branch, "td": td, "pos": pos,
+			"id": tid, "is_sel": is_sel, "hovered": hovered,
+			"aura": type_key == "dendritic", "range": _tower_range(t, td),
+		})
+	# ① 树突细胞光环与增益连线（所有塔之下）
+	var buff_map: Dictionary = _draw_auras(infos)
+	# ② 选中塔射程圈（非光环塔；光环塔由高亮光环表示）
+	for info in infos:
+		if info["is_sel"] and not info["aura"]:
+			_draw_range(info["pos"], float(info["range"]), info["td"].color, 0.070, true)
+	# ③ 塔本体
+	for info in infos:
+		_draw_one_tower(info)
+	# ④ 被增益标记：头顶上箭头 + 底座光环
+	for info in infos:
+		if info["aura"]:
+			continue
+		var tid2: int = int(info["id"])
+		if not buff_map.has(tid2):
+			continue
+		var bcol: Color = buff_map[tid2]
+		var pos2: Vector2 = info["pos"]
+		var by: float = clampf(pos2.y - 30.0 - 1.5 * sin(_time * 4.0 + float(tid2) * 0.7), Data.FIELD_TOP + 12.0, Data.FIELD_BOTTOM - 12.0)
+		var arrow := PackedVector2Array([
+			Vector2(pos2.x, by - 6.0),
+			Vector2(pos2.x - 5.2, by + 1.0),
+			Vector2(pos2.x + 5.2, by + 1.0),
+		])
+		draw_colored_polygon(arrow, _with_a(bcol, 0.95))
+		draw_rect(Rect2(pos2.x - 1.6, by + 1.5, 3.2, 4.4), _with_a(bcol, 0.88))
+
+
+func _draw_range(center: Vector2, radius: float, col: Color, fill_alpha: float, dash: bool) -> void:
+	if radius <= 1.0:
+		return
+	draw_circle(center, radius, _with_a(col, fill_alpha))
+	draw_arc(center, radius, 0.0, TAU, 60, _with_a(col, 0.17), 10.0, true)
+	if dash:
+		var n: int = 28
+		var off: float = _time * 0.5
+		var step: float = TAU / float(n)
+		for i in range(n):
+			var a0: float = off + float(i) * step
+			draw_arc(center, radius, a0, a0 + step * 0.55, 4, _with_a(col, 0.95), 2.4, true)
+	else:
+		draw_arc(center, radius, 0.0, TAU, 60, _with_a(col, 0.78), 2.0, true)
+
+
+func _draw_one_tower(info: Dictionary) -> void:
+	var t: Dictionary = info["t"]
+	var type_key: String = info["type"]
+	var branch: String = info["branch"]
+	var td: Dictionary = info["td"]
+	var pos: Vector2 = info["pos"]
+	var is_sel: bool = info["is_sel"]
+	var hovered: bool = info["hovered"]
+	var base_col: Color = td.color
+	var accent: Color = td.accent
+	var aim: float = float(t.get("aim_angle", 0.0))
+	var level: int = clampi(int(t.get("level", 1)), 1, Data.MAX_TOWER_LEVEL)
+	var fire: float = clampf(float(t.get("fire_flash", 0.0)) / FLASH_TIME, 0.0, 1.0)
+	var tid: int = int(t.get("id", 0))
+	var phase: float = _time * 1.7 + float(tid) * 0.93
+	var lv_scale: float = 1.0 + 0.055 * float(level - 1)
+	var sc: float = lv_scale * (1.0 + 0.035 * sin(phase) + 0.14 * fire)
+
+	# 底座阴影
+	draw_circle(pos + Vector2(1.5, 4.5), 19.0, Color(0.0, 0.02, 0.04, 0.30))
+
+	# 升级上升光环
+	var mem: Dictionary = _tower_mem.get(tid, {})
+	var up: float = float(mem.get("up", 0.0))
+	if up > 0.0:
+		var uk: float = clampf(up / 0.7, 0.0, 1.0)
+		var uy: float = -22.0 * (1.0 - uk)
+		var ucol = mem.get("col", _branch_color(type_key, branch))
+		if not (ucol is Color):
+			ucol = accent
+		draw_arc(pos + Vector2(0.0, uy), 26.0 + 10.0 * (1.0 - uk), 0.0, TAU, 28, Color(1.0, 0.85, 0.40, 0.8 * uk), 2.5, true)
+		draw_arc(pos + Vector2(0.0, uy * 0.5), 20.0 + 6.0 * (1.0 - uk), 0.0, TAU, 24, _with_a(ucol, 0.7 * uk), 2.0, true)
+
+	# 悬停提亮
+	if hovered:
+		draw_arc(pos, 27.0 + 1.5 * sin(_time * 5.0), 0.0, TAU, 32, _with_a(accent, 0.55), 1.8, true)
+
+	# 塔身（局部坐标）
+	_set_local(pos, 0.0, Vector2(sc, sc))
+	_draw_tower_body(type_key, branch, level, aim, base_col, accent, fire, phase, 1.0)
+	_reset_local()
+
+	# 等级外环（2 级起，3 级双环）
+	if level >= 2:
+		var bcol: Color = _branch_color(type_key, branch)
+		draw_arc(pos, 27.5 * lv_scale, 0.0, TAU, 36, Color(accent.r, accent.g, accent.b, 0.22 + 0.10 * float(level - 2)), 1.6, true)
+		if level >= 3:
+			draw_arc(pos, 30.5, _time * 0.7, _time * 0.7 + PI * 0.7, 12, _with_a(bcol, 0.65), 2.0, true)
+			draw_arc(pos, 30.5, _time * 0.7 + PI, _time * 0.7 + PI * 1.7, 12, _with_a(bcol, 0.65), 2.0, true)
+
+	# 等级星点（塔下方）
+	var py: float = pos.y + 25.0
+	var bw: float = float(level) * 8.0 + 4.0
+	draw_rect(Rect2(pos.x - bw * 0.5, py - 3.2, bw, 6.4), Color(0.02, 0.05, 0.08, 0.72))
+	for i in range(level):
+		var px: float = pos.x - float(level - 1) * 4.0 + float(i) * 8.0
+		var pc: Color = PALETTE.gold if level >= 3 else accent
+		draw_circle(Vector2(px, py), 2.3, pc)
+
+	# 选中高亮环
+	if is_sel:
+		var pr: float = 29.0 + 1.5 * sin(_time * 4.5)
+		draw_arc(pos, pr, 0.0, TAU, 40, Color(accent.r, accent.g, accent.b, 0.18), 7.0, true)
+		draw_arc(pos, pr, 0.0, TAU, 40, _with_a(accent, 0.95), 2.4, true)
+		for i in range(4):
+			var a: float = float(i) * PI * 0.5 + _time * 0.8
+			var dv := Vector2(cos(a), sin(a))
+			draw_circle(pos + dv * (pr + 4.0), 2.6, _with_a(accent, 0.9))
+
+
+func _draw_tower_body(type_key: String, branch: String, level: int, aim: float, col: Color, accent: Color, fire: float, phase: float, alpha: float) -> void:
+	match type_key:
+		"macrophage":
+			_tower_macrophage(branch, level, aim, col, accent, fire, phase, alpha)
+		"plasma":
+			_tower_plasma(branch, level, aim, col, accent, fire, phase, alpha)
+		"killer_t":
+			_tower_killer_t(branch, level, aim, col, accent, fire, phase, alpha)
+		"nk":
+			_tower_nk(branch, level, aim, col, accent, fire, phase, alpha)
+		"dendritic":
+			_tower_dendritic(branch, level, aim, col, accent, fire, phase, alpha)
+		_:
+			_tower_neutrophil(branch, level, aim, col, accent, fire, phase, alpha)
+
+
+func _tower_neutrophil(branch: String, level: int, aim: float, col: Color, accent: Color, fire: float, phase: float, alpha: float) -> void:
+	var dk: Color = col.darkened(0.66)
+	dk.a = alpha
+	var dk2: Color = col.darkened(0.45)
+	dk2.a = alpha
+	var dir := Vector2(cos(aim), sin(aim))
+	var perp := Vector2(-dir.y, dir.x)
+	draw_circle(Vector2.ZERO, 36.0, _with_a(col, 0.050 * alpha))
+	draw_circle(Vector2.ZERO, 24.0, _with_a(col, 0.125 * alpha))
+	# 伪足小凸起
+	for i in range(4):
+		var a: float = phase * 0.5 + float(i) * TAU / 4.0 + 0.4
+		draw_circle(Vector2(cos(a), sin(a)) * 15.0, 5.0, dk)
+	# 胞体
+	draw_circle(Vector2.ZERO, 17.2, dk)
+	draw_circle(Vector2.ZERO, 15.0, _with_a(col, alpha))
+	draw_circle(Vector2(-5.0, -6.0), 5.2, _with_a(accent, 0.42 * alpha))
+	draw_circle(Vector2(-6.4, -7.4), 2.1, Color(1.0, 1.0, 1.0, 0.45 * alpha))
+	# 分叶核
+	draw_circle(Vector2(-4.5, 1.5), 5.0, dk2)
+	draw_circle(Vector2(3.4, -2.8), 4.3, dk2)
+	draw_circle(Vector2(3.8, 4.0), 3.7, dk2)
+	draw_circle(Vector2(-4.0, 1.0), 2.1, _with_a(col, 0.75 * alpha))
+	match branch:
+		"burst":
+			var cnt: int = 3 if level <= 2 else 5
+			var fan_w: float = 0.56 if cnt <= 3 else 0.42
+			for i in range(cnt):
+				var off: float = (float(i) - float(cnt - 1) * 0.5) * fan_w
+				var ba: float = aim + off + 0.05 * sin(_time * 22.0 + float(i) * 1.3)
+				var dv := Vector2(cos(ba), sin(ba))
+				var ln: float = (21.0 + 2.5 * sin(_time * 18.0 + float(i) * 1.7) + 3.0 * float(level - 2)) - 5.0 * fire
+				draw_line(dv * 9.0, dv * ln, dk, 5.4, true)
+				draw_line(dv * 9.0, dv * (ln - 1.0), _with_a(col.lightened(0.12), alpha), 3.0, true)
+				draw_circle(dv * ln, 3.4, dk)
+				draw_circle(dv * ln, 2.2, _with_a(accent, alpha))
+				if fire > 0.05:
+					draw_circle(dv * (ln + 2.0), 1.8 + 2.2 * fire, Color(1.0, 1.0, 1.0, 0.50 * fire * alpha))
+			draw_arc(Vector2.ZERO, 20.5, aim - 0.75, aim + 0.75, 12, _with_a(accent, 0.42 * alpha), 1.6, true)
+		"laser":
+			var c2 := Color(0.80, 0.98, 1.0, alpha)
+			var ln2: float = (42.0 + 8.0 * float(level - 2)) - 8.0 * fire
+			draw_line(dir * 8.0, dir * ln2, dk, 8.8, true)
+			draw_line(dir * 8.0, dir * (ln2 - 2.0), _with_a(col.lightened(0.12), alpha), 5.0, true)
+			var crystal := PackedVector2Array([
+				dir * 13.0 + perp * 4.6,
+				dir * (ln2 - 4.0) + perp * 3.4,
+				dir * (ln2 + 2.0),
+				dir * (ln2 - 4.0) - perp * 3.4,
+				dir * 13.0 - perp * 4.6,
+			])
+			draw_colored_polygon(crystal, _with_a(c2, 0.42 * alpha))
+			draw_line(dir * 14.0, dir * (ln2 + 4.0), Color(1.0, 1.0, 1.0, 0.85 * alpha), 1.8, true)
+			for k in range(2):
+				var kp: Vector2 = dir * (20.0 + float(k) * 9.0) + perp * (3.4 - 6.8 * float(k))
+				draw_circle(kp, 1.9 + 0.5 * sin(_time * 8.0 + float(k)), _with_a(accent, 0.9 * alpha))
+			draw_circle(dir * ln2, 5.6, dk)
+			draw_circle(dir * ln2, 3.8, _with_a(accent, alpha))
+			draw_circle(dir * ln2, 1.7, Color(1.0, 1.0, 1.0, 0.9 * alpha))
+			if level >= 3:
+				draw_line(dir * 3.0 + perp * 6.2, dir * (ln2 - 4.0) + perp * 6.2, _with_a(accent, 0.35 * alpha), 1.6, true)
+				draw_line(dir * 3.0 - perp * 6.2, dir * (ln2 - 4.0) - perp * 6.2, _with_a(accent, 0.35 * alpha), 1.6, true)
+			if fire > 0.05:
+				draw_circle(dir * (ln2 + 3.0), 3.5 + 5.0 * fire, Color(0.85, 0.98, 1.0, 0.55 * fire * alpha))
+		_:
+			var tip_d: float = 25.0 - 6.0 * fire
+			draw_line(dir * 8.0, dir * tip_d, dk, 7.2, true)
+			draw_line(dir * 8.0, dir * (tip_d - 1.0), _with_a(col.lightened(0.12), alpha), 4.2, true)
+			draw_circle(dir * tip_d, 4.6, dk)
+			draw_circle(dir * tip_d, 3.1, _with_a(accent, alpha))
+			if fire > 0.05:
+				draw_circle(dir * (tip_d + 2.0), 3.0 + 4.0 * fire, Color(1.0, 1.0, 1.0, 0.50 * fire * alpha))
+
+
+func _tower_macrophage(branch: String, level: int, aim: float, col: Color, accent: Color, fire: float, phase: float, alpha: float) -> void:
+	var dk: Color = col.darkened(0.60)
+	dk.a = alpha
+	var dk2: Color = col.darkened(0.42)
+	dk2.a = alpha
+	var dir := Vector2(cos(aim), sin(aim))
+	var perp := Vector2(-dir.y, dir.x)
+	draw_circle(Vector2.ZERO, 41.0, _with_a(col, 0.045 * alpha))
+	draw_circle(Vector2.ZERO, 28.0, _with_a(col, 0.115 * alpha))
+	# 毒雾团（胞体后方）
+	var toxin := Color(0.78, 0.96, 0.36)
+	if branch == "toxin":
+		for i in range(4):
+			var a: float = phase * 0.45 + float(i) * TAU / 4.0
+			var rr: float = 27.0 + 3.0 * sin(phase * 1.3 + float(i) * 1.5)
+			var pp: Vector2 = Vector2(cos(a), sin(a)) * rr
+			var ta: float = (0.15 + 0.09 * sin(phase * 1.8 + float(i))) * alpha
+			draw_circle(pp, 7.5, _with_a(toxin, ta))
+			draw_circle(pp + Vector2(-1.5, -1.5), 3.6, _with_a(toxin.lightened(0.3), ta * 1.4))
+	# 不规则阿米巴胞体
+	var pts_out := PackedVector2Array()
+	var pts_in := PackedVector2Array()
+	for i in range(16):
+		var a: float = float(i) * TAU / 16.0
+		var rr: float = 23.0 + 2.6 * sin(a * 3.0 + phase * 0.9) + 1.8 * sin(a * 5.0 - phase * 0.7)
+		var dv := Vector2(cos(a), sin(a))
+		pts_out.append(dv * rr)
+		pts_in.append(dv * (rr - 3.2))
+	draw_colored_polygon(pts_out, dk)
+	draw_colored_polygon(pts_in, _with_a(col, alpha))
+	draw_arc(Vector2(-1.0, -1.0), 15.0, -2.7, -1.35, 8, _with_a(accent, 0.55 * alpha), 3.0, true)
+	# 液泡
+	draw_circle(Vector2(-7.0, 3.0), 4.6, dk2)
+	draw_circle(Vector2(-6.0, 2.0), 2.9, _with_a(accent, 0.45 * alpha))
+	draw_circle(Vector2(6.0, 7.0), 3.6, dk2)
+	draw_circle(Vector2(5.0, 6.3), 2.1, _with_a(accent, 0.48 * alpha))
+	draw_circle(Vector2(7.0, -6.0), 3.0, dk2)
+	draw_circle(Vector2(6.2, -6.6), 1.7, _with_a(accent, 0.48 * alpha))
+	# 细胞核
+	draw_circle(Vector2(-2.5, -2.0), 6.0, dk2)
+	draw_circle(Vector2(-3.5, -3.0), 2.9, _with_a(col, 0.85 * alpha))
+	# 吞噬口（伪足）
+	var open: float = 9.0 + 4.0 * sin(phase * 1.3) + 5.0 * fire
+	var tip: float = 26.0 + 6.0 * fire
+	var tip_col: Color = col.lightened(0.10)
+	var knob_col: Color = accent
+	if branch == "pool":
+		knob_col = Color(0.72, 0.95, 0.32).lerp(accent, 0.35)
+	elif branch == "toxin":
+		knob_col = Color(0.78, 0.96, 0.36).lerp(accent, 0.30)
+	var b1: Vector2 = dir * 15.0 + perp * 5.0
+	var b2: Vector2 = dir * 15.0 - perp * 5.0
+	var t1: Vector2 = dir * tip + perp * open
+	var t2: Vector2 = dir * tip - perp * open
+	draw_line(b1, t1, dk, 7.0, true)
+	draw_line(b2, t2, dk, 7.0, true)
+	draw_line(b1, t1, _with_a(tip_col, alpha), 4.0, true)
+	draw_line(b2, t2, _with_a(tip_col, alpha), 4.0, true)
+	draw_circle(t1, 3.6, _with_a(knob_col, alpha))
+	draw_circle(t2, 3.6, _with_a(knob_col, alpha))
+	# 分支装饰
+	match branch:
+		"pool":
+			var acid := Color(0.68, 0.95, 0.28)
+			var acid_d := Color(0.30, 0.50, 0.10)
+			draw_arc(Vector2(0.0, 3.0), 22.0, 0.18 * PI, 0.82 * PI, 12, _with_a(acid, 0.16 * alpha), 8.0, true)
+			draw_arc(Vector2(0.0, 3.0), 22.0, 0.18 * PI, 0.82 * PI, 12, _with_a(acid, 0.62 * alpha), 2.8, true)
+			for i in range(4):
+				var ba: float = lerpf(0.28, 0.72, float(i) / 3.0) * PI
+				var bob: float = sin(phase * 2.0 + float(i) * 1.7) * 1.6
+				var bp: Vector2 = Vector2(cos(ba), sin(ba)) * (22.5 + bob)
+				draw_circle(bp, 3.6, _with_a(acid_d, alpha))
+				draw_circle(bp, 2.5, _with_a(acid, alpha))
+				draw_circle(bp + Vector2(-0.8, -0.8), 0.9, Color(1.0, 1.0, 0.85, 0.85 * alpha))
+			var dry: float = 26.0 + 5.0 * absf(sin(phase * 1.1))
+			draw_circle(Vector2(5.0 * sin(phase * 0.7), dry), 2.3, _with_a(acid, 0.9 * alpha))
+		"toxin":
+			for i in range(3):
+				var pa: float = 0.6 + float(i) * 2.1
+				var pore: Vector2 = Vector2(cos(pa), sin(pa)) * 12.5
+				draw_circle(pore, 2.8, Color(0.16, 0.30, 0.08, 0.9 * alpha))
+				draw_arc(pore, 2.8, 0.0, TAU, 10, _with_a(toxin, 0.7 * alpha), 1.2, true)
+	if fire > 0.05:
+		draw_circle(dir * (tip - 4.0), 5.0 + 7.0 * fire, Color(1.0, 0.92, 0.65, 0.30 * fire * alpha))
+		draw_arc(Vector2.ZERO, 28.0 + 8.0 * (1.0 - fire), 0.0, TAU, 32, _with_a(accent, 0.36 * fire * alpha), 3.0, true)
+
+
+func _tower_plasma(branch: String, level: int, aim: float, col: Color, accent: Color, fire: float, phase: float, alpha: float) -> void:
+	var dk: Color = col.darkened(0.62)
+	dk.a = alpha
+	var dk2: Color = col.darkened(0.42)
+	dk2.a = alpha
+	var dir := Vector2(cos(aim), sin(aim))
+	var perp := Vector2(-dir.y, dir.x)
+	draw_circle(Vector2.ZERO, 36.0, _with_a(col, 0.050 * alpha))
+	draw_circle(Vector2.ZERO, 24.0, _with_a(col, 0.125 * alpha))
+	var pink := Color(1.0, 0.56, 0.82)
+	if branch == "weaken":
+		for i in range(3):
+			var a0: float = phase * 0.6 + float(i) * TAU / 3.0
+			draw_arc(Vector2.ZERO, 25.0, a0, a0 + TAU / 3.0 * 0.62, 10, _with_a(pink, 0.18 * alpha), 6.0, true)
+			draw_arc(Vector2.ZERO, 25.0, a0, a0 + TAU / 3.0 * 0.62, 10, _with_a(pink, 0.78 * alpha), 2.4, true)
+	# 椭圆胞体
+	var epts := PackedVector2Array()
+	var ein := PackedVector2Array()
+	for i in range(18):
+		var a: float = float(i) * TAU / 18.0 + phase * 0.12
+		epts.append(Vector2(cos(a) * 21.5, sin(a) * 18.0))
+		ein.append(Vector2(cos(a) * 18.9, sin(a) * 15.6))
+	draw_colored_polygon(epts, dk)
+	draw_colored_polygon(ein, _with_a(col, alpha))
+	draw_arc(Vector2.ZERO, 13.5, 0.35, 2.3, 10, _with_a(accent, 0.32 * alpha), 2.0, true)
+	draw_arc(Vector2.ZERO, 10.5, 3.5, 5.5, 10, _with_a(accent, 0.28 * alpha), 2.0, true)
+	# 抗体 Y 形
+	var ax := dir
+	var ap := perp
+	var stem0: Vector2 = -ax * 7.5
+	var stem1: Vector2 = ax * 1.0
+	var arm1: Vector2 = ax * 11.0 + ap * 8.0
+	var arm2: Vector2 = ax * 11.0 - ap * 8.0
+	draw_line(stem0, stem1, dk2, 6.2, true)
+	draw_line(stem1, arm1, dk2, 6.2, true)
+	draw_line(stem1, arm2, dk2, 6.2, true)
+	draw_line(stem0, stem1, _with_a(accent, alpha), 3.2, true)
+	draw_line(stem1, arm1, _with_a(accent, alpha), 3.2, true)
+	draw_line(stem1, arm2, _with_a(accent, alpha), 3.2, true)
+	draw_circle(arm1, 3.2, _with_a(accent, alpha))
+	draw_circle(arm2, 3.2, _with_a(accent, alpha))
+	draw_circle(Vector2(-8.0, -7.5), 4.0, Color(1.0, 1.0, 1.0, 0.22 * alpha))
+	match branch:
+		"storm":
+			var cnt: int = 4 if level <= 2 else 6
+			var arc_col := Color(0.88, 0.66, 1.0)
+			var tips: Array = []
+			for i in range(cnt):
+				var off: float = (float(i) - float(cnt - 1) * 0.5) * (0.36 if cnt <= 4 else 0.30)
+				var ba: float = aim + off
+				var dv := Vector2(cos(ba), sin(ba))
+				var ln: float = 26.5 + 2.0 * sin(phase * 4.0 + float(i) * 1.4) - 4.0 * fire
+				var tipv: Vector2 = dv * ln
+				draw_line(dv * 14.0, tipv, dk, 4.4, true)
+				draw_line(dv * 14.0, tipv, _with_a(accent, alpha), 2.4, true)
+				draw_circle(tipv, 2.8, dk)
+				draw_circle(tipv, 2.0, _with_a(arc_col, alpha))
+				tips.append(tipv)
+			for i in range(cnt - 1):
+				if sin(_time * 17.0 + float(i) * 2.3) < 0.05:
+					continue
+				var p0: Vector2 = tips[i]
+				var p1: Vector2 = tips[i + 1]
+				var mid: Vector2 = (p0 + p1) * 0.5 + dir * (3.0 + 2.5 * sin(_time * 26.0 + float(i) * 1.9))
+				var arcp := PackedVector2Array([p0, mid, p1])
+				draw_polyline(arcp, _with_a(arc_col, 0.55 * alpha), 1.5, true)
+			draw_circle(Vector2.ZERO, 4.0 + 1.0 * sin(_time * 9.0), Color(1.0, 0.95, 1.0, 0.5 * alpha))
+		"weaken":
+			for i in range(3):
+				var ma: float = -phase * 0.7 + float(i) * TAU / 3.0
+				var mdv := Vector2(cos(ma), sin(ma))
+				var mperp := Vector2(-mdv.y, mdv.x)
+				var mpos: Vector2 = mdv * (26.5 + 1.5 * sin(_time * 4.0 + float(i)))
+				var tri := PackedVector2Array([
+					mpos - mdv * 4.4,
+					mpos + mdv * 2.4 + mperp * 3.2,
+					mpos + mdv * 2.4 - mperp * 3.2,
+				])
+				draw_colored_polygon(tri, Color(1.0, 0.86, 0.94, 0.9 * alpha))
+		_:
+			draw_circle(dir * 16.5, 4.6, dk)
+			draw_circle(dir * 16.5, 2.9 + 1.4 * fire, _with_a(accent, alpha))
+	if fire > 0.05:
+		draw_circle(dir * 20.0, 3.5 + 5.0 * fire, Color(0.92, 0.82, 1.0, 0.45 * fire * alpha))
+
+
+func _tower_killer_t(branch: String, level: int, aim: float, col: Color, accent: Color, fire: float, phase: float, alpha: float) -> void:
+	var dk: Color = col.darkened(0.70)
+	dk.a = alpha
+	var dk2: Color = col.darkened(0.50)
+	dk2.a = alpha
+	var dir := Vector2(cos(aim), sin(aim))
+	var perp := Vector2(-dir.y, dir.x)
+	draw_circle(Vector2.ZERO, 36.0, _with_a(col, 0.050 * alpha))
+	draw_circle(Vector2.ZERO, 24.0, _with_a(col, 0.125 * alpha))
+	# 放射刺突
+	for i in range(8):
+		var a: float = float(i) * TAU / 8.0 + phase * 0.28
+		var dv := Vector2(cos(a), sin(a))
+		var ln: float = 22.5 + 3.5 * sin(phase * 3.0 + float(i) * 1.1)
+		var spike_c: Color = accent
+		if branch == "execute":
+			spike_c = accent.lerp(Color(1.0, 0.38, 0.40), 0.45)
+		draw_line(dv * 13.5, dv * ln, _with_a(spike_c, 0.85 * alpha), 2.6, true)
+	# 胞体
+	draw_circle(Vector2.ZERO, 18.5, dk)
+	draw_circle(Vector2.ZERO, 15.8, _with_a(col, alpha))
+	draw_circle(Vector2.ZERO, 10.8, dk2)
+	draw_circle(Vector2(-6.0, -4.0), 2.6, _with_a(accent, 0.82 * alpha))
+	draw_circle(Vector2(-3.0, 7.0), 2.2, _with_a(accent, 0.72 * alpha))
+	draw_circle(Vector2(5.0, 7.0), 2.4, _with_a(accent, 0.72 * alpha))
+	draw_circle(Vector2(-8.5, 4.0), 1.8, _with_a(accent, 0.62 * alpha))
+	draw_circle(Vector2(-5.5, -7.5), 3.1, Color(1.0, 1.0, 1.0, 0.30 * alpha))
+	match branch:
+		"execute":
+			var red := Color(1.0, 0.34, 0.38)
+			var red_l := Color(1.0, 0.72, 0.72)
+			var ln2: float = (44.0 + 6.0 * float(level - 2)) - 10.0 * fire
+			var blade_out := PackedVector2Array([dir * 8.0 + perp * 6.4, dir * (ln2 + 10.0), dir * 8.0 - perp * 6.4])
+			draw_colored_polygon(blade_out, dk)
+			var blade_in := PackedVector2Array([dir * 10.0 + perp * 4.0, dir * (ln2 + 5.0), dir * 10.0 - perp * 4.0])
+			draw_colored_polygon(blade_in, _with_a(red.lerp(col, 0.25), alpha))
+			draw_line(dir * 13.0, dir * (ln2 + 2.0), _with_a(red_l, 0.9 * alpha), 1.8, true)
+			var tipv: Vector2 = dir * ln2
+			draw_arc(tipv, 6.8, 0.0, TAU, 16, _with_a(red, 0.85 * alpha), 1.8, true)
+			draw_line(tipv + perp * 9.5, tipv - perp * 9.5, _with_a(red_l, 0.9 * alpha), 1.8, true)
+			draw_line(tipv - dir * 9.5, tipv + dir * 9.5, _with_a(red_l, 0.9 * alpha), 1.8, true)
+			for k in range(2):
+				var bp: Vector2 = dir * (16.0 + float(k) * 11.0)
+				draw_line(bp + perp * 4.0, bp + perp * 8.0 - dir * 3.0, _with_a(red, 0.8 * alpha), 2.0, true)
+				draw_line(bp - perp * 4.0, bp - perp * 8.0 - dir * 3.0, _with_a(red, 0.8 * alpha), 2.0, true)
+			if fire > 0.05:
+				draw_circle(dir * (ln2 + 4.0), 4.5 + 7.0 * fire, Color(1.0, 0.85, 0.8, 0.50 * fire * alpha))
+		"rail":
+			var ln3: float = (48.0 + 9.0 * float(level - 2)) - 10.0 * fire
+			var rail_c := Color(0.72, 1.0, 0.88)
+			for sgn in [-1.0, 1.0]:
+				var o: Vector2 = perp * 3.8 * sgn
+				draw_line(dir * 8.0 + o, dir * ln3 + o, dk, 5.6, true)
+				draw_line(dir * 8.0 + o, dir * (ln3 - 1.0) + o, _with_a(col.lightened(0.14), alpha), 3.0, true)
+			for k in range(2):
+				var cp: Vector2 = dir * (14.0 + float(k) * (ln3 - 24.0))
+				draw_line(cp + perp * 4.6, cp - perp * 4.6, dk, 4.4, true)
+				draw_line(cp + perp * 4.2, cp - perp * 4.2, _with_a(rail_c, 0.8 * alpha), 1.8, true)
+			draw_line(dir * 11.0, dir * (ln3 - 3.0), _with_a(rail_c, 0.55 * alpha), 1.6, true)
+			for sgn in [-1.0, 1.0]:
+				var tp: Vector2 = dir * ln3 + perp * 3.8 * sgn
+				draw_circle(tp, 4.0, dk)
+				draw_circle(tp, 2.6, _with_a(rail_c, alpha))
+			if fire > 0.05:
+				draw_circle(dir * (ln3 + 4.0), 4.5 + 7.0 * fire, Color(0.85, 1.0, 0.92, 0.50 * fire * alpha))
+		_:
+			var tip: float = 37.0 - 10.0 * fire
+			draw_line(dir * 8.0, dir * tip, dk, 8.0, true)
+			draw_line(dir * 8.0, dir * (tip - 2.0), _with_a(col.lightened(0.12), alpha), 4.6, true)
+			draw_line(dir * 10.0, dir * (tip - 3.0), _with_a(accent, 0.80 * alpha), 1.8, true)
+			draw_circle(dir * (tip - 1.0), 4.8, dk)
+			draw_circle(dir * (tip - 1.0), 3.1, _with_a(accent, alpha))
+			draw_line(dir * tip + perp * 4.0, dir * (tip + 5.0) + perp * 6.0, _with_a(accent, alpha), 2.4, true)
+			draw_line(dir * tip - perp * 4.0, dir * (tip + 5.0) - perp * 6.0, _with_a(accent, alpha), 2.4, true)
+			if fire > 0.05:
+				draw_circle(dir * (tip + 4.0), 4.0 + 6.0 * fire, Color(0.86, 1.0, 0.90, 0.50 * fire * alpha))
+
+
+func _tower_nk(branch: String, level: int, aim: float, col: Color, accent: Color, fire: float, phase: float, alpha: float) -> void:
+	var dk: Color = col.darkened(0.62)
+	dk.a = alpha
+	var dk2: Color = col.darkened(0.42)
+	dk2.a = alpha
+	var dir := Vector2(cos(aim), sin(aim))
+	var perp := Vector2(-dir.y, dir.x)
+	var flame := Color(1.0, 0.55, 0.20)
+	var ember := Color(1.0, 0.86, 0.42)
+	var frost := Color(0.58, 0.88, 1.0)
+	var ice_white := Color(0.92, 0.99, 1.0)
+	# 柔光
+	draw_circle(Vector2.ZERO, 38.0, _with_a(col, 0.050 * alpha))
+	draw_circle(Vector2.ZERO, 25.0, _with_a(col, 0.125 * alpha))
+	# 分支外圈（胞体后方）
+	if branch == "frost":
+		draw_arc(Vector2.ZERO, 21.5, 0.0, TAU, 32, _with_a(frost, 0.55 * alpha), 2.2, true)
+		draw_arc(Vector2.ZERO, 21.5, 0.0, TAU, 32, _with_a(frost, 0.16 * alpha), 7.0, true)
+		for i in range(4):
+			var ca: float = phase * 0.5 + float(i) * TAU / 4.0 + 0.3
+			var cdv := Vector2(cos(ca), sin(ca))
+			var cp: Vector2 = cdv * 21.5
+			var tw: float = 0.72 + 0.28 * sin(phase * 3.0 + float(i) * 1.7)
+			var cperp := Vector2(-cdv.y, cdv.x)
+			var crystal := PackedVector2Array([
+				cp + cdv * 6.5 * tw, cp + cperp * 3.0 * tw, cp - cdv * 3.5, cp - cperp * 3.0 * tw,
+			])
+			draw_colored_polygon(crystal, _with_a(ice_white, 0.85 * alpha))
+			draw_line(cp - cdv * 3.0, cp + cdv * 5.0 * tw, _with_a(frost, 0.9 * alpha), 1.6, true)
+	elif branch == "flame":
+		draw_circle(Vector2.ZERO, 25.5, _with_a(flame, 0.17 * alpha))
+		draw_arc(Vector2.ZERO, 22.0, 0.0, TAU, 32, _with_a(flame, 0.58 * alpha), 2.8, true)
+		draw_arc(Vector2.ZERO, 22.0, 0.0, TAU, 32, _with_a(flame, 0.18 * alpha), 8.0, true)
+	# 颗粒细胞胞体
+	draw_circle(Vector2.ZERO, 18.6, dk)
+	draw_circle(Vector2.ZERO, 16.4, _with_a(col, alpha))
+	# 大核（肾形）
+	var nuc_col: Color = col.darkened(0.38)
+	nuc_col.a = alpha
+	draw_circle(Vector2(-3.6, 1.2), 6.6, nuc_col)
+	draw_circle(Vector2(2.2, -3.2), 4.6, nuc_col)
+	draw_circle(Vector2(-4.6, 0.4), 2.6, _with_a(col.lightened(0.15), 0.55 * alpha))
+	# 一圈杀伤颗粒
+	for i in range(7):
+		var ga: float = float(i) * TAU / 7.0 + phase * 0.25
+		var gp: Vector2 = Vector2(cos(ga), sin(ga)) * 11.6
+		var gr: float = 1.9 + 0.5 * sin(phase * 2.6 + float(i) * 1.3)
+		if branch == "flame":
+			draw_circle(gp, gr + 0.7, _with_a(ember, 0.96 * alpha))
+		elif branch == "frost":
+			draw_circle(gp, gr + 0.6, _with_a(ice_white, 0.95 * alpha))
+		else:
+			draw_circle(gp, gr + 0.2, _with_a(accent, 0.88 * alpha))
+	# 高光
+	draw_circle(Vector2(-7.0, -7.6), 3.4, Color(1.0, 1.0, 1.0, 0.36 * alpha))
+	# 喇叭形喷射口
+	var mouth_d: float = 24.5 - 5.0 * fire
+	var b1: Vector2 = dir * 11.5 + perp * 5.0
+	var b2: Vector2 = dir * 11.5 - perp * 5.0
+	var m1: Vector2 = dir * mouth_d + perp * 9.6
+	var m2: Vector2 = dir * mouth_d - perp * 9.6
+	draw_colored_polygon(PackedVector2Array([b1, m1, m2, b2]), dk)
+	draw_colored_polygon(PackedVector2Array([
+		b1.lerp(b2, 0.18), m1.lerp(m2, 0.14), m2.lerp(m1, 0.14), b2.lerp(b1, 0.18),
+	]), _with_a(col.lightened(0.08), alpha))
+	draw_circle(m1, 3.0, dk)
+	draw_circle(m2, 3.0, dk)
+	draw_circle(m1, 1.9, _with_a(accent, alpha))
+	draw_circle(m2, 1.9, _with_a(accent, alpha))
+	# 分支喷射口装饰
+	if branch == "flame":
+		draw_circle(dir * (mouth_d - 2.0), 7.8, _with_a(flame, 0.90 * alpha))
+		draw_circle(dir * (mouth_d - 2.0), 4.4, _with_a(ember, 0.97 * alpha))
+		# 炉口外迸的火舌
+		for i in range(3):
+			var o: float = (float(i) - 1.0) * 5.2
+			var la: float = 8.0 + 5.0 * sin(_time * 11.0 + float(i) * 2.1)
+			var base_p: Vector2 = dir * (mouth_d + 1.0) + perp * o
+			var tip_p: Vector2 = dir * (mouth_d + 1.0 + la) + perp * o * 0.55
+			draw_line(base_p, tip_p, _with_a(flame, 0.90 * alpha), 5.2, true)
+			draw_line(base_p, base_p.lerp(tip_p, 0.62), _with_a(ember, 0.95 * alpha), 2.6, true)
+			draw_circle(tip_p, 1.8, _with_a(ember, 0.9 * alpha))
+		# 两侧上升火星
+		for i in range(2):
+			var es: float = 0.5 + 0.5 * sin(_time * 5.0 + float(i) * 2.4)
+			var ep: Vector2 = dir * (mouth_d + 3.0 + 5.0 * es) + perp * ((float(i) - 0.5) * 15.0)
+			draw_circle(ep, 1.9 - 0.6 * es, Color(1.0, 0.82, 0.40, 0.85 * alpha))
+		if fire > 0.05:
+			draw_circle(dir * (mouth_d + 6.0), 4.5 + 6.5 * fire, Color(1.0, 0.62, 0.25, 0.5 * fire * alpha))
+	elif branch == "frost":
+		draw_circle(dir * (mouth_d - 2.0), 6.0, _with_a(frost, 0.65 * alpha))
+		draw_circle(dir * (mouth_d - 2.0), 3.2, _with_a(ice_white, 0.9 * alpha))
+		for i in range(2):
+			var sdv: Vector2 = perp * (1.0 if i == 0 else -1.0)
+			var sp: Vector2 = dir * (mouth_d - 1.0) + sdv * 10.5
+			var shard := PackedVector2Array([
+				sp + sdv * 6.5 + dir * 2.0, sp + dir * 3.4, sp - sdv * 2.6, sp - dir * 3.4,
+			])
+			draw_colored_polygon(shard, _with_a(ice_white, 0.9 * alpha))
+		draw_line(m1, dir * (mouth_d + 5.0) + perp * 13.0, _with_a(ice_white, 0.8 * alpha), 1.8, true)
+		draw_line(m2, dir * (mouth_d + 5.0) - perp * 13.0, _with_a(ice_white, 0.8 * alpha), 1.8, true)
+		if fire > 0.05:
+			draw_circle(dir * (mouth_d + 5.0), 4.0 + 6.0 * fire, Color(0.78, 0.95, 1.0, 0.5 * fire * alpha))
+	else:
+		if fire > 0.05:
+			draw_circle(dir * (mouth_d + 3.0), 3.0 + 5.0 * fire, Color(1.0, 0.85, 0.9, 0.5 * fire * alpha))
+
+
+func _tower_dendritic(branch: String, level: int, aim: float, col: Color, accent: Color, fire: float, phase: float, alpha: float) -> void:
+	var dk: Color = col.darkened(0.58)
+	dk.a = alpha
+	var dk2: Color = col.darkened(0.40)
+	dk2.a = alpha
+	var teal := Color(0.42, 0.95, 0.66)
+	var teal_l := Color(0.80, 1.0, 0.90)
+	var gold_l := Color(1.0, 0.90, 0.50)
+	# 柔光
+	draw_circle(Vector2.ZERO, 40.0, _with_a(col, 0.050 * alpha))
+	draw_circle(Vector2.ZERO, 25.0, _with_a(col, 0.125 * alpha))
+	# 分支外圈装饰（胞体后方）
+	if branch == "empower":
+		draw_circle(Vector2.ZERO, 25.0, _with_a(gold_l, 0.10 * alpha))
+		draw_arc(Vector2.ZERO, 22.5, 0.0, TAU, 30, _with_a(gold_l, 0.62 * alpha), 2.6, true)
+		draw_arc(Vector2.ZERO, 22.5, 0.0, TAU, 30, _with_a(gold_l, 0.16 * alpha), 8.0, true)
+		for i in range(5):
+			var ra: float = float(i) * TAU / 5.0 + phase * 0.35
+			var rdv := Vector2(cos(ra), sin(ra))
+			var rl: float = 24.5 + 3.0 * sin(phase * 3.0 + float(i) * 1.2) + 2.0 * float(level - 2)
+			var rcol: Color = gold_l if (i % 2 == 0) else accent
+			draw_line(rdv * 22.0, rdv * rl, _with_a(rcol, 0.75 * alpha), 2.4, true)
+			draw_circle(rdv * rl, 2.2, _with_a(gold_l, 0.9 * alpha))
+		for i in range(3):
+			var ca: float = -PI * 0.5 + (float(i) - 1.0) * 0.62
+			var cdv := Vector2(cos(ca), sin(ca))
+			var cbase: Vector2 = cdv * 21.0
+			var cperp := Vector2(-cdv.y, cdv.x)
+			var crown := PackedVector2Array([
+				cbase + cdv * 8.0, cbase + cperp * 3.4, cbase - cdv * 2.0, cbase - cperp * 3.4,
+			])
+			draw_colored_polygon(crown, _with_a(gold_l, 0.92 * alpha))
+	elif branch == "haste":
+		draw_circle(Vector2.ZERO, 25.0, _with_a(teal, 0.10 * alpha))
+		for i in range(3):
+			var rp: float = fposmod(phase * 0.22 + float(i) / 3.0, 1.0)
+			var rr: float = 17.0 + rp * 11.0
+			draw_arc(Vector2.ZERO, rr, 0.0, TAU, 30, _with_a(teal_l, (1.0 - rp) * 0.62 * alpha), 2.2, true)
+		draw_arc(Vector2.ZERO, 22.0, phase * 0.8, phase * 0.8 + PI * 0.6, 12, _with_a(teal, 0.78 * alpha), 2.4, true)
+		draw_arc(Vector2.ZERO, 22.0, phase * 0.8 + PI, phase * 0.8 + PI * 1.6, 12, _with_a(teal, 0.78 * alpha), 2.4, true)
+	# 星状树突（6 条，带分叉与轻微摆动）
+	var dend_col: Color = col
+	var tip_col: Color = accent
+	if branch == "haste":
+		tip_col = teal_l
+		dend_col = col.lerp(teal, 0.30)
+	elif branch == "empower":
+		tip_col = gold_l
+	for i in range(6):
+		var a: float = float(i) * TAU / 6.0 + 0.35 + 0.10 * sin(phase * 0.9 + float(i) * 1.7)
+		var dv := Vector2(cos(a), sin(a))
+		var dvp := Vector2(-dv.y, dv.x)
+		var ln: float = 24.5 + 2.5 * sin(phase * 1.3 + float(i) * 2.1) + 1.5 * float(level - 1)
+		var bend: float = 2.6 * sin(phase + float(i) * 1.9)
+		var p0: Vector2 = dv * 10.5
+		var pm: Vector2 = dv * (ln * 0.58) + dvp * bend
+		var pt: Vector2 = dv * ln + dvp * bend * 0.4
+		draw_polyline(PackedVector2Array([p0, pm, pt]), dk, 4.4, true)
+		draw_polyline(PackedVector2Array([p0, pm, pt]), _with_a(dend_col, alpha), 2.6, true)
+		# 分叉（隔条分叉，控制绘制量）
+		if i % 2 == 0:
+			var fork_dir: Vector2 = (pt - pm).normalized()
+			var fperp := Vector2(-fork_dir.y, fork_dir.x)
+			var fe: Vector2 = pm + (fork_dir * 0.7 + fperp * 0.7) * (ln * 0.28)
+			draw_line(pm, fe, _with_a(dend_col.darkened(0.15), alpha), 2.2, true)
+		draw_circle(pt, 2.6, _with_a(tip_col, 0.95 * alpha))
+	# 胞体
+	draw_circle(Vector2.ZERO, 14.8, dk)
+	draw_circle(Vector2.ZERO, 13.0, _with_a(col, alpha))
+	draw_circle(Vector2.ZERO, 8.6, dk2)
+	# 细胞核 + 高光
+	draw_circle(Vector2(-1.0, 0.5), 5.0, dk2)
+	draw_circle(Vector2(-2.2, -0.9), 2.2, _with_a(accent, 0.72 * alpha))
+	draw_circle(Vector2(-5.2, -5.8), 2.8, Color(1.0, 1.0, 0.92, 0.42 * alpha))
+	# 分支核心色
+	if branch == "empower":
+		draw_circle(Vector2.ZERO, 3.2 + 0.8 * sin(phase * 3.0), _with_a(gold_l, 0.8 * alpha))
+	elif branch == "haste":
+		draw_circle(Vector2.ZERO, 3.2 + 0.8 * sin(phase * 3.0), _with_a(teal_l, 0.8 * alpha))
+	else:
+		draw_circle(Vector2.ZERO, 2.6 + 0.5 * sin(phase * 2.0), _with_a(accent, 0.55 * alpha))
+
+
+# ══════════════════════════════════════════════════════════
+# 敌人
+# ══════════════════════════════════════════════════════════
+
+func _enemy_dir(e: Dictionary, pos: Vector2) -> Vector2:
+	var eid: int = int(e.get("id", 0))
+	var tc_v = e.get("target_cell", null)
+	if tc_v is Vector2i:
+		var tc: Vector2i = tc_v
+		if Data.cell_in_bounds(tc):
+			var tp: Vector2 = Data.cell_center(tc)
+			var d: Vector2 = tp - pos
+			if d.length_squared() > 16.0:
+				var dn: Vector2 = d.normalized()
+				_enemy_dirs[eid] = dn
+				return dn
+	var mem = _enemy_dirs.get(eid, null)
+	if mem is Vector2:
+		return mem
+	return Vector2.RIGHT
+
+
+func _hp_color(ratio: float) -> Color:
+	var good: Color = PALETTE.good
+	var gold: Color = Color(1.0, 0.82, 0.35)
+	var danger: Color = PALETTE.danger
+	if ratio > 0.5:
+		return gold.lerp(good, (ratio - 0.5) * 2.0)
+	return danger.lerp(gold, clampf(ratio * 2.0, 0.0, 1.0))
+
+
+func _draw_bars(pos: Vector2, radius: float, hp_ratio: float, shield_ratio: float, show_shield: bool, is_boss: bool, alpha: float) -> void:
+	var w: float = radius * (3.4 if is_boss else 2.4)
+	var h: float = 6.0 if is_boss else 3.6
+	var x: float = pos.x - w * 0.5
+	var y: float = pos.y - radius - (24.0 if is_boss else 10.0)
+	draw_rect(Rect2(x - 1.2, y - 1.2, w + 2.4, h + 2.4), Color(0.0, 0.02, 0.04, 0.78 * alpha))
+	var c: Color = _hp_color(hp_ratio)
+	draw_rect(Rect2(x, y, maxf(1.0, w * hp_ratio), h), _with_a(c, alpha))
+	if is_boss:
+		draw_rect(Rect2(x, y, maxf(1.0, w * hp_ratio), h * 0.4), Color(1.0, 1.0, 1.0, 0.22 * alpha))
+	# 护盾条（血条上方一小段青条）
+	if show_shield and shield_ratio > 0.001:
+		var sy: float = y - (5.2 if is_boss else 3.8)
+		var sh: float = 3.0 if is_boss else 2.2
+		draw_rect(Rect2(x - 1.0, sy - 1.0, w + 2.0, sh + 2.0), Color(0.0, 0.03, 0.06, 0.74 * alpha))
+		draw_rect(Rect2(x, sy, maxf(1.0, w * shield_ratio), sh), Color(0.42, 0.88, 1.0, alpha))
+
+
+func _draw_enemies() -> void:
+	var enemies = game.enemies
+	if not (enemies is Array):
+		return
+	for e in enemies:
+		if e is Dictionary:
+			_draw_one_enemy(e)
+
+
+func _draw_one_enemy(e: Dictionary) -> void:
+	var kind: String = str(e.get("kind", "virus"))
+	var def: Dictionary = Data.ENEMIES.get(kind, {})
+	if def.is_empty():
+		def = Data.ENEMIES["virus"]
+	var pos: Vector2 = e.get("pos", Vector2.ZERO)
+	var radius: float = float(e.get("radius", def.get("radius", 12.0)))
+	var hp: float = float(e.get("hp", 1.0))
+	var max_hp: float = maxf(float(e.get("max_hp", 1.0)), 0.001)
+	var age: float = float(e.get("age", 1.0))
+	var flash: float = float(e.get("flash", 0.0))
+	var slow: float = float(e.get("slow_timer", 0.0))
+	var eid: int = int(e.get("id", 0))
+	var t: float = _time + float(eid) * 0.731
+	var dir: Vector2 = _enemy_dir(e, pos)
+	var shield: float = float(e.get("shield", 0.0))
+	var shield_max: float = float(e.get("shield_max", 0.0))
+	var shield_ratio: float = clampf(shield / maxf(shield_max, 0.001), 0.0, 1.0) if shield_max > 0.0 else 0.0
+	var sprint_t: float = float(e.get("sprint_timer", 0.0))
+	var vuln_t: float = float(e.get("vulnerable_timer", 0.0))
+	var poison_t: float = float(e.get("poison_timer", 0.0))
+	var enraged: bool = bool(e.get("enraged", false))
+	var burn_t: float = float(e.get("burn_timer", 0.0))
+	var flying: bool = bool(def.get("flying", false))
+
+	# 入场缩放 / 淡入
+	var appear: float = 1.0
+	var alpha: float = 1.0
+	if age < 0.35:
+		var k: float = clampf(age / 0.35, 0.0, 1.0)
+		appear = 0.35 + 0.65 * (1.0 - pow(1.0 - k, 3.0))
+		alpha = k
+
+	var col = def.get("color", Color(1.0, 0.4, 0.45))
+	if not (col is Color):
+		col = Color(1.0, 0.4, 0.45)
+	var accent = def.get("accent", Color(1.0, 0.85, 0.85))
+	if not (accent is Color):
+		accent = Color(1.0, 0.85, 0.85)
+	var is_boss: bool = bool(def.get("is_boss", false))
+	var fa: float = clampf(flash / 0.10, 0.0, 1.0)
+	if fa > 0.0:
+		col = col.lerp(Color(1.0, 1.0, 1.0), 0.45 * fa)
+		accent = accent.lerp(Color(1.0, 1.0, 1.0), 0.45 * fa)
+	if sprint_t > 0.0:
+		col = col.lerp(Color(1.0, 1.0, 0.85), 0.25)
+		accent = accent.lerp(Color(1.0, 1.0, 1.0), 0.30)
+
+	# 飞行敌人：悬浮偏移 + 地面椭圆投影（纯视觉，不影响判定位置）
+	var draw_pos: Vector2 = pos
+	if flying:
+		draw_pos = pos + Vector2(0.0, sin(t * 2.6) * 3.2 - 4.0)
+		draw_set_transform(pos + Vector2(0.0, radius * 1.20) + _shake, 0.0, Vector2(1.0, 0.40))
+		draw_circle(Vector2.ZERO, radius * (1.02 - 0.05 * sin(t * 2.6)), Color(0.0, 0.01, 0.02, 0.46 * alpha))
+		draw_circle(Vector2.ZERO, radius * 0.56, Color(0.0, 0.01, 0.02, 0.30 * alpha))
+		_reset_local()
+
+	var rot: float = dir.angle() if (kind == "bacteria" or kind == "sprinter" or kind == "splitter" or kind == "phage") else 0.0
+	_set_local(draw_pos, rot, Vector2(appear, appear))
+	match kind:
+		"bacteria":
+			_enemy_bacteria_body(radius, col, accent, t, alpha)
+		"spore":
+			_enemy_spore_body(radius, col, accent, t, alpha, dir)
+		"sprinter":
+			_enemy_sprinter_body(radius, col, accent, t, alpha, sprint_t > 0.0)
+		"shield":
+			_enemy_shield_body(radius, col, accent, t, alpha, shield_ratio)
+		"splitter":
+			_enemy_splitter_body(radius, col, accent, t, alpha)
+		"aerosol":
+			_enemy_aerosol_body(radius, col, accent, t, alpha, dir)
+		"phage":
+			_enemy_phage_body(radius, col, accent, t, alpha)
+		"boss":
+			_enemy_boss_body(radius, col, accent, t, alpha, shield_ratio, enraged)
+		_:
+			_enemy_virus_body(radius, col, accent, t, alpha)
+	_reset_local()
+
+	var ar: float = radius * appear
+
+	# 受击白闪
+	if fa > 0.0:
+		draw_circle(draw_pos, ar * 0.95, Color(1.0, 1.0, 1.0, 0.35 * fa * alpha))
+
+	# 减速冰霜光环
+	if slow > 0.0:
+		var sa: float = clampf(slow / 0.25, 0.0, 1.0)
+		var sr: float = ar + 5.0 + 1.4 * sin(t * 6.0)
+		draw_arc(draw_pos, sr, 0.0, TAU, 24, Color(0.55, 0.90, 1.0, 0.68 * sa), 2.0, true)
+		for k2 in range(3):
+			var fang: float = t * 1.6 + float(k2) * TAU / 3.0
+			var fp: Vector2 = draw_pos + Vector2(cos(fang), sin(fang)) * sr
+			draw_circle(fp, 2.2, Color(0.86, 0.97, 1.0, 0.80 * sa))
+
+	# 虚弱（破绽）：粉色裂环 + 亮点
+	if vuln_t > 0.0:
+		var va: float = clampf(vuln_t / 0.3, 0.0, 1.0)
+		var vp: float = 0.65 + 0.35 * sin(t * 7.0)
+		var vcol := Color(1.0, 0.62, 0.86)
+		for i in range(3):
+			var a0: float = -t * 1.6 + float(i) * TAU / 3.0
+			draw_arc(draw_pos, ar + 6.5, a0, a0 + 0.72, 6, Color(vcol.r, vcol.g, vcol.b, 0.85 * va), 2.2, true)
+		for i in range(3):
+			var ma: float = t * 1.6 + float(i) * TAU / 3.0 + 0.5
+			draw_circle(draw_pos + Vector2(cos(ma), sin(ma)) * (ar + 6.5), 1.9, Color(1.0, 0.88, 0.95, 0.9 * va * vp))
+
+	# 中毒：绿色气泡 + 微光
+	if poison_t > 0.0:
+		var pa: float = clampf(poison_t / 0.3, 0.0, 1.0)
+		var pcol := Color(0.62, 0.95, 0.35)
+		draw_arc(draw_pos, ar + 4.0, 0.0, TAU, 20, Color(pcol.r, pcol.g, pcol.b, 0.28 * pa), 1.6, true)
+		for i in range(2):
+			var ba: float = t * 2.2 + float(i) * PI
+			var bp: Vector2 = draw_pos + Vector2(cos(ba), sin(ba)) * (ar + 5.0) + Vector2(0.0, -2.5 * sin(t * 3.0 + float(i)))
+			draw_circle(bp, 2.4, Color(pcol.r, pcol.g, pcol.b, 0.80 * pa))
+			draw_circle(bp + Vector2(-0.7, -0.7), 0.9, Color(1.0, 1.0, 0.82, 0.85 * pa))
+
+	# 灼烧：橙红火苗 + 暖色叠加（与中毒绿、减速青区分）
+	if burn_t > 0.0:
+		var bna: float = clampf(burn_t / 0.3, 0.0, 1.0)
+		draw_circle(draw_pos, ar * 0.98, Color(1.0, 0.34, 0.12, 0.18 * bna))
+		for i in range(2):
+			var fxi: float = (float(i) - 0.5) * ar * 0.95 + sin(t * 9.0 + float(i) * 2.4) * 2.0
+			var fyi: float = -ar * (0.62 + 0.18 * float(i)) - 2.0 * sin(t * 11.0 + float(i) * 1.7)
+			var bpt: Vector2 = draw_pos + Vector2(fxi, fyi + ar * 0.34)
+			var tpt: Vector2 = draw_pos + Vector2(fxi + sin(t * 12.0 + float(i) * 2.3) * 2.4, fyi - ar * 0.64)
+			draw_line(bpt, tpt, Color(1.0, 0.46, 0.15, 0.80 * bna), 4.4, true)
+			draw_circle(bpt.lerp(tpt, 0.55), 2.4, Color(1.0, 0.86, 0.38, 0.94 * bna))
+			draw_circle(tpt, 1.7, Color(1.0, 0.90, 0.52, 0.88 * bna))
+
+	# 头顶血条 + 护盾条
+	_draw_bars(pos, radius, clampf(hp / max_hp, 0.0, 1.0), shield_ratio, shield_max > 0.0, is_boss, alpha)
+
+	# 首领名字
+	if is_boss and _font != null:
+		var label: String = "超级细菌"
+		var fs: int = 13
+		var tw: float = _font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+		var ty: float = pos.y - radius - 37.0
+		draw_string(_font, Vector2(pos.x - tw * 0.5 + 1.2, ty + 1.4), label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.0, 0.0, 0.0, 0.75 * alpha))
+		draw_string(_font, Vector2(pos.x - tw * 0.5, ty), label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(1.0, 0.86, 0.52, alpha))
+
+
+func _enemy_virus_body(r: float, col: Color, accent: Color, t: float, alpha: float) -> void:
+	var spike_col: Color = _with_a(accent.lerp(col, 0.35), alpha * 0.95)
+	var knob_col: Color = _with_a(accent, alpha)
+	var rot: float = t * 0.55
+	for i in range(6):
+		var ang: float = rot + float(i) * TAU / 6.0
+		var dv := Vector2(cos(ang), sin(ang))
+		var outer: float = r * (1.42 + 0.13 * sin(t * 4.0 + float(i) * 1.7))
+		draw_line(dv * r * 0.85, dv * outer, spike_col, 2.4, true)
+		if i % 2 == 0:
+			draw_circle(dv * outer, 2.3, knob_col)
+	draw_circle(Vector2.ZERO, r * 1.04, Color(0.20, 0.04, 0.08, alpha))
+	draw_circle(Vector2.ZERO, r * 0.92, _with_a(col, alpha))
+	draw_circle(Vector2.ZERO, r * 0.55, Color(0.50, 0.10, 0.17, alpha))
+	draw_circle(Vector2(-r * 0.28, -r * 0.30), r * 0.30, _with_a(accent, alpha * 0.55))
+	draw_circle(Vector2(r * 0.25, r * 0.28), r * 0.16, Color(0.75, 0.22, 0.30, alpha * 0.8))
+
+
+func _enemy_bacteria_body(r: float, col: Color, accent: Color, t: float, alpha: float) -> void:
+	for i in range(2):
+		var pts := PackedVector2Array()
+		for k in range(5):
+			var kf: float = float(k) / 4.0
+			var x: float = -r * 1.0 - kf * r * 1.45
+			var y: float = sin(t * 7.0 - kf * 3.4 + float(i) * 2.3) * r * 0.30 * (0.25 + kf) + (float(i) - 0.5) * r * 0.45 * kf
+			pts.append(Vector2(x, y))
+		draw_polyline(pts, _with_a(accent, 0.62 * alpha), 1.8, true)
+	var half_len: float = r * 1.42
+	var w: float = r * 0.72
+	var c: float = half_len - w
+	var dark := Color(0.20, 0.09, 0.36, alpha)
+	draw_rect(Rect2(-c, -w * 1.06, c * 2.0, w * 2.12), dark)
+	draw_circle(Vector2(-c, 0.0), w * 1.06, dark)
+	draw_circle(Vector2(c, 0.0), w * 1.06, dark)
+	draw_rect(Rect2(-c, -w, c * 2.0, w * 2.0), _with_a(col, alpha))
+	draw_circle(Vector2(-c, 0.0), w, _with_a(col, alpha))
+	draw_circle(Vector2(c, 0.0), w, _with_a(col, alpha))
+	draw_circle(Vector2(-c * 0.45, w * 0.12), w * 0.26, _with_a(accent, 0.55 * alpha))
+	draw_circle(Vector2(c * 0.10, -w * 0.28), w * 0.22, _with_a(accent, 0.50 * alpha))
+	draw_circle(Vector2(c * 0.62, w * 0.18), w * 0.20, _with_a(accent, 0.50 * alpha))
+	draw_circle(Vector2(-c * 0.05, w * 0.05), w * 0.42, Color(0.34, 0.16, 0.58, alpha * 0.85))
+	draw_circle(Vector2(-c * 0.35, -w * 0.42), w * 0.30, Color(1.0, 1.0, 1.0, 0.26 * alpha))
+
+
+func _enemy_spore_body(r: float, col: Color, accent: Color, t: float, alpha: float, dir: Vector2) -> void:
+	for i in range(3):
+		var back: float = r * (1.35 + float(i) * 0.62) + 2.0 * sin(t * 9.0 + float(i) * 1.4)
+		var side: Vector2 = Vector2(-dir.y, dir.x) * sin(t * 7.0 + float(i)) * 2.2
+		draw_circle(-dir * back + side, r * (0.48 - float(i) * 0.11), _with_a(accent, (0.38 - float(i) * 0.11) * alpha))
+	draw_circle(Vector2.ZERO, r * 1.08, Color(0.10, 0.30, 0.08, alpha))
+	draw_circle(Vector2.ZERO, r * 0.96, _with_a(col, alpha))
+	draw_circle(Vector2(-r * 0.28, -r * 0.30), r * 0.36, _with_a(accent, 0.78 * alpha))
+	for i in range(2):
+		var a: float = t * 3.6 + float(i) * PI
+		draw_circle(Vector2(cos(a), sin(a)) * r * 0.62, r * 0.25, _with_a(accent, 0.92 * alpha))
+
+
+func _enemy_sprinter_body(r: float, col: Color, accent: Color, t: float, alpha: float, sprinting: bool) -> void:
+	var dk := Color(0.28, 0.16, 0.03, alpha)
+	var dk2 := Color(0.50, 0.32, 0.08, alpha)
+	# 长鞭毛尾巴
+	var wave_speed: float = 15.0 if sprinting else 9.0
+	for k in range(2):
+		var pts := PackedVector2Array()
+		for i in range(6):
+			var f: float = float(i) / 5.0
+			var x: float = -r * 0.72 - f * r * (2.1 if sprinting else 2.6)
+			var y: float = (float(k) - 0.5) * r * 0.45 + sin(t * wave_speed - f * 4.6 + float(k) * 1.9) * (1.6 + 4.2 * f) * (0.55 + 0.45 * f)
+			pts.append(Vector2(x, y))
+		draw_polyline(pts, _with_a(accent, 0.78 * alpha), 1.8 if not sprinting else 2.4, true)
+	# 流线型胞体（前端宽、尾端窄）
+	var out := PackedVector2Array()
+	var inn := PackedVector2Array()
+	for i in range(14):
+		var a: float = float(i) * TAU / 14.0
+		var cs: float = cos(a)
+		var sn: float = sin(a)
+		var taper: float = 0.62 + 0.38 * cs
+		var bx: float = cs * r * 1.32
+		var by: float = sn * r * 0.82 * taper
+		out.append(Vector2(bx * 1.08, by * 1.10))
+		inn.append(Vector2(bx * 0.94, by * 0.90))
+	draw_colored_polygon(out, dk)
+	draw_colored_polygon(inn, _with_a(col, alpha))
+	# 核 + 高光
+	draw_circle(Vector2(r * 0.18, 0.0), r * 0.42, dk2)
+	draw_circle(Vector2(r * 0.10, -r * 0.06), r * 0.20, _with_a(accent, 0.70 * alpha))
+	draw_circle(Vector2(-r * 0.25, -r * 0.38), r * 0.22, Color(1.0, 1.0, 0.90, 0.50 * alpha))
+	draw_line(Vector2(-r * 0.95, 0.0), Vector2(-r * 1.55, 0.0), dk, 3.2, true)
+	if sprinting:
+		draw_circle(Vector2.ZERO, r * 1.60, _with_a(col, 0.22 * alpha))
+		for k in range(3):
+			var yy: float = (float(k) - 1.0) * r * 0.62
+			var x0: float = -r * (1.35 + 0.5 * float(k % 2))
+			draw_line(Vector2(x0, yy), Vector2(x0 - r * 1.45, yy), Color(1.0, 0.95, 0.70, 0.58 * alpha), 2.0, true)
+
+
+func _enemy_shield_body(r: float, col: Color, accent: Color, t: float, alpha: float, sr: float) -> void:
+	var dk := Color(0.04, 0.12, 0.24, alpha)
+	var dk2 := Color(0.10, 0.28, 0.50, alpha)
+	var hex_r: float = r * 1.95
+	if sr > 0.005:
+		var rot: float = t * 0.8
+		var hp := PackedVector2Array()
+		for i in range(6):
+			var a: float = rot + float(i) * TAU / 6.0
+			hp.append(Vector2(cos(a), sin(a)) * hex_r)
+		draw_colored_polygon(hp, Color(0.40, 0.84, 1.0, (0.05 + 0.06 * sr) * alpha))
+		var hp_loop := hp.duplicate()
+		hp_loop.append(hp[0])
+		draw_polyline(hp_loop, Color(0.40, 0.86, 1.0, 0.18 * sr * alpha), 6.0, true)
+		for i in range(6):
+			var seg: float = clampf(sr * 6.0 - float(i), 0.0, 1.0)
+			if seg <= 0.03:
+				continue
+			var p0: Vector2 = hp[i]
+			var p1: Vector2 = hp[(i + 1) % 6]
+			var pe: Vector2 = p0.lerp(p1, seg)
+			draw_line(p0, pe, Color(0.86, 0.98, 1.0, 0.86 * alpha), 2.2, true)
+			draw_circle(p0, 2.3, Color(0.92, 0.99, 1.0, 0.92 * alpha))
+		draw_arc(Vector2.ZERO, hex_r + 2.5 + 1.2 * sin(t * 4.0), 0.0, TAU, 24, Color(0.50, 0.90, 1.0, 0.22 * sr * alpha), 1.3, true)
+	# 核心球
+	draw_circle(Vector2.ZERO, r * 1.06, dk)
+	draw_circle(Vector2.ZERO, r * 0.92, _with_a(col, alpha))
+	draw_circle(Vector2.ZERO, r * 0.56, dk2)
+	draw_circle(Vector2(-r * 0.28, -r * 0.30), r * 0.32, _with_a(accent, 0.72 * alpha))
+	draw_circle(Vector2(r * 0.22, r * 0.26), r * 0.16, Color(0.16, 0.42, 0.70, 0.8 * alpha))
+
+
+func _enemy_splitter_body(r: float, col: Color, accent: Color, t: float, alpha: float) -> void:
+	var dk := Color(0.04, 0.22, 0.16, alpha)
+	var dk2 := Color(0.09, 0.38, 0.28, alpha)
+	var sq: float = 0.5 + 0.5 * sin(t * 3.2)
+	var waist: float = lerpf(0.46, 0.74, sq)
+	var l: float = r * 1.30 * (1.0 - 0.06 * sq)
+	var w: float = r * 0.88
+	var out := PackedVector2Array()
+	var inn := PackedVector2Array()
+	var n: int = 18
+	for i in range(n):
+		var a: float = float(i) * TAU / float(n)
+		var ca: float = cos(a)
+		var sa: float = sin(a)
+		var pin: float = waist + (1.0 - waist) * pow(absf(ca), 1.6)
+		var vx: float = ca * l
+		var vy: float = sa * w * pin
+		out.append(Vector2(vx * 1.07, vy * 1.09))
+		inn.append(Vector2(vx * 0.94, vy * 0.91))
+	draw_colored_polygon(out, dk)
+	draw_colored_polygon(inn, _with_a(col, alpha))
+	# 缢缩沟
+	var crease: float = w * waist * 0.72
+	draw_line(Vector2(0.0, -crease), Vector2(0.0, crease), dk, 2.4, true)
+	draw_line(Vector2(-1.2, -crease * 0.6), Vector2(-1.2, crease * 0.6), Color(1.0, 1.0, 0.95, 0.28 * alpha), 1.4, true)
+	# 双核
+	for sgn in [-1.0, 1.0]:
+		var nc: Vector2 = Vector2(sgn * l * 0.46, 0.0)
+		draw_circle(nc, r * 0.40, dk2)
+		draw_circle(nc + Vector2(-r * 0.08, -r * 0.10), r * 0.17, _with_a(accent, 0.72 * alpha))
+	draw_circle(Vector2(-l * 0.25, w * 0.42), 1.9, _with_a(accent, 0.70 * alpha))
+	draw_circle(Vector2(l * 0.30, -w * 0.40), 1.7, _with_a(accent, 0.60 * alpha))
+	draw_circle(Vector2(-l * 0.35, -w * 0.42), r * 0.16, Color(1.0, 1.0, 1.0, 0.34 * alpha))
+
+
+func _enemy_boss_body(r: float, col: Color, accent: Color, t: float, alpha: float, sr: float, enraged: bool) -> void:
+	var aura_p: float = 0.5 + 0.5 * sin(t * (9.0 if enraged else 3.0))
+	# 警示光环（狂暴时更红更亮）
+	draw_circle(Vector2.ZERO, r * 1.95 + 3.0 * aura_p, _with_a(Color(1.0, 0.42, 0.20) if enraged else col, (0.16 if enraged else 0.10) * alpha))
+	draw_arc(Vector2.ZERO, r * 1.58 + 2.5 * aura_p, 0.0, TAU, 40, Color(1.0, 0.48 if enraged else 0.30, 0.30, (0.32 + 0.30 * aura_p) * alpha), 2.5, true)
+	# 旋转的刺 / 皇冠
+	var rot: float = t * (1.7 if enraged else 0.9)
+	for i in range(8):
+		var ang: float = rot + float(i) * TAU / 8.0
+		var dv := Vector2(cos(ang), sin(ang))
+		var gold: bool = (i % 2 == 0)
+		var sc: Color = accent if gold else (Color(1.0, 0.50, 0.20) if enraged else Color(1.0, 0.34, 0.44))
+		draw_line(dv * r * 1.04, dv * r * (1.42 + 0.08 * sin(t * 5.0 + float(i))), _with_a(sc, alpha), 4.2 if gold else 3.0, true)
+		if gold:
+			draw_circle(dv * r * 1.38, 3.4, _with_a(accent, alpha))
+	# 多层甲壳
+	draw_circle(Vector2.ZERO, r * 1.12, Color(0.16, 0.02, 0.07, alpha))
+	draw_circle(Vector2.ZERO, r, _with_a(col, alpha))
+	draw_circle(Vector2.ZERO, r * 0.82, Color(0.52, 0.07, 0.15, alpha))
+	draw_arc(Vector2.ZERO, r * 0.82, -rot * 1.3, -rot * 1.3 + PI * 0.8, 16, _with_a(accent, 0.78 * alpha), 2.6, true)
+	draw_arc(Vector2.ZERO, r * 0.82, -rot * 1.3 + PI, -rot * 1.3 + PI * 1.8, 16, _with_a(accent, 0.78 * alpha), 2.6, true)
+	draw_arc(Vector2.ZERO, r * 0.62, rot * 0.8, rot * 0.8 + TAU, 24, Color(0.28, 0.03, 0.08, alpha), 2.4, true)
+	# 发光核心
+	draw_circle(Vector2.ZERO, r * 0.42, Color(0.32, 0.03, 0.09, alpha))
+	draw_circle(Vector2.ZERO, r * 0.27 + 2.0 * sin(t * 5.0), Color(1.0, 0.62, 0.28, alpha * 0.95) if enraged else Color(1.0, 0.72, 0.34, alpha * 0.92))
+	draw_circle(Vector2(-r * 0.15, -r * 0.17), r * 0.19, Color(1.0, 0.93, 0.72, 0.40 * alpha))
+	draw_circle(Vector2(-r * 0.42, -r * 0.48), r * 0.26, Color(1.0, 1.0, 1.0, 0.20 * alpha))
+	# 护盾六边形
+	if sr > 0.005:
+		var hrot: float = -t * 0.6
+		var hr: float = r * 1.85
+		var hp := PackedVector2Array()
+		for i in range(6):
+			var ha: float = hrot + float(i) * TAU / 6.0
+			hp.append(Vector2(cos(ha), sin(ha)) * hr)
+		var hp_loop := hp.duplicate()
+		hp_loop.append(hp[0])
+		draw_polyline(hp_loop, Color(0.40, 0.86, 1.0, 0.18 * sr * alpha), 8.0, true)
+		for i in range(6):
+			var seg: float = clampf(sr * 6.0 - float(i), 0.0, 1.0)
+			if seg <= 0.03:
+				continue
+			var p0: Vector2 = hp[i]
+			var p1: Vector2 = hp[(i + 1) % 6]
+			var pe: Vector2 = p0.lerp(p1, seg)
+			draw_line(p0, pe, Color(0.86, 0.98, 1.0, 0.85 * alpha), 3.0, true)
+			draw_circle(p0, 3.2, Color(0.92, 0.99, 1.0, 0.90 * alpha))
+	# 狂暴焰刺
+	if enraged:
+		for i in range(6):
+			var fa: float = -t * 2.4 + float(i) * TAU / 6.0
+			var fdv := Vector2(cos(fa), sin(fa))
+			var fl: float = r * (1.92 + 0.24 * sin(t * 12.0 + float(i) * 1.7))
+			draw_line(fdv * r * 1.45, fdv * fl, Color(1.0, 0.55, 0.22, 0.80 * alpha), 4.0, true)
+			draw_circle(fdv * fl, 2.6, Color(1.0, 0.86, 0.45, 0.90 * alpha))
+
+
+func _enemy_aerosol_body(r: float, col: Color, accent: Color, t: float, alpha: float, dir: Vector2) -> void:
+	var dk := Color(0.12, 0.26, 0.36, alpha)
+	# 柔和光晕
+	draw_circle(Vector2.ZERO, r * 1.95, _with_a(col, 0.10 * alpha))
+	# 向后飘散的雾尾
+	var back: Vector2 = -dir
+	for i in range(3):
+		var bf: float = r * (1.25 + 0.62 * float(i)) + 2.5 * sin(t * 4.5 + float(i) * 1.6)
+		var side: Vector2 = Vector2(-dir.y, dir.x) * sin(t * 3.6 + float(i) * 2.2) * (2.2 + float(i) * 1.4)
+		draw_circle(back * bf + side, r * (0.62 - 0.13 * float(i)), _with_a(col.lightened(0.2), (0.26 - 0.07 * float(i)) * alpha))
+	# 大小不一的小水珠簇
+	var drops: Array = [
+		[Vector2(-r * 0.86, r * 0.52), 0.52], [Vector2(r * 0.72, -r * 0.58), 0.48],
+		[Vector2(r * 0.58, r * 0.72), 0.40], [Vector2(-r * 0.32, -r * 0.88), 0.36],
+	]
+	for i in range(drops.size()):
+		var dp: Vector2 = drops[i][0] + Vector2(sin(t * 3.0 + float(i) * 1.7), cos(t * 2.6 + float(i) * 1.3)) * 1.4
+		var dr: float = r * float(drops[i][1])
+		draw_circle(dp, dr * 1.08, dk)
+		draw_circle(dp, dr, _with_a(col, alpha))
+		if i < 2:
+			draw_circle(dp + Vector2(-dr * 0.30, -dr * 0.32), dr * 0.34, Color(1.0, 1.0, 1.0, 0.72 * alpha))
+	# 主水珠
+	var sway: Vector2 = Vector2(sin(t * 2.4) * 1.2, cos(t * 2.0) * 1.0)
+	draw_circle(sway, r * 1.02, dk)
+	draw_circle(sway, r * 0.88, _with_a(col, alpha))
+	draw_circle(sway + Vector2(-r * 0.24, -r * 0.28), r * 0.34, _with_a(accent, 0.85 * alpha))
+	draw_circle(sway + Vector2(-r * 0.34, -r * 0.38), r * 0.15, Color(1.0, 1.0, 1.0, 0.85 * alpha))
+	# 环绕小雾滴
+	for i in range(2):
+		var oa: float = t * 2.8 + float(i) * PI
+		draw_circle(Vector2(cos(oa), sin(oa)) * r * 1.15, r * 0.22, _with_a(accent, 0.70 * alpha))
+
+
+func _enemy_phage_body(r: float, col: Color, accent: Color, t: float, alpha: float) -> void:
+	# 局部 +x 为前进方向：几何头部在前，尾鞘与尾丝在后
+	var dk := Color(0.12, 0.10, 0.30, alpha)
+	# 紫蓝微光
+	draw_circle(Vector2(r * 0.15, 0.0), r * 2.0, _with_a(col, 0.11 * alpha))
+	draw_circle(Vector2(r * 0.30, 0.0), r * 1.1, _with_a(col, 0.10 * alpha))
+	# 三对摆动尾丝
+	for i in range(3):
+		var sgn: float = 1.0 if (i % 2 == 0) else -1.0
+		var kk: float = float(i >> 1)
+		var base: Vector2 = Vector2(-r * 0.52, sgn * r * 0.12)
+		var mid: Vector2 = Vector2(-r * (1.02 + 0.10 * kk), sgn * r * (0.34 + 0.26 * kk) + sin(t * 5.0 + float(i) * 1.8) * r * 0.22)
+		var tip: Vector2 = Vector2(-r * (1.52 + 0.16 * kk) + sin(t * 4.2 + float(i) * 2.1) * r * 0.22, sgn * r * (0.72 + 0.34 * kk) + cos(t * 5.6 + float(i) * 1.4) * r * 0.28)
+		draw_polyline(PackedVector2Array([base, mid, tip]), dk, 3.4, true)
+		draw_polyline(PackedVector2Array([base, mid, tip]), _with_a(accent, 0.82 * alpha), 1.8, true)
+		draw_circle(tip, 2.0, _with_a(accent, 0.9 * alpha))
+	# 尾鞘 + 颈环
+	draw_line(Vector2(-r * 0.28, 0.0), Vector2(-r * 0.76, 0.0), dk, 4.6, true)
+	draw_line(Vector2(-r * 0.28, 0.0), Vector2(-r * 0.76, 0.0), _with_a(col.lightened(0.15), alpha), 2.6, true)
+	draw_circle(Vector2(-r * 0.30, 0.0), r * 0.28, dk)
+	draw_circle(Vector2(-r * 0.30, 0.0), r * 0.18, _with_a(accent, 0.9 * alpha))
+	# 二十面体感头部：六边形晶壳 + 切面线 + 高光
+	var hc: Vector2 = Vector2(r * 0.38, 0.0)
+	var hr: float = r * 0.74
+	var hrot: float = t * 0.35
+	var outer := PackedVector2Array()
+	var inner := PackedVector2Array()
+	for i in range(6):
+		var a: float = hrot + float(i) * TAU / 6.0 + PI / 6.0
+		var dv := Vector2(cos(a), sin(a))
+		outer.append(hc + dv * hr * 1.08)
+		inner.append(hc + dv * hr)
+	draw_colored_polygon(outer, dk)
+	draw_colored_polygon(inner, _with_a(col, alpha))
+	for i in range(3):
+		draw_line(hc, inner[i * 2], _with_a(accent, 0.42 * alpha), 1.5, true)
+	draw_circle(hc + Vector2(-hr * 0.10, -hr * 0.06), hr * 0.42, _with_a(accent, 0.36 * alpha))
+	draw_circle(hc + Vector2(-hr * 0.28, -hr * 0.32), hr * 0.20, Color(1.0, 1.0, 1.0, 0.62 * alpha))
+	draw_arc(hc, hr, hrot + PI * 0.9, hrot + PI * 1.6, 8, Color(1.0, 1.0, 1.0, 0.35 * alpha), 1.8, true)
+
+
+# ══════════════════════════════════════════════════════════
+# 特效绘制
+# ══════════════════════════════════════════════════════════
+
+func _draw_rings() -> void:
+	for rg in _rings:
+		var dur: float = maxf(float(rg["dur"]), 0.01)
+		var k: float = clampf(float(rg["t"]) / dur, 0.0, 1.0)
+		var e: float = 1.0 - pow(1.0 - k, 3.0)
+		var rad: float = lerpf(float(rg["r0"]), float(rg["r1"]), e)
+		var a: float = (1.0 - k) * (1.0 - 0.35 * k)
+		var c: Color = rg["col"]
+		var pos: Vector2 = rg["pos"]
+		var w: float = float(rg["w"])
+		match str(rg["kind"]):
+			"splash":
+				draw_circle(pos, rad, Color(c.r, c.g, c.b, a * 0.16))
+				draw_arc(pos, rad, 0.0, TAU, 36, Color(c.r, c.g, c.b, a * 0.9), maxf(1.2, w * (1.0 - 0.65 * k)), true)
+				draw_arc(pos, rad * 0.72, 0.0, TAU, 28, Color(1.0, 0.95, 0.85, a * 0.5), maxf(1.0, w * 0.5 * (1.0 - k)), true)
+			"toxin":
+				var cl: Color = c.lightened(0.3)
+				draw_circle(pos, rad, Color(c.r, c.g, c.b, a * 0.14))
+				draw_circle(pos, rad * 0.66, Color(c.r, c.g, c.b, a * 0.12))
+				draw_arc(pos, rad, 0.0, TAU, 28, Color(c.r, c.g, c.b, a * 0.55), maxf(1.2, w * 0.5 * (1.0 - 0.5 * k)), true)
+				draw_arc(pos, rad * 0.6, _time * 1.5, _time * 1.5 + PI * 1.2, 12, Color(cl.r, cl.g, cl.b, a * 0.45), maxf(1.0, w * 0.35), true)
+			"shield":
+				draw_arc(pos, rad, 0.0, TAU, 28, Color(c.r, c.g, c.b, a * 0.22), maxf(2.0, w * 1.8 * (1.0 - k)), true)
+				draw_arc(pos, rad, 0.0, TAU, 28, Color(0.85, 0.98, 1.0, a * 0.9), maxf(1.4, w * (1.0 - 0.5 * k)), true)
+				for i in range(6):
+					var sa: float = float(i) * TAU / 6.0 + k * 1.2
+					var sp: Vector2 = pos + Vector2(cos(sa), sin(sa)) * rad
+					draw_circle(sp, 3.2 * (1.0 - 0.5 * k), Color(0.9, 0.99, 1.0, a * 0.9))
+			"split":
+				draw_circle(pos, rad, Color(c.r, c.g, c.b, a * 0.14))
+				draw_arc(pos, rad, 0.0, TAU, 22, Color(c.r, c.g, c.b, a * 0.85), maxf(1.2, w * (1.0 - 0.5 * k)), true)
+				draw_arc(pos, rad * 0.7, 0.0, TAU, 16, Color(1.0, 1.0, 0.9, a * 0.5), maxf(1.0, w * 0.5), true)
+			"fill":
+				draw_circle(pos, rad, Color(c.r, c.g, c.b, a * 0.30))
+			_:
+				draw_arc(pos, rad, 0.0, TAU, 32, Color(c.r, c.g, c.b, a), maxf(1.0, w * (1.0 - 0.55 * k) + 0.4), true)
+
+
+func _draw_beams() -> void:
+	for b in _beams:
+		var dur: float = maxf(float(b["dur"]), 0.01)
+		var k: float = clampf(float(b["t"]) / dur, 0.0, 1.0)
+		var col: Color = b["col"]
+		var branch: String = str(b.get("branch", ""))
+		var shape: String = str(b.get("shape", "single"))
+		var from: Vector2 = b["from"]
+		var targets: Array = b["targets"]
+		if targets.is_empty():
+			continue
+		match shape:
+			"laser":
+				var a: float = 1.0 - k * k
+				var p: Vector2 = targets[0]
+				var diff: Vector2 = p - from
+				if diff.length_squared() < 0.01:
+					continue
+				draw_line(from, p, Color(0.45, 0.90, 1.0, 0.20 * a), 14.0, true)
+				draw_line(from, p, Color(0.62, 0.96, 1.0, 0.85 * a), 7.0, true)
+				draw_line(from, p, Color(1.0, 1.0, 1.0, 0.95 * a), 2.6, true)
+				draw_circle(from, 8.0 + 4.0 * a, Color(0.62, 0.96, 1.0, 0.55 * a))
+				draw_arc(p, 9.0 + 8.0 * k, 0.0, TAU, 18, Color(0.75, 0.98, 1.0, 0.6 * a), 2.0, true)
+				draw_circle(p, 5.0, Color(1.0, 1.0, 1.0, 0.6 * a))
+			"rail":
+				var a: float = 1.0 - k
+				var p: Vector2 = targets[0]
+				var diff: Vector2 = p - from
+				var dist: float = diff.length()
+				if dist < 0.001:
+					continue
+				var dir: Vector2 = diff / dist
+				var perp := Vector2(-dir.y, dir.x)
+				var rc := Color(0.70, 1.0, 0.88)
+				draw_line(from, p, Color(0.45, 1.0, 0.75, 0.16 * a), 24.0 * (0.5 + 0.5 * a), true)
+				for sgn in [-1.0, 1.0]:
+					var o: Vector2 = perp * 4.2 * sgn
+					draw_line(from + o, p + o, _with_a(rc, 0.82 * a), 3.6, true)
+				draw_line(from, p, Color(1.0, 1.0, 1.0, 0.95 * a), 2.4, true)
+				draw_line(from, from.lerp(p, 0.35), _with_a(rc, 0.35 * a), 12.0, true)
+				draw_circle(from, 3.0 + 10.0 * a, _with_a(rc, 0.6 * a))
+				draw_circle(p, 11.0 + 10.0 * k, _with_a(rc.lightened(0.3), 0.75 * a))
+				draw_arc(p, 16.0 + 22.0 * k, 0.0, TAU, 26, _with_a(rc, 0.62 * a), 2.4, true)
+				draw_arc(from, 10.0 + 14.0 * k, 0.0, TAU, 20, _with_a(rc, 0.5 * a), 2.0, true)
+			"sniper":
+				var a: float = 1.0 - k
+				var p: Vector2 = targets[0]
+				var diff: Vector2 = p - from
+				var dist: float = diff.length()
+				if dist < 0.001:
+					continue
+				var dir: Vector2 = diff / dist
+				var perp := Vector2(-dir.y, dir.x)
+				var sc: Color = col
+				if branch == "execute":
+					sc = col.lerp(Color(1.0, 0.34, 0.38), 0.55)
+				draw_line(from, p, _with_a(sc, 0.16 * a), 16.0 * (0.4 + 0.6 * a), true)
+				draw_line(from, p, _with_a(sc.lightened(0.25), 0.90 * a), 4.2, true)
+				draw_line(from, p, Color(1.0, 1.0, 1.0, 0.95 * a), 1.7, true)
+				draw_line(from + perp * 5.0, p + perp * 5.0, _with_a(sc, 0.35 * a), 1.2, true)
+				draw_line(from - perp * 5.0, p - perp * 5.0, _with_a(sc, 0.35 * a), 1.2, true)
+				draw_circle(from, 2.0 + 9.0 * a, _with_a(sc.lightened(0.3), 0.6 * a))
+				draw_circle(p, 10.0 + 8.0 * k, _with_a(sc.lightened(0.4), 0.7 * a))
+				draw_arc(p, 14.0 + 16.0 * k, 0.0, TAU, 24, _with_a(sc.lightened(0.3), 0.6 * a), 2.0, true)
+				if branch == "execute":
+					var red := Color(1.0, 0.42, 0.44, 0.75 * a)
+					draw_line(p - dir * 16.0 - perp * 10.0, p + dir * 16.0 + perp * 10.0, red, 2.2, true)
+					draw_line(p - dir * 16.0 + perp * 10.0, p + dir * 16.0 - perp * 10.0, red, 2.2, true)
+			"chain":
+				var a: float = 1.0 - k * k
+				var cc: Color = col
+				var wm: float = 1.0
+				if branch == "weaken":
+					cc = Color(1.0, 0.56, 0.84)
+					wm = 0.85
+				elif branch == "storm":
+					cc = Color(0.86, 0.62, 1.0)
+					wm = 1.35
+				var pts := PackedVector2Array()
+				pts.append(from)
+				var prev: Vector2 = from
+				var seed_i: float = float(int(b["seed"]) % 7)
+				for i in range(targets.size()):
+					var tv: Vector2 = targets[i]
+					var seg: Vector2 = tv - prev
+					if seg.length_squared() > 0.01:
+						var sdir: Vector2 = seg.normalized()
+						var sp := Vector2(-sdir.y, sdir.x)
+						for s in range(1, 4):
+							var f: float = float(s) / 4.0
+							var jitter: float = sin(_time * 70.0 + float(s) * 2.3 + float(i) * 1.7 + seed_i) * 7.5 * wm
+							pts.append(prev + seg * f + sp * jitter)
+					pts.append(tv)
+					prev = tv
+				draw_polyline(pts, _with_a(cc, 0.22 * a), 10.0 * wm, true)
+				draw_polyline(pts, _with_a(cc.lightened(0.2), 0.85 * a), 4.0 * wm, true)
+				draw_polyline(pts, Color(1.0, 0.95, 1.0, 0.90 * a), 1.6 * wm, true)
+				for tv2 in targets:
+					var tp: Vector2 = tv2
+					draw_circle(tp, 8.0, _with_a(cc, 0.35 * a))
+					draw_circle(tp, 4.0, _with_a(cc.lightened(0.4), a))
+			"splash":
+				var a: float = 1.0 - k * k
+				var p0: Vector2 = targets[0]
+				var dist: float = from.distance_to(p0)
+				var arc_h: float = minf(46.0, dist * 0.28)
+				var cur: Vector2 = from.lerp(p0, k) + Vector2(0.0, -sin(k * PI) * arc_h)
+				var pk: float = maxf(0.0, k - 0.12)
+				var prev: Vector2 = from.lerp(p0, pk) + Vector2(0.0, -sin(pk * PI) * arc_h)
+				var bc: Color = col
+				if branch == "pool":
+					bc = Color(0.70, 0.95, 0.30)
+				elif branch == "toxin":
+					bc = Color(0.80, 0.96, 0.40)
+				if branch == "toxin":
+					draw_circle(cur, 13.0, _with_a(bc, 0.16 * a))
+				draw_line(prev, cur, _with_a(bc, 0.35 * a), 9.0, true)
+				draw_line(prev, cur, _with_a(bc.lightened(0.25), 0.85 * a), 4.5, true)
+				draw_circle(cur, 9.0, _with_a(bc, 0.30 * a))
+				draw_circle(cur, 5.5, _with_a(bc.lightened(0.2), a))
+				draw_circle(cur + Vector2(-1.5, -1.5), 2.2, Color(1.0, 1.0, 0.9, 0.8 * a))
+				if k > 0.8:
+					var kk: float = (k - 0.8) / 0.2
+					draw_circle(p0, 8.0 + 14.0 * kk, _with_a(bc.lightened(0.3), 0.4 * (1.0 - kk)))
+			"cone":
+				var p: Vector2 = targets[0]
+				var diff: Vector2 = p - from
+				var clen: float = diff.length()
+				if clen < 1.0:
+					continue
+				_draw_cone_fx(from, diff.angle(), deg_to_rad(float(b.get("cone_deg", 60.0)) * 0.5), clen, branch, k, int(b["seed"]))
+			"single":
+				var a: float = 1.0 - k
+				var p: Vector2 = targets[0]
+				var burst: int = clampi(int(b.get("burst", 1)), 1, 5)
+				if burst > 1:
+					var diff: Vector2 = p - from
+					var dir: Vector2 = diff.normalized() if diff.length_squared() > 0.01 else Vector2.RIGHT
+					var perp := Vector2(-dir.y, dir.x)
+					for i in range(burst):
+						var ki: float = clampf(k * 1.35 - float(i) * 0.075, 0.0, 1.0)
+						if ki <= 0.0 or ki >= 1.0:
+							continue
+						var off: Vector2 = perp * ((float(i) - float(burst - 1) * 0.5) * 4.6)
+						var ai: float = 1.0 - ki
+						draw_line(from + off, p + off, _with_a(col, 0.22 * ai), 7.0, true)
+						draw_line(from + off, p + off, _with_a(col.lightened(0.35), ai), 2.6, true)
+						draw_line(from + off, p + off, Color(1.0, 1.0, 1.0, 0.85 * ai), 1.1, true)
+						draw_circle(p + off, 4.0 + 4.0 * ki, _with_a(col.lightened(0.4), 0.6 * ai))
+				else:
+					draw_line(from, p, _with_a(col, 0.22 * a), 9.0, true)
+					draw_line(from, p, _with_a(col.lightened(0.35), a), 3.2, true)
+					draw_line(from, p, Color(1.0, 1.0, 1.0, 0.85 * a), 1.3, true)
+					draw_circle(p, 5.0 + 6.0 * k, _with_a(col.lightened(0.4), 0.55 * a))
+			_:
+				var a: float = 1.0 - k
+				for tv in targets:
+					var tp: Vector2 = tv
+					draw_line(from, tp, _with_a(col, a), 2.5, true)
+
+
+func _sector_pts(center: Vector2, ang: float, half: float, radius: float, steps: int = 10) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	out.append(center)
+	for i in range(steps + 1):
+		var a: float = ang - half + (2.0 * half) * float(i) / float(steps)
+		out.append(center + Vector2(cos(a), sin(a)) * radius)
+	return out
+
+
+func _draw_cone_fx(from: Vector2, ang: float, half: float, length: float, branch: String, k: float, seed_i: int) -> void:
+	var a: float = (1.0 - k) * (1.0 - 0.35 * k)
+	var grow: float = 1.0 - pow(1.0 - minf(k * 2.2, 1.0), 3.0)
+	var rad: float = length * (0.42 + 0.58 * grow)
+	match branch:
+		"flame":
+			var c_out := Color(1.0, 0.30, 0.10)
+			var c_mid := Color(1.0, 0.58, 0.20)
+			var c_in := Color(1.0, 0.88, 0.46)
+			draw_colored_polygon(_sector_pts(from, ang, half, rad, 12), Color(c_out.r, c_out.g, c_out.b, 0.20 * a))
+			draw_colored_polygon(_sector_pts(from, ang, half * 0.86, rad * 0.84, 10), Color(c_mid.r, c_mid.g, c_mid.b, 0.24 * a))
+			draw_colored_polygon(_sector_pts(from, ang, half * 0.66, rad * 0.60, 8), Color(c_in.r, c_in.g, c_in.b, 0.30 * a))
+			draw_arc(from, rad * 0.96, ang - half, ang + half, 18, Color(c_out.r, c_out.g, c_out.b, 0.55 * a), 3.0, true)
+			for i in range(7):
+				var f: float = float(i) / 6.0
+				var ra: float = ang - half * 0.82 + half * 1.64 * f
+				var rdv := Vector2(cos(ra), sin(ra))
+				var rl: float = rad * (0.68 + 0.28 * sin(_time * 17.0 + float(i) * 1.3 + float(seed_i) * 0.7))
+				draw_line(from + rdv * 9.0, from + rdv * rl, Color(1.0, 0.56, 0.18, 0.72 * a), 3.0, true)
+				draw_line(from + rdv * 10.0, from + rdv * rl * 0.72, Color(1.0, 0.88, 0.48, 0.70 * a), 1.5, true)
+			draw_circle(from + Vector2(cos(ang), sin(ang)) * 12.0, 8.0 + 4.0 * a, Color(1.0, 0.78, 0.35, 0.55 * a))
+		"frost":
+			var f_out := Color(0.48, 0.82, 1.0)
+			var f_mid := Color(0.74, 0.93, 1.0)
+			var f_in := Color(0.95, 1.0, 1.0)
+			draw_colored_polygon(_sector_pts(from, ang, half, rad, 12), Color(f_out.r, f_out.g, f_out.b, 0.17 * a))
+			draw_colored_polygon(_sector_pts(from, ang, half * 0.86, rad * 0.84, 10), Color(f_mid.r, f_mid.g, f_mid.b, 0.21 * a))
+			draw_colored_polygon(_sector_pts(from, ang, half * 0.64, rad * 0.58, 8), Color(f_in.r, f_in.g, f_in.b, 0.26 * a))
+			draw_arc(from, rad * 0.96, ang - half, ang + half, 18, Color(f_out.r, f_out.g, f_out.b, 0.62 * a), 2.6, true)
+			for i in range(7):
+				var f: float = float(i) / 6.0
+				var ra: float = ang - half * 0.86 + half * 1.72 * f
+				var rdv := Vector2(cos(ra), sin(ra))
+				var rl: float = rad * (0.72 + 0.24 * sin(_time * 15.0 + float(i) * 1.7 + float(seed_i)))
+				draw_line(from + rdv * 10.0, from + rdv * rl, Color(0.86, 0.98, 1.0, 0.55 * a), 1.8, true)
+			for i in range(4):
+				var ha: float = ang + (float(i) / 3.0 - 0.5) * half * 1.45
+				var hd: float = rad * (0.46 + 0.42 * fposmod(float(i) * 0.37 + float(seed_i) * 0.13, 1.0))
+				var hp: Vector2 = from + Vector2(cos(ha), sin(ha)) * hd + Vector2(sin(_time * 3.0 + float(i)) * 3.0, cos(_time * 2.6 + float(i)) * 2.0)
+				var hs: float = 3.6 + 1.0 * sin(_time * 8.0 + float(i) * 1.3)
+				draw_line(hp - Vector2(hs, 0.0), hp + Vector2(hs, 0.0), Color(1.0, 1.0, 1.0, 0.85 * a), 1.6, true)
+				draw_line(hp - Vector2(0.0, hs), hp + Vector2(0.0, hs), Color(1.0, 1.0, 1.0, 0.85 * a), 1.6, true)
+				draw_circle(hp, 1.7, Color(0.92, 0.99, 1.0, 0.9 * a))
+		_:
+			var n_col := Color(1.0, 0.52, 0.62)
+			var n_acc := Color(1.0, 0.86, 0.90)
+			draw_colored_polygon(_sector_pts(from, ang, half, rad, 12), Color(n_col.r, n_col.g, n_col.b, 0.15 * a))
+			draw_colored_polygon(_sector_pts(from, ang, half * 0.82, rad * 0.78, 10), Color(n_acc.r, n_acc.g, n_acc.b, 0.16 * a))
+			draw_arc(from, rad * 0.96, ang - half, ang + half, 16, Color(n_col.r, n_col.g, n_col.b, 0.45 * a), 2.2, true)
+			for i in range(8):
+				var f: float = (float(i) + 0.5) / 8.0
+				var ra: float = ang - half * 0.86 + half * 1.72 * f
+				var rdv := Vector2(cos(ra), sin(ra))
+				var dist: float = rad * (0.55 + 0.42 * fposmod(float(i) * 0.37 + float(seed_i) * 0.17, 1.0))
+				var pp: Vector2 = from + rdv * dist
+				draw_line(pp - rdv * 9.0, pp, Color(n_col.r, n_col.g, n_col.b, 0.45 * a), 2.2, true)
+				draw_circle(pp, 3.0 + 0.8 * sin(_time * 20.0 + float(i)), Color(n_acc.r, n_acc.g, n_acc.b, 0.88 * a))
+			draw_circle(from + Vector2(cos(ang), sin(ang)) * 14.0, 7.5, Color(n_acc.r, n_acc.g, n_acc.b, 0.6 * a))
+
+
+func _draw_particles() -> void:
+	for p in _particles:
+		var lf: float = float(p["life"])
+		var mx: float = maxf(float(p["max"]), 0.001)
+		var k: float = clampf(lf / mx, 0.0, 1.0)
+		var c: Color = p["col"]
+		var a: float = clampf(k * 1.35, 0.0, 1.0)
+		var pp: Vector2 = p["p"]
+		var sz: float = float(p["size"])
+		if bool(p["streak"]):
+			var v: Vector2 = p["v"]
+			draw_line(pp, pp - v * 0.05, Color(c.r, c.g, c.b, a), maxf(1.0, sz * (0.35 + 0.65 * k)), true)
+		else:
+			draw_circle(pp, maxf(0.5, sz * (0.35 + 0.65 * k)), Color(c.r, c.g, c.b, a))
+
+
+func _draw_floaters() -> void:
+	if _font == null:
+		return
+	for f in _floaters:
+		var dur: float = maxf(float(f["dur"]), 0.01)
+		var k: float = clampf(float(f["t"]) / dur, 0.0, 1.0)
+		var a: float = 1.0
+		if k > 0.65:
+			a = 1.0 - (k - 0.65) / 0.35
+		var sz: int = int(round(float(f["size"]) * (1.0 + 0.32 * maxf(0.0, 1.0 - float(f["t"]) * 14.0))))
+		var txt: String = str(f["text"])
+		var col: Color = f["col"]
+		var p: Vector2 = f["pos"]
+		var tw: float = _font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x
+		var origin := Vector2(p.x - tw * 0.5, p.y)
+		draw_string(_font, origin + Vector2(1.5, 2.0), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, sz, Color(0.0, 0.01, 0.03, 0.72 * a))
+		draw_string(_font, origin, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, sz, Color(col.r, col.g, col.b, a))
+
+
+# ══════════════════════════════════════════════════════════
+# 放置预览
+# ══════════════════════════════════════════════════════════
+
+func _reason_text(reason: String) -> String:
+	match reason:
+		"gold":
+			return "金币不足"
+		"path":
+			return "会堵死路线"
+		"enemy":
+			return "有敌人"
+		"blocked":
+			return "不可建造"
+		"occupied":
+			return "已有防御塔"
+		_:
+			return "不可放置"
+
+
+func _draw_preview(state: String) -> void:
+	if not hover_enabled:
+		return
+	if state != "ready" and state != "fighting":
+		return
+	if bool(game.paused):
+		return
+	if selected_tower is Dictionary and not selected_tower.is_empty():
+		return
+	if not Data.TOWERS.has(build_type):
+		return
+	var td: Dictionary = Data.TOWERS[build_type]
+	var snap: Vector2 = mouse_pos
+	if game.has_method("get_snap_pos"):
+		snap = game.get_snap_pos(mouse_pos)
+	var cell: Vector2i = Data.pos_to_cell(snap)
+	if not Data.cell_in_bounds(cell):
+		return
+	var reason: String = ""
+	if game.has_method("place_block_reason"):
+		reason = str(game.place_block_reason(snap, build_type))
+	else:
+		reason = "" if int(game.gold) >= int(td.cost) else "gold"
+	var ok: bool = reason == ""
+	var col: Color = td.color
+	var accent: Color = td.accent
+	if reason == "gold":
+		col = Color(1.0, 0.72, 0.26)
+		accent = Color(1.0, 0.90, 0.62)
+	elif not ok:
+		col = Color(1.0, 0.36, 0.40)
+		accent = Color(1.0, 0.75, 0.75)
+
+	var ctr: Vector2 = Data.cell_center(cell)
+	var cr: Rect2 = Data.cell_rect(cell)
+	var half: float = Data.GRID * 0.5
+
+	# 格子高亮方块 + 四角括号
+	var ir: Rect2 = cr.grow(-2.0)
+	draw_rect(ir, _with_a(col, 0.10))
+	draw_rect(ir, _with_a(col, 0.72), false, 1.6)
+	var corner: float = 9.0
+	for sx in [-1.0, 1.0]:
+		for sy in [-1.0, 1.0]:
+			var cp := Vector2(ctr.x + sx * (half - 4.0), ctr.y + sy * (half - 4.0))
+			draw_line(cp, cp - Vector2(sx * corner, 0.0), _with_a(col, 0.95), 2.4, true)
+			draw_line(cp, cp - Vector2(0.0, sy * corner), _with_a(col, 0.95), 2.4, true)
+
+	# 射程圈
+	_draw_range(ctr, float(td.get("range", 100.0)), col, 0.06 if ok else 0.045, true)
+
+	# 塔幽灵
+	var bob: float = 1.0 + 0.03 * sin(_time * 5.0)
+	var ghost_aim: float = -PI * 0.5 + 0.28 * sin(_time * 2.0)
+	draw_set_transform(ctr - _shake, 0.0, Vector2(bob, bob))
+	_draw_tower_body(build_type, "", 1, ghost_aim, col, accent, 0.0, _time * 1.7, 0.68)
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+	# 状态徽标 / 原因标签
+	var bx: float = clampf(ctr.x, 44.0, VIEW_W - 44.0)
+	var by: float = cr.position.y - 10.0
+	if by < Data.FIELD_TOP + 16.0:
+		by = cr.end.y + 16.0
+	by = clampf(by, Data.FIELD_TOP + 16.0, Data.FIELD_BOTTOM - 14.0)
+	var bp := Vector2(bx, by)
+	if ok:
+		draw_circle(bp, 10.0, Color(0.02, 0.05, 0.08, 0.85))
+		draw_arc(bp, 10.0, 0.0, TAU, 20, _with_a(PALETTE.good, 0.95), 2.0, true)
+		var ck := PackedVector2Array([bp + Vector2(-4.5, 0.0), bp + Vector2(-1.0, 3.8), bp + Vector2(5.0, -4.0)])
+		draw_polyline(ck, PALETTE.good, 2.4, true)
+	else:
+		var msg: String = _reason_text(reason)
+		var fs: int = 13
+		var tw: float = 0.0 if _font == null else _font.get_string_size(msg, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+		var pill := Rect2(bp.x - tw * 0.5 - 9.0, bp.y - 11.0, tw + 18.0, 22.0)
+		if _pill_box != null:
+			_pill_box.bg_color = Color(0.03, 0.04, 0.07, 0.88)
+			if reason == "gold":
+				_pill_box.border_color = Color(1.0, 0.74, 0.30, 0.75)
+			else:
+				_pill_box.border_color = Color(1.0, 0.42, 0.46, 0.75)
+			draw_style_box(_pill_box, pill)
+		else:
+			draw_rect(pill, Color(0.03, 0.04, 0.07, 0.88))
+		if _font != null:
+			var tc: Color = Color(1.0, 0.84, 0.55) if reason == "gold" else Color(1.0, 0.68, 0.70)
+			draw_string(_font, Vector2(bp.x - tw * 0.5, bp.y + 4.5), msg, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, tc)
+
+
+# ══════════════════════════════════════════════════════════
+# 全屏叠加：暗角 / 警报 / 脉冲
+# ══════════════════════════════════════════════════════════
+
+func _draw_border_glow(c: Color, strength: float, _bands: int = 6) -> void:
+	# 由外向内 10 圈渐隐的边框光（每圈 10px，二次衰减到 0）
+	var bw: float = 10.0
+	var n: int = 10
+	for i in range(n):
+		var f: float = 1.0 - float(i) / float(n)
+		var a: float = clampf(strength * f * f * 0.5, 0.0, 1.0)
+		if a <= 0.001:
+			continue
+		var off: float = float(i) * bw
+		var col := Color(c.r, c.g, c.b, a)
+		draw_rect(Rect2(off, off, VIEW_W - off * 2.0, bw), col)
+		draw_rect(Rect2(off, VIEW_H - off - bw, VIEW_W - off * 2.0, bw), col)
+		draw_rect(Rect2(off, off + bw, bw, VIEW_H - off * 2.0 - bw * 2.0), col)
+		draw_rect(Rect2(VIEW_W - off - bw, off + bw, bw, VIEW_H - off * 2.0 - bw * 2.0), col)
+
+
+func _draw_vignette() -> void:
+	var alphas: Array = [0.18, 0.11, 0.06, 0.03]
+	var bw: float = 28.0
+	for i in range(4):
+		var a: float = alphas[i]
+		var off: float = float(i) * bw
+		var vc := Color(0.0, 0.008, 0.02, a)
+		draw_rect(Rect2(off, off, VIEW_W - off * 2.0, bw), vc)
+		draw_rect(Rect2(off, VIEW_H - off - bw, VIEW_W - off * 2.0, bw), vc)
+		draw_rect(Rect2(off, off + bw, bw, VIEW_H - off * 2.0 - bw * 2.0), vc)
+		draw_rect(Rect2(VIEW_W - off - bw, off + bw, bw, VIEW_H - off * 2.0 - bw * 2.0), vc)
+
+
+func _draw_overlays(state: String) -> void:
+	_draw_vignette()
+
+	if _pulse_t > 0.0:
+		var k: float = clampf(_pulse_t / 0.55, 0.0, 1.0)
+		var sy: float = lerpf(Data.FIELD_TOP, Data.FIELD_BOTTOM, 1.0 - k)
+		draw_rect(Rect2(0.0, sy - 18.0, VIEW_W, 36.0), Color(_pulse_col.r, _pulse_col.g, _pulse_col.b, 0.035 * k))
+		draw_rect(Rect2(0.0, sy - 1.2, VIEW_W, 2.4), Color(_pulse_col.r, _pulse_col.g, _pulse_col.b, 0.30 * k))
+		_draw_border_glow(_pulse_col, 0.22 * k)
+
+	if _alarm_t > 0.0:
+		var ap: float = 0.55 + 0.45 * sin(_time * 18.0)
+		_draw_border_glow(Color(1.0, 0.22, 0.28), 0.62 * ap * clampf(_alarm_t / 0.9, 0.0, 1.0))
+
+	if _hurt_t > 0.0:
+		_draw_border_glow(Color(1.0, 0.18, 0.22), 0.70 * clampf(_hurt_t / 0.3, 0.0, 1.0))
+
+	if state == "won" and _won_t > 0.0:
+		var wp: float = 0.7 + 0.3 * sin(_time * 5.0)
+		_draw_border_glow(Color(1.0, 0.85, 0.40), 0.48 * wp * clampf(_won_t / 1.5, 0.0, 1.0))
+	elif state == "lost":
+		_draw_border_glow(Color(0.90, 0.12, 0.18), 0.52)

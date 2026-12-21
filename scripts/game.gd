@@ -1,0 +1,1433 @@
+extends RefCounted
+## 细胞阵地 v3 —— 玩法核心（纯逻辑，不绘制任何东西）：迷宫塔防。
+## 26×11 格网；入口→出口 8 邻域流场寻路；放塔/卖塔实时改变路线；飞行敌人直线飞向出口；
+## 6 种防御塔（含 NK 扇形喷吐、树突细胞光环）与 2 级分支；护盾/冲刺/分裂/召唤/狂暴/灼烧；
+## 3 档难度、普通/无尽模式、得分/星级/评级与本地最高分。
+## 用法：const GameCoreScript := preload("res://scripts/game.gd")，然后 GameCoreScript.new()。
+
+const Data := preload("res://scripts/data.gd")
+
+signal sfx(sound_name: String)
+signal event(kind: String, data: Dictionary)
+
+const INF_DIST := 1e9
+# 固定顺序：先 4 个正交，再 4 个对角（_next_hop 并列时优先正交、再按此顺序）
+const NEIGHBORS := [
+	Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
+	Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1),
+]
+
+# ── 状态字段（renderer / ui / main 直接读取，名字必须稳定）──
+var state: String = "menu"  # menu | ready | fighting | won | lost
+var paused: bool = false
+var speed: float = 1.0
+var gold: int = 0
+var health: int = Data.MAX_HEALTH
+var wave: int = 0
+var ready_timer: float = 0.0
+var map_index: int = 0
+var map: Dictionary = {}
+var difficulty_index: int = 1
+var difficulty: Dictionary = {}
+var mode: String = "normal"  # normal | endless
+var score: int = 0
+var rating_stars: int = 0
+var rating_grade: String = ""
+var result: Dictionary = {}
+var highscores: Dictionary = {}
+var highscores_path: String = Data.HIGHSCORES_PATH
+var enemies: Array = []
+var towers: Array = []
+var spawn_queue: Array = []
+var zones: Array = []
+var route: Array = []
+var stats: Dictionary = {
+	"kills": 0,
+	"gold_earned": 0,
+	"towers_built": 0,
+	"damage_dealt": 0.0,
+	"leaks": 0,
+}
+
+# ── 内部状态 ──
+var spawn_timer: float = 0.0
+var _next_id: int = 1
+var _wave_hp_scale: float = 1.0
+var _dot_timer: float = 0.0
+var _flow: PackedFloat32Array = PackedFloat32Array()
+var _wall: PackedByteArray = PackedByteArray()
+var _base_wall: PackedByteArray = PackedByteArray()
+var _tower_cells: Array = []
+
+
+func _init() -> void:
+	state = "menu"
+	paused = false
+	speed = 1.0
+	wave = 0
+	ready_timer = 0.0
+	health = Data.MAX_HEALTH
+	difficulty_index = 1
+	difficulty = Data.DIFFICULTIES[1]
+	mode = "normal"
+	score = 0
+	rating_stars = 0
+	rating_grade = ""
+	result = {}
+	highscores_path = Data.HIGHSCORES_PATH
+	_apply_map_meta(0)
+	gold = int(map.start_gold)
+	_reset_runtime()
+	_rebuild_flow()
+	_load_highscores()
+
+
+# ── 菜单选择：地图 / 难度 / 模式 ────────────────────────
+func select_map(index: int) -> void:
+	if state != "menu":
+		return
+	if index < 0 or index >= Data.MAPS.size():
+		return
+	_apply_map_meta(index)
+	zones.clear()
+	_rebuild_flow()
+
+
+func select_difficulty(index: int) -> void:
+	if state != "menu":
+		return
+	if index < 0 or index >= Data.DIFFICULTIES.size():
+		return
+	difficulty_index = index
+	difficulty = Data.DIFFICULTIES[index]
+
+
+func select_mode(mode_str: String) -> void:
+	if state != "menu":
+		return
+	if mode_str != "normal" and mode_str != "endless":
+		return
+	mode = mode_str
+
+
+# ── 开局 / 重开 / 回菜单 ────────────────────────────────
+func start_game(idx: int = -1) -> void:
+	if idx >= 0 and idx < Data.MAPS.size():
+		_apply_map_meta(idx)
+	else:
+		_apply_map_meta(map_index)
+	state = "ready"
+	paused = false
+	speed = 1.0
+	gold = int(map.start_gold) + int(difficulty.get("gold_add", 0))
+	health = Data.MAX_HEALTH
+	wave = 0
+	ready_timer = Data.AUTO_WAVE_DELAY
+	score = 0
+	rating_stars = 0
+	rating_grade = ""
+	result = {}
+	_reset_runtime()
+	_rebuild_flow()
+	event.emit("restart", {})
+
+
+func restart() -> void:
+	start_game(-1)
+
+
+func back_to_menu() -> void:
+	_apply_map_meta(map_index)
+	state = "menu"
+	paused = false
+	speed = 1.0
+	gold = int(map.start_gold)
+	health = Data.MAX_HEALTH
+	wave = 0
+	ready_timer = 0.0
+	score = 0
+	rating_stars = 0
+	rating_grade = ""
+	result = {}
+	_reset_runtime()
+	_rebuild_flow()
+	event.emit("restart", {})
+
+
+func _apply_map_meta(index: int) -> void:
+	map_index = index
+	map = Data.MAPS[index]
+	var cols: int = Data.GRID_COLS
+	var rows: int = Data.GRID_ROWS
+	var n: int = cols * rows
+	_base_wall = PackedByteArray()
+	_base_wall.resize(n)
+	_base_wall.fill(0)
+	for b in map.get("blocked", []):
+		var bc: Vector2i = b
+		if Data.cell_in_bounds(bc):
+			_base_wall[bc.y * cols + bc.x] = 1
+	var entry_cell: Vector2i = map.entry
+	var exit_cell: Vector2i = map.exit
+	_base_wall[entry_cell.y * cols + entry_cell.x] = 0
+	_base_wall[exit_cell.y * cols + exit_cell.x] = 0
+	_wall = _base_wall.duplicate()
+	_tower_cells.clear()
+
+
+func _reset_runtime() -> void:
+	enemies.clear()
+	towers.clear()
+	spawn_queue.clear()
+	zones.clear()
+	if stats == null:
+		stats = {"kills": 0, "gold_earned": 0, "towers_built": 0, "damage_dealt": 0.0, "leaks": 0}
+	else:
+		stats.kills = 0
+		stats.gold_earned = 0
+		stats.towers_built = 0
+		stats.damage_dealt = 0.0
+		stats.leaks = 0
+	_next_id = 1
+	_wave_hp_scale = 1.0
+	_dot_timer = 0.0
+	spawn_timer = 0.0
+	_tower_cells.clear()
+
+
+# ── 最高分存取 ──────────────────────────────────────────
+func _load_highscores() -> void:
+	highscores = {}
+	if highscores_path == "":
+		return
+	if not FileAccess.file_exists(highscores_path):
+		return
+	var f: FileAccess = FileAccess.open(highscores_path, FileAccess.READ)
+	if f == null:
+		return
+	var text: String = f.get_as_text()
+	f.close()
+	var json := JSON.new()
+	if json.parse(text) != OK:
+		return
+	var parsed = json.data
+	if not (parsed is Dictionary):
+		return
+	var clean: Dictionary = {}
+	for k in parsed.keys():
+		if not (k is String):
+			continue
+		var v = parsed[k]
+		if not (v is Dictionary):
+			continue
+		var sc = v.get("score", 0)
+		var wv = v.get("wave", 0)
+		var st = v.get("stars", 0)
+		if not ((sc is int or sc is float) and (wv is int or wv is float) and (st is int or st is float)):
+			continue
+		clean[k] = {"score": int(sc), "wave": int(wv), "stars": int(st)}
+	highscores = clean
+
+
+func _save_highscores() -> void:
+	if highscores_path == "":
+		return
+	var f: FileAccess = FileAccess.open(highscores_path, FileAccess.WRITE)
+	if f == null:
+		return
+	f.store_string(JSON.stringify(highscores))
+	f.close()
+
+
+func get_best(map_id: String, difficulty_key: String, mode_str: String) -> Dictionary:
+	var key: String = "%s|%s|%s" % [map_id, difficulty_key, mode_str]
+	var entry = highscores.get(key, {}) if highscores is Dictionary else {}
+	if not (entry is Dictionary):
+		return {"score": 0, "wave": 0, "stars": 0}
+	return {
+		"score": int(entry.get("score", 0)),
+		"wave": int(entry.get("wave", 0)),
+		"stars": int(entry.get("stars", 0)),
+	}
+
+
+# ── 主循环 ──────────────────────────────────────────────
+func update(delta: float) -> void:
+	if state == "menu" or state == "won" or state == "lost":
+		return
+	if paused or delta <= 0.0:
+		return
+	var dt: float = delta * speed
+
+	# 每帧衰减 + 敌人计时
+	for t in towers:
+		t.fire_flash = maxf(0.0, t.fire_flash - dt)
+	for e in enemies:
+		e.flash = maxf(0.0, e.flash - dt)
+		e.age += dt
+		if e.slow_timer > 0.0:
+			e.slow_timer = maxf(0.0, e.slow_timer - dt)
+			if e.slow_timer <= 0.0:
+				e.slow_factor = 0.0
+		if e.vulnerable_timer > 0.0:
+			e.vulnerable_timer = maxf(0.0, e.vulnerable_timer - dt)
+			if e.vulnerable_timer <= 0.0:
+				e.vulnerable_bonus = 0.0
+		if e.poison_timer > 0.0:
+			e.poison_timer = maxf(0.0, e.poison_timer - dt)
+			if e.poison_timer <= 0.0:
+				e.poison_dps = 0.0
+		if e.burn_timer > 0.0:
+			e.burn_timer = maxf(0.0, e.burn_timer - dt)
+			if e.burn_timer <= 0.0:
+				e.burn_dps = 0.0
+
+	# 区域 TTL
+	for i in range(zones.size() - 1, -1, -1):
+		zones[i].ttl -= dt
+		if zones[i].ttl <= 0.0:
+			zones.remove_at(i)
+
+	if state == "ready":
+		ready_timer -= dt
+		if ready_timer <= 0.0:
+			call_next_wave()
+
+	if state != "fighting":
+		return
+
+	# ① 刷怪
+	if not spawn_queue.is_empty():
+		spawn_timer -= dt
+		if spawn_timer <= 0.0:
+			var entry: Dictionary = spawn_queue.pop_front()
+			_spawn_from_queue(str(entry.kind))
+			spawn_timer = float(entry.delay)
+
+	# ② 敌人移动与计时（含漏怪/失败）
+	for e in enemies.duplicate():
+		if _find_enemy(e) < 0:
+			continue
+		if _update_enemy_movement(e, dt):
+			return
+
+	# ③ 持续伤害（毒 + 灼烧 + 腐蚀池；腐蚀池只伤地面敌人）
+	_dot_timer += dt
+	while _dot_timer >= Data.DOT_TICK:
+		_dot_timer -= Data.DOT_TICK
+		for e in enemies.duplicate():
+			if _find_enemy(e) < 0:
+				continue
+			var dps: float = 0.0
+			if e.poison_timer > 0.0:
+				dps += e.poison_dps
+			if e.burn_timer > 0.0:
+				dps += e.burn_dps
+			if not zones.is_empty() and not _is_flying(e.kind):
+				for z in zones:
+					if e.pos.distance_to(z.pos) <= z.radius:
+						dps += z.dps
+			if dps > 0.0:
+				_damage(e, dps * Data.DOT_TICK, null, true)
+
+	# ④ 塔攻击
+	for t in towers:
+		t.cooldown = maxf(0.0, t.cooldown - dt)
+		if str(Data.TOWERS[t.type].shape) == "aura":
+			# 光环塔不攻击：冷却保持 0，朝向缓慢旋转
+			t.cooldown = 0.0
+			t.aim_angle = wrapf(t.aim_angle + dt * 0.8, -PI, PI)
+			continue
+		if t.cooldown > 0.0:
+			continue
+		var eff: Dictionary = tower_effective_stats(t)
+		var attack_range: float = float(eff.range)
+		var target: Dictionary = _find_target(t.pos, attack_range, t.type == "killer_t")
+		if target.is_empty():
+			continue
+		t.aim_angle = (target.pos - t.pos).angle()
+		t.fire_flash = 0.12
+		t.cooldown = float(eff.cooldown)
+		_fire_tower(t, target, eff)
+
+	# ⑤ 清波判定
+	if state == "fighting" and spawn_queue.is_empty() and enemies.is_empty():
+		var bonus: int = Data.WAVE_CLEAR_BASE_BONUS + wave * Data.WAVE_CLEAR_PER_WAVE
+		gold += bonus
+		stats.gold_earned += bonus
+		score += Data.SCORE_PER_WAVE * wave
+		zones.clear()
+		event.emit("wave_clear", {"wave": wave, "bonus": bonus})
+		sfx.emit("wave_clear")
+		if mode == "normal" and wave >= Data.TOTAL_WAVES:
+			state = "won"
+			_finish(true)
+			event.emit("won", {})
+			sfx.emit("won")
+		else:
+			state = "ready"
+			ready_timer = Data.AUTO_WAVE_DELAY
+
+
+func _is_flying(kind: String) -> bool:
+	if not Data.ENEMIES.has(kind):
+		return false
+	return bool(Data.ENEMIES[kind].get("flying", false))
+
+
+## 处理漏怪（地面/飞行共用）。返回 true 表示已判负（调用方应立即 return）。
+func _handle_leak(e: Dictionary) -> bool:
+	health = maxi(0, health - int(e.leak))
+	stats.leaks += 1
+	event.emit("leak", {"pos": e.pos, "kind": e.kind, "leak": e.leak})
+	sfx.emit("leak")
+	_remove_enemy(e)
+	if health <= 0:
+		health = 0
+		state = "lost"
+		_finish(false)
+		event.emit("lost", {})
+		sfx.emit("lost")
+		return true
+	return false
+
+
+## 结算：计算星级/评级、更新最高分与 result。won 仅在普通模式通关时为 true。
+func _finish(won: bool) -> void:
+	var stars: int = 1
+	var grade: String = "C"
+	if mode == "normal":
+		if won:
+			if stats.leaks <= 3:
+				stars = 3
+			elif stats.leaks <= 8:
+				stars = 2
+			else:
+				stars = 1
+			if stars == 3 and stats.leaks == 0:
+				grade = "S"
+			elif stars == 3:
+				grade = "A"
+			elif stars == 2:
+				grade = "B"
+			else:
+				grade = "C"
+		else:
+			stars = 1
+			grade = "C"
+	else:
+		if wave >= 18:
+			stars = 3
+		elif wave >= 14:
+			stars = 2
+		else:
+			stars = 1
+		if wave >= 22:
+			grade = "S"
+		elif wave >= 18:
+			grade = "A"
+		elif wave >= 14:
+			grade = "B"
+		else:
+			grade = "C"
+	var key: String = "%s|%s|%s" % [str(map.id), str(difficulty.key), mode]
+	var prev = highscores.get(key, {}) if highscores is Dictionary else {}
+	var prev_score: int = 0
+	var prev_wave: int = 0
+	if prev is Dictionary:
+		prev_score = int(prev.get("score", 0))
+		prev_wave = int(prev.get("wave", 0))
+	var new_record: bool = score > prev_score
+	var best_score: int = prev_score
+	var best_wave: int = prev_wave
+	if new_record:
+		highscores[key] = {"score": score, "wave": wave, "stars": stars}
+		_save_highscores()
+		best_score = score
+		best_wave = wave
+	rating_stars = stars
+	rating_grade = grade
+	result = {
+		"score": score,
+		"stars": stars,
+		"grade": grade,
+		"new_record": new_record,
+		"best_score": best_score,
+		"best_wave": best_wave,
+		"map_id": str(map.id),
+		"map_name": str(map.name),
+		"difficulty_key": str(difficulty.key),
+		"difficulty_name": str(difficulty.name),
+		"mode": mode,
+		"won": won,
+	}
+
+
+## 单个敌人的移动（地面沿流场格心 / 飞行直线飞向出口）+ 冲刺/狂暴/漏怪。
+## 返回 true 表示已判负（调用方应立即 return）。
+func _update_enemy_movement(e: Dictionary, dt: float) -> bool:
+	var def: Dictionary = Data.ENEMIES[e.kind]
+	# 1. 冲刺计时
+	if def.has("sprint"):
+		var sdef: Dictionary = def.sprint
+		e.sprint_timer = maxf(0.0, e.sprint_timer - dt)
+		e.sprint_cd -= dt
+		if e.sprint_timer <= 0.0 and e.sprint_cd <= 0.0:
+			e.sprint_timer = float(sdef.duration)
+			e.sprint_cd = float(sdef.cd)
+	# 2. 狂暴
+	if def.has("enrage_threshold"):
+		var was: bool = e.enraged
+		e.enraged = (e.hp / e.max_hp) <= float(def.enrage_threshold)
+		if e.enraged and not was:
+			event.emit("boss_skill", {"skill": "enrage", "pos": e.pos})
+			sfx.emit("boss_skill")
+	# 3. 实际速度
+	var sp: float = e.speed
+	if e.slow_timer > 0.0:
+		sp *= 1.0 - e.slow_factor
+	if def.has("sprint") and e.sprint_timer > 0.0:
+		sp *= float(def.sprint.mult)
+	if e.enraged and def.has("enrage_mult"):
+		sp *= float(def.enrage_mult)
+	# 4. 飞行：无视迷宫/障碍，直线飞向出口
+	if _is_flying(e.kind):
+		var exit_pos: Vector2 = Data.cell_center(map.exit)
+		var to_exit: Vector2 = exit_pos - e.pos
+		var dist_to_exit: float = to_exit.length()
+		var fmove: float = sp * dt
+		if dist_to_exit <= 0.000001 or dist_to_exit <= fmove:
+			e.pos = exit_pos
+			e.progress += dist_to_exit
+			return _handle_leak(e)
+		var fdir: Vector2 = to_exit / dist_to_exit
+		e.pos += fdir * fmove
+		e.progress += fmove
+		e.remaining = e.pos.distance_to(exit_pos) / Data.GRID
+		var pc: Vector2i = Data.pos_to_cell(e.pos)
+		e.cell = Vector2i(clampi(pc.x, 0, Data.GRID_COLS - 1), clampi(pc.y, 0, Data.GRID_ROWS - 1))
+		e.target_cell = e.cell
+		return false
+	# 5. 地面：沿格心推进
+	var move: float = sp * dt
+	if e.target_cell == e.cell or not _can_step(e.cell, e.target_cell):
+		e.target_cell = _next_hop(e.cell)
+	var hops: int = 0
+	while move > 0.0 and hops < 4:
+		hops += 1
+		if e.target_cell == e.cell:
+			break
+		var target_pos: Vector2 = Data.cell_center(e.target_cell)
+		var dist_to: float = e.pos.distance_to(target_pos)
+		if dist_to <= move:
+			e.progress += dist_to
+			e.pos = target_pos
+			e.cell = e.target_cell
+			move -= dist_to
+			if e.cell == map.exit:
+				break
+			e.remaining = _flow_dist(e.cell)
+			e.target_cell = _next_hop(e.cell)
+		else:
+			e.pos = e.pos.move_toward(target_pos, move)
+			e.progress += move
+			move = 0.0
+	# 6. 漏怪
+	if e.cell == map.exit:
+		return _handle_leak(e)
+	return false
+
+
+func _spawn_from_queue(kind: String) -> void:
+	var def: Dictionary = Data.ENEMIES[kind]
+	var hp: float = float(def.hp) * _wave_hp_scale
+	var spd: float = float(def.speed) * (1.0 + Data.ENEMY_SPEED_PER_WAVE * float(wave - 1))
+	var reward: int = int(round(float(def.reward) * float(map.gold_mult) * float(difficulty.reward_mult)))
+	var cell: Vector2i = map.entry
+	var pos: Vector2 = Data.cell_center(cell)
+	var shield: float = float(def.get("shield", 0.0))
+	var flying: bool = _is_flying(kind)
+	var target_cell: Vector2i = cell if flying else _next_hop(cell)
+	var remaining: float = pos.distance_to(Data.cell_center(map.exit)) / Data.GRID if flying else _flow_dist(cell)
+	var id: int = _next_id
+	_next_id += 1
+	var e: Dictionary = {
+		"id": id,
+		"kind": kind,
+		"pos": pos,
+		"hp": hp,
+		"max_hp": hp,
+		"speed": spd,
+		"radius": float(def.radius),
+		"cell": cell,
+		"target_cell": target_cell,
+		"progress": 0.0,
+		"remaining": remaining,
+		"slow_timer": 0.0,
+		"slow_factor": 0.0,
+		"flash": 0.0,
+		"leak": int(def.leak),
+		"reward": reward,
+		"age": 0.0,
+		"shield": shield,
+		"shield_max": shield,
+		"sprint_timer": 0.0,
+		"sprint_cd": float(def.sprint.cd) if def.has("sprint") else 0.0,
+		"poison_timer": 0.0,
+		"poison_dps": 0.0,
+		"burn_timer": 0.0,
+		"burn_dps": 0.0,
+		"vulnerable_timer": 0.0,
+		"vulnerable_bonus": 0.0,
+		"enraged": false,
+		"summoned": 0,
+	}
+	enemies.append(e)
+	if def.is_boss:
+		event.emit("boss_spawn", {"pos": pos, "id": id})
+		sfx.emit("boss")
+
+
+## 在 parent 位置/格/进度上生成 count 个 kind 敌人（Boss 召唤 / 分裂）。
+func _summon_children(parent: Dictionary, kind: String, count: int, hp_ratio: float = 1.0) -> void:
+	var child_def: Dictionary = Data.ENEMIES[kind]
+	var child_flying: bool = _is_flying(kind)
+	var child_hp: float = float(child_def.hp) * _wave_hp_scale * hp_ratio
+	var child_speed: float = float(child_def.speed) * (1.0 + Data.ENEMY_SPEED_PER_WAVE * float(wave - 1))
+	var child_reward: int = int(round(float(child_def.reward) * float(map.gold_mult) * float(difficulty.reward_mult)))
+	var child_shield: float = float(child_def.get("shield", 0.0))
+	var child_sprint_cd: float = float(child_def.sprint.cd) if child_def.has("sprint") else 0.0
+	var step: float = TAU / float(maxi(1, count))
+	var parent_cell: Vector2i = parent.cell
+	var parent_target: Vector2i = parent.target_cell
+	if not child_flying:
+		if parent_target == parent_cell or not _is_walkable_cell(parent_target):
+			parent_target = _next_hop(parent_cell)
+	var parent_remaining: float = _flow_dist(parent_cell)
+	var exit_pos: Vector2 = Data.cell_center(map.exit)
+	for i in range(count):
+		var id: int = _next_id
+		_next_id += 1
+		var ang: float = step * float(i) + 0.35
+		var offset: Vector2 = Vector2(cos(ang), sin(ang)) * 16.0
+		var cpos: Vector2 = parent.pos + offset
+		var child: Dictionary = {
+			"id": id,
+			"kind": kind,
+			"pos": cpos,
+			"hp": child_hp,
+			"max_hp": child_hp,
+			"speed": child_speed,
+			"radius": float(child_def.radius),
+			"cell": parent_cell,
+			"target_cell": parent_cell if child_flying else parent_target,
+			"progress": parent.progress,
+			"remaining": cpos.distance_to(exit_pos) / Data.GRID if child_flying else parent_remaining,
+			"slow_timer": 0.0,
+			"slow_factor": 0.0,
+			"flash": 0.0,
+			"leak": int(child_def.leak),
+			"reward": child_reward,
+			"age": 0.0,
+			"shield": child_shield,
+			"shield_max": child_shield,
+			"sprint_timer": 0.0,
+			"sprint_cd": child_sprint_cd,
+			"poison_timer": 0.0,
+			"poison_dps": 0.0,
+			"burn_timer": 0.0,
+			"burn_dps": 0.0,
+			"vulnerable_timer": 0.0,
+			"vulnerable_bonus": 0.0,
+			"enraged": false,
+			"summoned": 0,
+		}
+		enemies.append(child)
+
+
+# ── 波次 ────────────────────────────────────────────────
+func call_next_wave() -> bool:
+	if state != "ready":
+		return false
+	if ready_timer > 0.05:
+		var bonus: int = Data.EARLY_CALL_BASE + int(ceil(ready_timer)) * Data.EARLY_CALL_PER_SEC
+		gold += bonus
+		stats.gold_earned += bonus
+		event.emit("early_bonus", {"amount": bonus})
+	wave += 1
+	var wave_def: Dictionary = Data.wave_def(wave)
+	_wave_hp_scale = float(wave_def.hp_scale) * float(map.hp_mult) * float(difficulty.hp_mult)
+	for group in wave_def.groups:
+		var count: int = int(group.count)
+		for i in range(count):
+			var delay: float = float(group.interval)
+			if i == count - 1:
+				delay += float(group.gap)
+			spawn_queue.append({"kind": group.kind, "delay": delay})
+	spawn_timer = 0.0
+	ready_timer = 0.0
+	state = "fighting"
+	event.emit("wave_start", {"wave": wave})
+	sfx.emit("wave_start")
+	return true
+
+
+func get_wave_preview(wave_index: int) -> Dictionary:
+	if wave_index < 0:
+		return {}
+	return Data.wave_def(wave_index + 1)
+
+
+func enemy_count_remaining() -> int:
+	return enemies.size() + spawn_queue.size()
+
+
+func emit_sfx(sound_name: String) -> void:
+	sfx.emit(sound_name)
+
+
+# ── 流场寻路 ────────────────────────────────────────────
+func _compute_flow(extra_idx: int = -1) -> PackedFloat32Array:
+	var cols: int = Data.GRID_COLS
+	var rows: int = Data.GRID_ROWS
+	var n: int = cols * rows
+	var dist := PackedFloat32Array()
+	dist.resize(n)
+	dist.fill(INF_DIST)
+	var walls: PackedByteArray = _wall
+	var exit_cell: Vector2i = map.exit
+	var exit_idx: int = exit_cell.y * cols + exit_cell.x
+	if exit_idx == extra_idx:
+		return dist
+	dist[exit_idx] = 0.0
+	var heap: Array = [Vector2(0.0, float(exit_idx))]
+	var diag_step: float = float(Data.DIAG_COST)
+	while not heap.is_empty():
+		var top: Vector2 = _heap_pop(heap)
+		var d: float = top.x
+		var idx: int = int(top.y)
+		if d > dist[idx]:
+			continue
+		var c: int = idx % cols
+		var r: int = int(float(idx) / float(cols))
+		for i in range(8):
+			var dir: Vector2i = NEIGHBORS[i]
+			var nc: int = c + dir.x
+			var nr: int = r + dir.y
+			if nc < 0 or nc >= cols or nr < 0 or nr >= rows:
+				continue
+			var nidx: int = nr * cols + nc
+			if walls[nidx] != 0 or nidx == extra_idx:
+				continue
+			var step: float = 1.0
+			if i >= 4:
+				# 对角：相邻两个正交格都必须可走，禁止切墙角
+				var i1: int = r * cols + nc
+				var i2: int = nr * cols + c
+				if walls[i1] != 0 or i1 == extra_idx or walls[i2] != 0 or i2 == extra_idx:
+					continue
+				step = diag_step
+			var nd: float = d + step
+			if nd < dist[nidx]:
+				dist[nidx] = nd
+				_heap_push(heap, Vector2(nd, float(nidx)))
+	return dist
+
+
+func _heap_push(heap: Array, item: Vector2) -> void:
+	heap.append(item)
+	var i: int = heap.size() - 1
+	while i > 0:
+		var p: int = (i - 1) >> 1
+		if heap[p].x <= item.x:
+			break
+		heap[i] = heap[p]
+		i = p
+	heap[i] = item
+
+
+func _heap_pop(heap: Array) -> Vector2:
+	var top: Vector2 = heap[0]
+	var last: Vector2 = heap.pop_back()
+	if heap.is_empty():
+		return top
+	var n: int = heap.size()
+	var i: int = 0
+	while true:
+		var l: int = i * 2 + 1
+		if l >= n:
+			break
+		var r: int = l + 1
+		var s: int = l
+		if r < n and heap[r].x < heap[l].x:
+			s = r
+		if heap[s].x >= last.x:
+			break
+		heap[i] = heap[s]
+		i = s
+	heap[i] = last
+	return top
+
+
+func _flow_dist(cell: Vector2i) -> float:
+	if not Data.cell_in_bounds(cell):
+		return INF_DIST
+	return _flow[cell.y * Data.GRID_COLS + cell.x]
+
+
+func _is_walkable_cell(cell: Vector2i) -> bool:
+	if not Data.cell_in_bounds(cell):
+		return false
+	return _wall[cell.y * Data.GRID_COLS + cell.x] == 0
+
+
+## 相邻格之间能否直接走（含对角不切墙角规则）。
+func _can_step(from_cell: Vector2i, to_cell: Vector2i) -> bool:
+	var dx: int = to_cell.x - from_cell.x
+	var dy: int = to_cell.y - from_cell.y
+	if absi(dx) > 1 or absi(dy) > 1 or (dx == 0 and dy == 0):
+		return false
+	if not _is_walkable_cell(to_cell):
+		return false
+	if dx != 0 and dy != 0:
+		if not _is_walkable_cell(Vector2i(from_cell.x + dx, from_cell.y)) or not _is_walkable_cell(Vector2i(from_cell.x, from_cell.y + dy)):
+			return false
+	return true
+
+
+func _next_hop(cell: Vector2i) -> Vector2i:
+	if not Data.cell_in_bounds(cell):
+		return cell
+	var cols: int = Data.GRID_COLS
+	var rows: int = Data.GRID_ROWS
+	var c: int = cell.x
+	var r: int = cell.y
+	var best: Vector2i = cell
+	var best_d: float = INF_DIST
+	for i in range(8):
+		var dir: Vector2i = NEIGHBORS[i]
+		var nc: int = c + dir.x
+		var nr: int = r + dir.y
+		if nc < 0 or nc >= cols or nr < 0 or nr >= rows:
+			continue
+		var nidx: int = nr * cols + nc
+		if _wall[nidx] != 0:
+			continue
+		if i >= 4:
+			if _wall[r * cols + nc] != 0 or _wall[nr * cols + c] != 0:
+				continue
+		var d: float = _flow[nidx]
+		if d < best_d:
+			best_d = d
+			best = Vector2i(nc, nr)
+	return best
+
+
+func _rebuild_flow() -> void:
+	var cols: int = Data.GRID_COLS
+	_wall = _base_wall.duplicate()
+	_tower_cells.clear()
+	for t in towers:
+		var tc: Vector2i = t.cell
+		_tower_cells.append(tc)
+		_wall[tc.y * cols + tc.x] = 1
+	var en: Vector2i = map.entry
+	var ex: Vector2i = map.exit
+	_wall[en.y * cols + en.x] = 0
+	_wall[ex.y * cols + ex.x] = 0
+	_flow = _compute_flow(-1)
+	_rebuild_route()
+	for e in enemies:
+		if _is_flying(e.kind):
+			continue  # 飞行敌人不走流场
+		var ecell: Vector2i = e.cell
+		e.remaining = _flow_dist(ecell)
+		if e.target_cell == ecell or not _can_step(ecell, e.target_cell) or _flow_dist(e.target_cell) >= INF_DIST:
+			e.target_cell = _next_hop(ecell)
+
+
+func _rebuild_route() -> void:
+	route.clear()
+	var start_cell: Vector2i = map.entry
+	var goal_cell: Vector2i = map.exit
+	if _flow_dist(start_cell) >= INF_DIST:
+		return
+	var cell: Vector2i = start_cell
+	route.append(cell)
+	var guard: int = 0
+	while cell != goal_cell and guard < 400:
+		guard += 1
+		var nxt: Vector2i = _next_hop(cell)
+		if nxt == cell:
+			route.clear()
+			return
+		route.append(nxt)
+		cell = nxt
+	if cell != goal_cell:
+		route.clear()
+
+
+# ── 放置与合法性 ────────────────────────────────────────
+func _snap_cell(pos: Vector2) -> Vector2i:
+	return Vector2i(
+		int(round((pos.x - Data.FIELD_ORIGIN.x - Data.GRID * 0.5) / Data.GRID)),
+		int(round((pos.y - Data.FIELD_ORIGIN.y - Data.GRID * 0.5) / Data.GRID))
+	)
+
+
+func get_snap_pos(pos: Vector2) -> Vector2:
+	return Data.cell_center(_snap_cell(pos))
+
+
+func place_block_reason(pos: Vector2, type_key: String) -> String:
+	if not Data.TOWERS.has(type_key):
+		return "type"
+	var cell: Vector2i = _snap_cell(pos)
+	if not Data.cell_in_bounds(cell):
+		return "bounds"
+	if cell == map.entry or cell == map.exit or Data.map_cell_blocked(map, cell):
+		return "blocked"
+	for t in towers:
+		if t.cell == cell:
+			return "occupied"
+	for e in enemies:
+		if _is_flying(e.kind):
+			continue  # 飞行敌人不阻挡放塔
+		if e.cell == cell or e.target_cell == cell:
+			return "enemy"
+	var extra_idx: int = cell.y * Data.GRID_COLS + cell.x
+	if not _can_reach_with_extra(extra_idx):
+		return "path"
+	if gold < int(Data.TOWERS[type_key].cost):
+		return "gold"
+	return ""
+
+
+## 假设 extra_idx 再被堵上后，入口与所有存活地面敌人所在格是否仍能连通到出口。
+## 只需连通性，用与流场相同通行规则（8 邻域 + 对角不切墙角）的 BFS，比整张 Dijkstra 更快。
+func _can_reach_with_extra(extra_idx: int) -> bool:
+	var cols: int = Data.GRID_COLS
+	var rows: int = Data.GRID_ROWS
+	var walls: PackedByteArray = _wall
+	var exit_cell: Vector2i = map.exit
+	var exit_idx: int = exit_cell.y * cols + exit_cell.x
+	if exit_idx == extra_idx:
+		return false
+	var targets: Dictionary = {}
+	var entry_cell: Vector2i = map.entry
+	targets[entry_cell.y * cols + entry_cell.x] = true
+	for e in enemies:
+		if _is_flying(e.kind):
+			continue  # 飞行敌人不受迷宫影响
+		var ec: Vector2i = e.cell
+		if Data.cell_in_bounds(ec):
+			targets[ec.y * cols + ec.x] = true
+	var remaining: int = targets.size()
+	if targets.has(exit_idx):
+		remaining -= 1
+		if remaining == 0:
+			return true
+	var visited := PackedByteArray()
+	visited.resize(cols * rows)
+	visited.fill(0)
+	visited[exit_idx] = 1
+	var queue := PackedInt32Array()
+	queue.append(exit_idx)
+	var head: int = 0
+	while head < queue.size():
+		var idx: int = queue[head]
+		head += 1
+		var c: int = idx % cols
+		var r: int = int(float(idx) / float(cols))
+		for i in range(8):
+			var dir: Vector2i = NEIGHBORS[i]
+			var nc: int = c + dir.x
+			var nr: int = r + dir.y
+			if nc < 0 or nc >= cols or nr < 0 or nr >= rows:
+				continue
+			var nidx: int = nr * cols + nc
+			if visited[nidx] != 0 or walls[nidx] != 0 or nidx == extra_idx:
+				continue
+			if i >= 4:
+				var i1: int = r * cols + nc
+				var i2: int = nr * cols + c
+				if walls[i1] != 0 or i1 == extra_idx or walls[i2] != 0 or i2 == extra_idx:
+					continue
+			visited[nidx] = 1
+			if targets.has(nidx):
+				remaining -= 1
+				if remaining == 0:
+					return true
+			queue.append(nidx)
+	return false
+
+
+func can_place_at(snapped_pos: Vector2, type_key: String) -> bool:
+	var reason: String = place_block_reason(snapped_pos, type_key)
+	return reason == "" or reason == "gold"
+
+
+func try_place_tower(pos: Vector2, type_key: String) -> bool:
+	var reason: String = place_block_reason(pos, type_key)
+	if reason != "":
+		return false
+	var cell: Vector2i = _snap_cell(pos)
+	var def: Dictionary = Data.TOWERS[type_key]
+	var cfg: Dictionary = Data.tower_config(type_key, 1, "")
+	var id: int = _next_id
+	_next_id += 1
+	var center: Vector2 = Data.cell_center(cell)
+	var tower: Dictionary = {
+		"id": id,
+		"type": type_key,
+		"cell": cell,
+		"pos": center,
+		"branch": "",
+		"level": 1,
+		"cooldown": 0.0,
+		"cooldown_max": float(cfg.cooldown),
+		"damage": float(cfg.damage),
+		"range": float(cfg.range),
+		"spent": int(def.cost),
+		"kills": 0,
+		"aim_angle": 0.0,
+		"fire_flash": 0.0,
+	}
+	towers.append(tower)
+	gold -= int(def.cost)
+	stats.towers_built += 1
+	_rebuild_flow()
+	event.emit("place", {"pos": center, "type": type_key})
+	sfx.emit("place")
+	return true
+
+
+func tower_at(pos: Vector2):
+	var cell: Vector2i = Data.pos_to_cell(pos)
+	for t in towers:
+		if t.cell == cell:
+			return t
+	return null
+
+
+func tower_stats(type_key: String, level: int, branch_key: String = "") -> Dictionary:
+	var cfg: Dictionary = Data.tower_config(type_key, level, branch_key)
+	if cfg.is_empty():
+		return {}
+	return {
+		"damage": float(cfg.damage),
+		"cooldown": float(cfg.cooldown),
+		"range": float(cfg.range),
+	}
+
+
+func tower_upgrade_cost(tower: Dictionary, branch_key: String = "") -> int:
+	if tower.is_empty() or _find_tower(tower) < 0:
+		return -1
+	var lvl: int = int(tower.level)
+	if lvl == 1:
+		var b: Dictionary = Data.tower_branch(str(tower.type), branch_key)
+		if b.is_empty():
+			return -1
+		return int(b.upgrade_cost[0])
+	if lvl == 2:
+		var b2: Dictionary = Data.tower_branch(str(tower.type), str(tower.branch))
+		if b2.is_empty():
+			return -1
+		return int(b2.upgrade_cost[1])
+	return -1
+
+
+func upgrade_tower(tower: Dictionary, branch_key: String = "") -> bool:
+	if tower.is_empty() or _find_tower(tower) < 0:
+		return false
+	var lvl: int = int(tower.level)
+	var type_key: String = str(tower.type)
+	if lvl == 1:
+		var b: Dictionary = Data.tower_branch(type_key, branch_key)
+		if b.is_empty():
+			return false
+		var cost: int = int(b.upgrade_cost[0])
+		if gold < cost:
+			return false
+		gold -= cost
+		tower.spent += cost
+		tower.level = 2
+		tower.branch = branch_key
+		var cfg: Dictionary = Data.tower_config(type_key, 2, branch_key)
+		tower.damage = float(cfg.damage)
+		tower.cooldown_max = float(cfg.cooldown)
+		tower.range = float(cfg.range)
+		tower.cooldown = minf(tower.cooldown, tower.cooldown_max)
+		event.emit("upgrade", {"pos": tower.pos, "type": type_key, "level": 2, "branch": branch_key})
+		sfx.emit("upgrade")
+		return true
+	if lvl == 2:
+		var br: String = str(tower.branch)
+		var b2: Dictionary = Data.tower_branch(type_key, br)
+		if b2.is_empty():
+			return false
+		var cost2: int = int(b2.upgrade_cost[1])
+		if gold < cost2:
+			return false
+		gold -= cost2
+		tower.spent += cost2
+		tower.level = 3
+		var cfg2: Dictionary = Data.tower_config(type_key, 3, br)
+		tower.damage = float(cfg2.damage)
+		tower.cooldown_max = float(cfg2.cooldown)
+		tower.range = float(cfg2.range)
+		tower.cooldown = minf(tower.cooldown, tower.cooldown_max)
+		event.emit("upgrade", {"pos": tower.pos, "type": type_key, "level": 3, "branch": br})
+		sfx.emit("upgrade")
+		return true
+	return false
+
+
+func tower_sell_value(tower: Dictionary) -> int:
+	if tower.is_empty() or not tower.has("spent"):
+		return 0
+	return int(round(float(tower.spent) * Data.SELL_REFUND_RATIO))
+
+
+func sell_tower(tower: Dictionary) -> bool:
+	if tower.is_empty():
+		return false
+	var idx: int = _find_tower(tower)
+	if idx < 0:
+		return false
+	var refund: int = tower_sell_value(tower)
+	gold += refund
+	towers.remove_at(idx)
+	_rebuild_flow()
+	event.emit("sell", {"pos": tower.pos, "type": tower.type, "refund": refund})
+	sfx.emit("sell")
+	return true
+
+
+# ── 光环与有效数值 ──────────────────────────────────────
+## 收集对 tower 生效的光环倍率（多光环不叠乘：伤害/射程取最大，冷却取最小）。
+func _aura_mult_for(tower: Dictionary) -> Dictionary:
+	var dmg_mult: float = 1.0
+	var rng_mult: float = 1.0
+	var cd_mult: float = 1.0
+	for ot in towers:
+		if is_same(ot, tower):
+			continue
+		if str(Data.TOWERS[ot.type].shape) != "aura":
+			continue
+		var cfg_a: Dictionary = Data.tower_config(ot.type, int(ot.level), str(ot.branch))
+		if tower.pos.distance_to(ot.pos) <= float(cfg_a.range):
+			dmg_mult = maxf(dmg_mult, float(cfg_a.get("damage_mult", 1.0)))
+			rng_mult = maxf(rng_mult, float(cfg_a.get("range_mult", 1.0)))
+			cd_mult = minf(cd_mult, float(cfg_a.get("cd_mult", 1.0)))
+	return {"damage_mult": dmg_mult, "range_mult": rng_mult, "cd_mult": cd_mult}
+
+
+func tower_effective_stats(tower: Dictionary) -> Dictionary:
+	if tower.is_empty() or _find_tower(tower) < 0:
+		return {
+			"damage": float(tower.get("damage", 0.0)),
+			"cooldown": float(tower.get("cooldown_max", 0.0)),
+			"range": float(tower.get("range", 0.0)),
+			"buffed": false,
+		}
+	if Data.TOWERS.has(tower.type) and str(Data.TOWERS[tower.type].shape) == "aura":
+		return {
+			"damage": float(tower.damage),
+			"cooldown": float(tower.cooldown_max),
+			"range": float(tower.range),
+			"buffed": false,
+		}
+	var m: Dictionary = _aura_mult_for(tower)
+	var dmg_mult: float = float(m.damage_mult)
+	var rng_mult: float = float(m.range_mult)
+	var cd_mult: float = float(m.cd_mult)
+	var buffed: bool = dmg_mult != 1.0 or rng_mult != 1.0 or cd_mult != 1.0
+	return {
+		"damage": float(tower.damage) * dmg_mult,
+		"cooldown": float(tower.cooldown_max) * cd_mult,
+		"range": float(tower.range) * rng_mult,
+		"buffed": buffed,
+	}
+
+
+# ── 塔攻击 ──────────────────────────────────────────────
+func _find_target(pos: Vector2, attack_range: float, prefer_boss: bool) -> Dictionary:
+	var best: Dictionary = {}
+	var best_remaining: float = INF
+	var best_progress: float = -INF
+	var best_boss: Dictionary = {}
+	var best_boss_remaining: float = INF
+	var best_boss_progress: float = -INF
+	for e in enemies:
+		if pos.distance_to(e.pos) > attack_range:
+			continue
+		if e.remaining < best_remaining or (e.remaining == best_remaining and e.progress > best_progress):
+			best = e
+			best_remaining = e.remaining
+			best_progress = e.progress
+		if prefer_boss and Data.ENEMIES[e.kind].is_boss:
+			if e.remaining < best_boss_remaining or (e.remaining == best_boss_remaining and e.progress > best_boss_progress):
+				best_boss = e
+				best_boss_remaining = e.remaining
+				best_boss_progress = e.progress
+	if not best_boss.is_empty():
+		return best_boss
+	return best
+
+
+func _emit_shot(tower: Dictionary, branch: String, shape: String, targets: Array, color: Color, burst: int, extra: Dictionary = {}) -> void:
+	var payload: Dictionary = {
+		"type": tower.type,
+		"branch": branch,
+		"shape": shape,
+		"from": tower.pos,
+		"targets": targets,
+		"color": color,
+		"burst": burst,
+	}
+	for k in extra.keys():
+		payload[k] = extra[k]
+	event.emit("shot", payload)
+
+
+func _fire_tower(tower: Dictionary, target: Dictionary, eff: Dictionary) -> void:
+	var def: Dictionary = Data.TOWERS[tower.type]
+	var cfg: Dictionary = Data.tower_config(tower.type, int(tower.level), str(tower.branch))
+	var shape: String = str(cfg.shape)
+	var branch: String = str(tower.branch)
+	var shot_targets: Array = []
+	var shot_shape: String = shape
+	var burst_n: int = int(cfg.get("burst", 1))
+	var color: Color = def.color
+	var base_dmg: float = float(eff.damage)
+	var eff_range: float = float(eff.range)
+
+	match shape:
+		"single":
+			shot_targets = [target.pos]
+			_emit_shot(tower, branch, shot_shape, shot_targets, color, burst_n)
+			sfx.emit("shoot_neutrophil")
+			for _i in range(burst_n):
+				if _find_enemy(target) < 0:
+					break
+				_damage(target, base_dmg, tower)
+		"laser":
+			var ldir: Vector2 = (target.pos - tower.pos).normalized()
+			var lend: Vector2 = tower.pos + ldir * eff_range
+			shot_targets = [lend]
+			_emit_shot(tower, branch, shot_shape, shot_targets, color, burst_n)
+			sfx.emit("shoot_laser")
+			var lhalf: float = float(cfg.beam_width) * 0.5
+			for le in enemies.duplicate():
+				if _find_enemy(le) < 0:
+					continue
+				var closest: Vector2 = Geometry2D.get_closest_point_to_segment(le.pos, tower.pos, lend)
+				if le.pos.distance_to(closest) <= lhalf:
+					_damage(le, base_dmg, tower)
+		"rail":
+			var rdir: Vector2 = (target.pos - tower.pos).normalized()
+			var rend: Vector2 = tower.pos + rdir * eff_range
+			shot_targets = [rend]
+			_emit_shot(tower, branch, shot_shape, shot_targets, color, burst_n)
+			sfx.emit("shoot_rail")
+			var rhalf: float = float(cfg.beam_width) * 0.5
+			var boss_bonus: float = float(cfg.get("boss_bonus", 1.0))
+			for re in enemies.duplicate():
+				if _find_enemy(re) < 0:
+					continue
+				var rclosest: Vector2 = Geometry2D.get_closest_point_to_segment(re.pos, tower.pos, rend)
+				if re.pos.distance_to(rclosest) <= rhalf:
+					var rdmg: float = base_dmg
+					if Data.ENEMIES[re.kind].is_boss:
+						rdmg *= boss_bonus
+					_damage(re, rdmg, tower)
+		"sniper":
+			shot_targets = [target.pos]
+			_emit_shot(tower, branch, shot_shape, shot_targets, color, burst_n)
+			sfx.emit("shoot_killer")
+			var sdmg: float = base_dmg
+			if Data.ENEMIES[target.kind].is_boss:
+				sdmg *= float(cfg.get("boss_bonus", 1.0))
+			if cfg.has("execute_threshold") and target.hp / target.max_hp <= float(cfg.execute_threshold):
+				sdmg *= float(cfg.execute_mult)
+			_damage(target, sdmg, tower)
+		"splash":
+			shot_targets = [target.pos]
+			_emit_shot(tower, branch, shot_shape, shot_targets, color, burst_n)
+			if branch == "toxin":
+				sfx.emit("shoot_toxin")
+			else:
+				sfx.emit("shoot_macrophage")
+			var center: Vector2 = target.pos
+			var sradius: float = float(cfg.splash_radius)
+			event.emit("splash", {"pos": center, "radius": sradius, "color": color, "branch": branch})
+			var hit: Array = []
+			for se in enemies.duplicate():
+				if _find_enemy(se) >= 0 and se.pos.distance_to(center) <= sradius:
+					hit.append(se)
+			for he in hit:
+				if _find_enemy(he) < 0:
+					continue
+				he.slow_timer = maxf(he.slow_timer, float(cfg.slow_time))
+				he.slow_factor = maxf(he.slow_factor if he.slow_timer > 0.0 else 0.0, float(cfg.slow_factor))
+				if cfg.has("poison_dps"):
+					he.poison_timer = maxf(he.poison_timer, float(cfg.poison_time))
+					he.poison_dps = maxf(he.poison_dps if he.poison_timer > 0.0 else 0.0, float(cfg.poison_dps))
+			if cfg.has("pool_radius"):
+				zones.append({
+					"pos": center,
+					"radius": float(cfg.pool_radius),
+					"ttl": float(cfg.pool_duration),
+					"ttl_max": float(cfg.pool_duration),
+					"kind": "pool",
+					"color": Color(0.55, 1.0, 0.35, 1.0),
+					"dps": float(cfg.pool_dps),
+				})
+			for de in hit:
+				if _find_enemy(de) >= 0:
+					_damage(de, base_dmg, tower)
+			if branch != "toxin":
+				sfx.emit("splash")
+		"cone":
+			var cdir: Vector2 = (target.pos - tower.pos).normalized()
+			var cend: Vector2 = tower.pos + cdir * eff_range
+			var cone_deg: float = float(cfg.cone_deg)
+			var half: float = deg_to_rad(cone_deg * 0.5)
+			shot_targets = [cend]
+			_emit_shot(tower, branch, shot_shape, shot_targets, color, burst_n, {"cone_deg": cone_deg})
+			if branch == "frost":
+				sfx.emit("shoot_frost")
+			else:
+				sfx.emit("shoot_nk")
+			var hit_cone: Array = []
+			for ce in enemies.duplicate():
+				if _find_enemy(ce) < 0:
+					continue
+				if tower.pos.distance_to(ce.pos) > eff_range:
+					continue
+				var to_ce: Vector2 = ce.pos - tower.pos
+				if to_ce.length_squared() <= 0.0000000001 or absf(cdir.angle_to(to_ce.normalized())) <= half + 0.0001:
+					hit_cone.append(ce)
+			for he in hit_cone:
+				if _find_enemy(he) < 0:
+					continue
+				if cfg.has("slow_time"):
+					he.slow_timer = maxf(he.slow_timer, float(cfg.slow_time))
+					he.slow_factor = maxf(he.slow_factor if he.slow_timer > 0.0 else 0.0, float(cfg.slow_factor))
+				if cfg.has("burn_dps"):
+					he.burn_timer = maxf(he.burn_timer, float(cfg.burn_time))
+					he.burn_dps = maxf(he.burn_dps if he.burn_timer > 0.0 else 0.0, float(cfg.burn_dps))
+				_damage(he, base_dmg, tower)
+		"chain":
+			var hit_list: Array = [target]
+			var hit_ids: Array = [target.id]
+			var chain_max: int = int(cfg.chain_count)
+			var chain_range: float = float(cfg.chain_range)
+			for _ci in range(chain_max - 1):
+				var last_hit: Dictionary = hit_list[hit_list.size() - 1]
+				var nearest: Dictionary = {}
+				var nearest_d: float = INF
+				for ce in enemies:
+					if hit_ids.has(ce.id):
+						continue
+					var cd: float = last_hit.pos.distance_to(ce.pos)
+					if cd <= chain_range and cd < nearest_d:
+						nearest_d = cd
+						nearest = ce
+				if nearest.is_empty():
+					break
+				hit_list.append(nearest)
+				hit_ids.append(nearest.id)
+			for pe in hit_list:
+				shot_targets.append(pe.pos)
+			_emit_shot(tower, branch, shot_shape, shot_targets, color, burst_n)
+			if branch == "weaken":
+				sfx.emit("shoot_weaken")
+			else:
+				sfx.emit("shoot_plasma")
+			var falloff: float = float(cfg.chain_falloff)
+			for hi in range(hit_list.size()):
+				var ch: Dictionary = hit_list[hi]
+				if _find_enemy(ch) < 0:
+					continue
+				_damage(ch, base_dmg * pow(falloff, float(hi)), tower)
+				if branch == "weaken" and _find_enemy(ch) >= 0:
+					ch.vulnerable_bonus = float(cfg.vulnerable_bonus)
+					ch.vulnerable_timer = maxf(ch.vulnerable_timer, float(cfg.vulnerable_time))
+
+
+# ── 统一伤害函数 ────────────────────────────────────────
+func _damage(enemy: Dictionary, amount: float, tower, silent: bool = false) -> void:
+	if _find_enemy(enemy) < 0:
+		return
+	if enemy.vulnerable_timer > 0.0:
+		amount *= 1.0 + enemy.vulnerable_bonus
+	var absorbed: float = 0.0
+	if enemy.shield > 0.0:
+		absorbed = minf(enemy.shield, amount)
+		enemy.shield -= absorbed
+		amount -= absorbed
+		if enemy.shield <= 0.0:
+			enemy.shield = 0.0
+			event.emit("shield_break", {"pos": enemy.pos})
+			sfx.emit("shield_break")
+	if amount > 0.0:
+		enemy.hp -= amount
+		enemy.flash = 0.1
+		stats.damage_dealt += amount
+	var def: Dictionary = Data.ENEMIES[enemy.kind]
+	if not silent:
+		sfx.emit("hit")
+		event.emit("hit", {"pos": enemy.pos, "amount": absorbed + amount, "color": def.color})
+	# Boss 召唤阈值
+	if enemy.hp > 0.0 and def.has("summon"):
+		var summons: Array = def.summon
+		while enemy.summoned < summons.size() and enemy.hp / enemy.max_hp <= float(summons[enemy.summoned].threshold):
+			var grp: Dictionary = summons[enemy.summoned]
+			enemy.summoned += 1
+			_summon_children(enemy, str(grp.kind), int(grp.count))
+			event.emit("boss_skill", {"skill": "summon", "pos": enemy.pos, "kind": str(grp.kind)})
+			sfx.emit("boss_skill")
+	# 死亡
+	if enemy.hp <= 0.0 and _find_enemy(enemy) >= 0:
+		var rwd: int = int(enemy.reward)
+		gold += rwd
+		stats.gold_earned += rwd
+		stats.kills += 1
+		score += rwd * Data.SCORE_PER_GOLD
+		if tower != null:
+			tower.kills += 1
+		event.emit("kill", {"pos": enemy.pos, "kind": enemy.kind, "reward": enemy.reward})
+		if bool(def.is_boss):
+			sfx.emit("boss_kill")
+		else:
+			sfx.emit("kill")
+		if def.has("split"):
+			var sp: Dictionary = def.split
+			_summon_children(enemy, str(sp.into), int(sp.count), float(sp.hp_ratio))
+			event.emit("split", {"pos": enemy.pos, "kind": str(sp.into)})
+			sfx.emit("split")
+		_remove_enemy(enemy)
+
+
+# ── 内部查找（按引用身份，避免深比较误命中副本）──
+func _find_enemy(enemy: Dictionary) -> int:
+	for i in range(enemies.size()):
+		if is_same(enemies[i], enemy):
+			return i
+	return -1
+
+
+func _remove_enemy(enemy: Dictionary) -> void:
+	var idx: int = _find_enemy(enemy)
+	if idx >= 0:
+		enemies.remove_at(idx)
+
+
+func _find_tower(tower: Dictionary) -> int:
+	for i in range(towers.size()):
+		if is_same(towers[i], tower):
+			return i
+	return -1

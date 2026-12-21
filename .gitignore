@@ -1,0 +1,9 @@
+# Godot 4 编辑器/导入缓存
+.godot/
+
+# 导出产物（Web 版可重新导出）
+build/
+
+# 系统文件
+.DS_Store
+*.tmp

@@ -1,0 +1,687 @@
+extends RefCounted
+## 细胞阵地 v3 —— 全局数据表（布局、地图、难度/模式、防御塔与分支、敌人能力、波次、配色）
+## 用法：const Data := preload("res://scripts/data.gd")，然后 Data.XXX / Data.静态函数(...)。
+## 玩法：迷宫塔防 —— 空地上自由放塔，地面敌人沿当前最短路线绕开塔走向出口器官；放塔/卖塔实时改道；
+## 飞行敌人（flying）不受迷宫影响，从入口直飞出口。
+
+# ── 布局（26×11 格网）──────────────────────────────────
+const VIEW_SIZE := Vector2(1152, 648)
+const GRID := 44.0
+const GRID_COLS := 26
+const GRID_ROWS := 11
+const FIELD_ORIGIN := Vector2(4.0, 66.0)    # 格网左上角（第 0 列 / 第 0 行格子的左上角）
+const TOP_BAR_HEIGHT := 56.0
+const BUILD_BAR_HEIGHT := 88.0
+const FIELD_TOP := 56.0                     # 战场可见上边界（顶部 HUD 以下）
+const FIELD_BOTTOM := 560.0                 # 战场可见下边界（底部建造栏以上）
+
+# 格坐标 → 格子中心（世界/屏幕坐标）；中心范围 x: 26..1126，y: 88..528
+static func cell_center(cell: Vector2i) -> Vector2:
+	return Vector2(
+		FIELD_ORIGIN.x + float(cell.x) * GRID + GRID * 0.5,
+		FIELD_ORIGIN.y + float(cell.y) * GRID + GRID * 0.5
+	)
+
+# 格坐标 → 格子矩形
+static func cell_rect(cell: Vector2i) -> Rect2:
+	return Rect2(FIELD_ORIGIN.x + float(cell.x) * GRID, FIELD_ORIGIN.y + float(cell.y) * GRID, GRID, GRID)
+
+static func cell_in_bounds(cell: Vector2i) -> bool:
+	return cell.x >= 0 and cell.x < GRID_COLS and cell.y >= 0 and cell.y < GRID_ROWS
+
+# 屏幕坐标 → 所在格坐标（地板除法，可能越界，用 cell_in_bounds 判）
+static func pos_to_cell(pos: Vector2) -> Vector2i:
+	return Vector2i(
+		int(floor((pos.x - FIELD_ORIGIN.x) / GRID)),
+		int(floor((pos.y - FIELD_ORIGIN.y) / GRID))
+	)
+
+# ── 规则数值 ──────────────────────────────────────────
+const MAX_HEALTH := 20
+const TOTAL_WAVES := 12
+const AUTO_WAVE_DELAY := 4.0        # 清波后自动开始下一波的倒计时（秒）
+const EARLY_CALL_BASE := 5          # 提前召唤奖励基础金币
+const EARLY_CALL_PER_SEC := 2       # 提前召唤每剩余 1 秒额外奖励
+const WAVE_CLEAR_BASE_BONUS := 20   # 清波奖励 = BASE + wave * PER_WAVE
+const WAVE_CLEAR_PER_WAVE := 3
+const ENEMY_SPEED_PER_WAVE := 0.012 # 每波敌人速度 +1.2%
+const MAX_TOWER_LEVEL := 3
+const SELL_REFUND_RATIO := 0.65     # 出售返还累计投入的比例
+const DOT_TICK := 0.3               # 持续伤害（毒/灼烧/腐蚀池）每 0.3 秒结算一次
+const DIAG_COST := 1.41421356       # 八向寻路对角步代价
+const SCORE_PER_GOLD := 10          # 击杀得分 = 赏金 × 10
+const SCORE_PER_WAVE := 150         # 清波得分 = 150 × 波次
+const HIGHSCORES_PATH := "user://highscores.json"
+
+# ── 难度与模式 ────────────────────────────────────────
+const DIFFICULTIES := [
+	{
+		"key": "easy", "name": "简单",
+		"desc": "敌人血量 -15%，开局金币 +50",
+		"hp_mult": 0.85, "reward_mult": 1.0, "gold_add": 50,
+	},
+	{
+		"key": "normal", "name": "普通",
+		"desc": "标准体验",
+		"hp_mult": 1.0, "reward_mult": 1.0, "gold_add": 0,
+	},
+	{
+		"key": "hard", "name": "困难",
+		"desc": "敌人血量 +30%，赏金 +10%",
+		"hp_mult": 1.30, "reward_mult": 1.10, "gold_add": 0,
+	},
+]
+
+const MODES := [
+	{"key": "normal", "name": "普通模式", "desc": "守住 12 波即胜利"},
+	{"key": "endless", "name": "无尽模式", "desc": "无限波次，冲击最高分"},
+]
+
+# ── 地图（4 张，开局可选）──────────────────────────────
+# entry / exit 为格坐标；blocked 为不可建造的障碍格；hp_mult 乘到敌人血量，gold_mult 乘到击杀赏金。
+const MAPS := [
+	{
+		"id": "petri",
+		"name": "培养皿",
+		"subtitle": "入门 · 开阔场地",
+		"desc": "视野开阔、路线最短，适合熟悉铺塔与绕路。",
+		"difficulty": 1,
+		"bg_style": "petri",
+		"accent": Color(0.35, 0.85, 0.95, 1.0),
+		"entry": Vector2i(0, 5),
+		"exit": Vector2i(24, 5),
+		"blocked": [
+			Vector2i(7, 2), Vector2i(7, 8), Vector2i(17, 2), Vector2i(17, 8),
+		],
+		"start_gold": 150,
+		"hp_mult": 1.0,
+		"gold_mult": 1.0,
+	},
+	{
+		"id": "vessel",
+		"name": "血管迷宫",
+		"subtitle": "进阶 · 曲折通道",
+		"desc": "血栓把通道切成蛇形，善用天然弯道拉长敌人路线。",
+		"difficulty": 2,
+		"bg_style": "vessel",
+		"accent": Color(1.0, 0.52, 0.58, 1.0),
+		"entry": Vector2i(0, 1),
+		"exit": Vector2i(24, 9),
+		"blocked": [
+			Vector2i(5, 0), Vector2i(5, 1), Vector2i(5, 2), Vector2i(5, 3),
+			Vector2i(5, 4), Vector2i(5, 5), Vector2i(5, 6), Vector2i(5, 7),
+			Vector2i(10, 3), Vector2i(10, 4), Vector2i(10, 5), Vector2i(10, 6),
+			Vector2i(10, 7), Vector2i(10, 8), Vector2i(10, 9), Vector2i(10, 10),
+			Vector2i(15, 0), Vector2i(15, 1), Vector2i(15, 2), Vector2i(15, 3),
+			Vector2i(15, 4), Vector2i(15, 5), Vector2i(15, 6), Vector2i(15, 7),
+			Vector2i(20, 3), Vector2i(20, 4), Vector2i(20, 5), Vector2i(20, 6),
+			Vector2i(20, 7), Vector2i(20, 8), Vector2i(20, 9), Vector2i(20, 10),
+		],
+		"start_gold": 150,
+		"hp_mult": 1.12,
+		"gold_mult": 1.0,
+	},
+	{
+		"id": "marrow",
+		"name": "骨髓禁区",
+		"subtitle": "困难 · 敌强我寡",
+		"desc": "骨片密布、敌人更硬更快；只有真正的迷宫大师能守住。",
+		"difficulty": 3,
+		"bg_style": "marrow",
+		"accent": Color(1.0, 0.80, 0.40, 1.0),
+		"entry": Vector2i(1, 0),
+		"exit": Vector2i(24, 10),
+		"blocked": [
+			Vector2i(7, 2), Vector2i(7, 3), Vector2i(7, 4), Vector2i(8, 2), Vector2i(8, 3), Vector2i(8, 4),
+			Vector2i(17, 6), Vector2i(17, 7), Vector2i(17, 8), Vector2i(18, 6), Vector2i(18, 7), Vector2i(18, 8),
+			Vector2i(12, 4), Vector2i(13, 4), Vector2i(12, 6), Vector2i(13, 6),
+			Vector2i(3, 8), Vector2i(4, 8), Vector2i(21, 1), Vector2i(22, 1),
+		],
+		"start_gold": 150,
+		"hp_mult": 1.25,
+		"gold_mult": 1.1,
+	},
+	{
+		"id": "lymph",
+		"name": "淋巴结要塞",
+		"subtitle": "极难 · 滤泡屏障",
+		"desc": "滤泡屏障层层设卡，敌人更硬、赏金更高；长线迷宫的高手战场。",
+		"difficulty": 3,
+		"bg_style": "lymph",
+		"accent": Color(0.42, 0.95, 0.66, 1.0),
+		"entry": Vector2i(0, 0),
+		"exit": Vector2i(24, 10),
+		"blocked": [
+			Vector2i(4, 0), Vector2i(4, 1), Vector2i(4, 2), Vector2i(4, 3),
+			Vector2i(4, 4), Vector2i(4, 5), Vector2i(4, 6), Vector2i(4, 7),
+			Vector2i(9, 3), Vector2i(9, 4), Vector2i(9, 5), Vector2i(9, 6),
+			Vector2i(9, 7), Vector2i(9, 8), Vector2i(9, 9), Vector2i(9, 10),
+			Vector2i(14, 0), Vector2i(14, 1), Vector2i(14, 2), Vector2i(14, 3),
+			Vector2i(14, 4), Vector2i(14, 5), Vector2i(14, 6), Vector2i(14, 7),
+			Vector2i(19, 3), Vector2i(19, 4), Vector2i(19, 5), Vector2i(19, 6),
+			Vector2i(19, 7), Vector2i(19, 8), Vector2i(19, 9), Vector2i(19, 10),
+			Vector2i(6, 5), Vector2i(7, 5), Vector2i(11, 6), Vector2i(12, 6),
+			Vector2i(16, 4), Vector2i(17, 4), Vector2i(22, 4), Vector2i(22, 5),
+		],
+		"start_gold": 150,
+		"hp_mult": 1.38,
+		"gold_mult": 1.15,
+	},
+]
+
+# ── 防御塔与升级分支 ──────────────────────────────────
+# 1 级用塔本体字段；升到 2 级时在两条分支（branches[i].key）中二选一，3 级沿该分支继续强化。
+# branches[i].levels[0] 是 2 级数值，levels[1] 是 3 级数值；upgrade_cost[0]/[1] 是对应升级价格。
+# 形状 shape：single(单体/连发) / splash(范围) / chain(连锁) / sniper(狙击) / laser(直线贯穿) /
+#            rail(射线贯穿) / cone(扇形喷射，NK 细胞) / aura(光环辅助，树突细胞，不攻击)。
+const TOWER_ORDER := ["neutrophil", "macrophage", "plasma", "killer_t", "nk", "dendritic"]
+
+const TOWERS := {
+	"neutrophil": {
+		"name": "白细胞",
+		"tag": "NEUTROPHIL",
+		"desc": "高速单体射击",
+		"cost": 50,
+		"shape": "single",
+		"damage": 11.0,
+		"cooldown": 0.42,
+		"range": 122.0,
+		"color": Color(0.31, 0.76, 1.0, 1.0),
+		"accent": Color(0.78, 0.94, 1.0, 1.0),
+		"branches": [
+			{
+				"key": "burst", "name": "连发", "desc": "每次攻击连射多发",
+				"upgrade_cost": [45, 80],
+				"levels": [
+					{"shape": "single", "damage": 5.5, "cooldown": 0.40, "range": 132.0, "burst": 3},
+					{"shape": "single", "damage": 5.5, "cooldown": 0.34, "range": 142.0, "burst": 5},
+				],
+			},
+			{
+				"key": "laser", "name": "激光", "desc": "直线贯穿一列敌人",
+				"upgrade_cost": [50, 90],
+				"levels": [
+					{"shape": "laser", "damage": 15.0, "cooldown": 0.62, "range": 145.0, "beam_width": 22.0},
+					{"shape": "laser", "damage": 22.0, "cooldown": 0.52, "range": 165.0, "beam_width": 26.0},
+				],
+			},
+		],
+	},
+	"macrophage": {
+		"name": "巨噬细胞",
+		"tag": "MACROPHAGE",
+		"desc": "范围吞噬 + 减速",
+		"cost": 90,
+		"shape": "splash",
+		"damage": 24.0,
+		"cooldown": 1.15,
+		"range": 108.0,
+		"splash_radius": 58.0,
+		"slow_factor": 0.45,
+		"slow_time": 1.6,
+		"color": Color(1.0, 0.62, 0.25, 1.0),
+		"accent": Color(1.0, 0.88, 0.62, 1.0),
+		"branches": [
+			{
+				"key": "pool", "name": "腐蚀池", "desc": "留下持续腐蚀的酸池",
+				"upgrade_cost": [75, 130],
+				"levels": [
+					{"shape": "splash", "damage": 26.0, "cooldown": 1.20, "range": 112.0, "splash_radius": 56.0, "slow_factor": 0.45, "slow_time": 1.6, "pool_radius": 60.0, "pool_duration": 3.0, "pool_dps": 14.0},
+					{"shape": "splash", "damage": 34.0, "cooldown": 1.10, "range": 120.0, "splash_radius": 62.0, "slow_factor": 0.50, "slow_time": 1.8, "pool_radius": 70.0, "pool_duration": 3.5, "pool_dps": 24.0},
+				],
+			},
+			{
+				"key": "toxin", "name": "毒雾", "desc": "更大范围，命中附加中毒",
+				"upgrade_cost": [80, 140],
+				"levels": [
+					{"shape": "splash", "damage": 20.0, "cooldown": 1.25, "range": 115.0, "splash_radius": 68.0, "slow_factor": 0.50, "slow_time": 2.0, "poison_dps": 10.0, "poison_time": 3.0},
+					{"shape": "splash", "damage": 24.0, "cooldown": 1.15, "range": 125.0, "splash_radius": 78.0, "slow_factor": 0.55, "slow_time": 2.4, "poison_dps": 16.0, "poison_time": 3.5},
+				],
+			},
+		],
+	},
+	"plasma": {
+		"name": "浆细胞",
+		"tag": "PLASMA CELL",
+		"desc": "抗体弹射连锁 3 人",
+		"cost": 120,
+		"shape": "chain",
+		"damage": 18.0,
+		"cooldown": 0.9,
+		"range": 140.0,
+		"chain_count": 3,
+		"chain_range": 95.0,
+		"chain_falloff": 0.8,
+		"color": Color(0.72, 0.45, 1.0, 1.0),
+		"accent": Color(0.92, 0.80, 1.0, 1.0),
+		"branches": [
+			{
+				"key": "storm", "name": "扩散", "desc": "抗体弹射到更多目标",
+				"upgrade_cost": [100, 170],
+				"levels": [
+					{"shape": "chain", "damage": 19.0, "cooldown": 0.85, "range": 145.0, "chain_count": 5, "chain_range": 105.0, "chain_falloff": 0.85},
+					{"shape": "chain", "damage": 24.0, "cooldown": 0.75, "range": 155.0, "chain_count": 7, "chain_range": 115.0, "chain_falloff": 0.88},
+				],
+			},
+			{
+				"key": "weaken", "name": "虚弱", "desc": "命中使敌人脆弱，受伤提高",
+				"upgrade_cost": [105, 180],
+				"levels": [
+					{"shape": "chain", "damage": 15.0, "cooldown": 0.85, "range": 145.0, "chain_count": 2, "chain_range": 95.0, "chain_falloff": 0.85, "vulnerable_bonus": 0.30, "vulnerable_time": 3.0},
+					{"shape": "chain", "damage": 20.0, "cooldown": 0.75, "range": 155.0, "chain_count": 3, "chain_range": 105.0, "chain_falloff": 0.90, "vulnerable_bonus": 0.40, "vulnerable_time": 3.5},
+				],
+			},
+		],
+	},
+	"killer_t": {
+		"name": "杀伤T细胞",
+		"tag": "KILLER T",
+		"desc": "超远狙击 · 克首领",
+		"cost": 160,
+		"shape": "sniper",
+		"damage": 68.0,
+		"cooldown": 1.6,
+		"range": 205.0,
+		"boss_bonus": 1.6,
+		"color": Color(0.35, 0.95, 0.62, 1.0),
+		"accent": Color(0.80, 1.0, 0.88, 1.0),
+		"branches": [
+			{
+				"key": "execute", "name": "处决", "desc": "对残血目标造成成倍伤害",
+				"upgrade_cost": [130, 220],
+				"levels": [
+					{"shape": "sniper", "damage": 85.0, "cooldown": 1.45, "range": 215.0, "boss_bonus": 1.8, "execute_threshold": 0.25, "execute_mult": 3.0},
+					{"shape": "sniper", "damage": 120.0, "cooldown": 1.30, "range": 230.0, "boss_bonus": 2.2, "execute_threshold": 0.30, "execute_mult": 4.0},
+				],
+			},
+			{
+				"key": "rail", "name": "穿刺", "desc": "贯穿射线上的所有敌人",
+				"upgrade_cost": [140, 240],
+				"levels": [
+					{"shape": "rail", "damage": 55.0, "cooldown": 1.60, "range": 225.0, "boss_bonus": 1.4, "beam_width": 26.0},
+					{"shape": "rail", "damage": 80.0, "cooldown": 1.45, "range": 245.0, "boss_bonus": 1.6, "beam_width": 32.0},
+				],
+			},
+		],
+	},
+	"nk": {
+		"name": "NK细胞",
+		"tag": "NATURAL KILLER",
+		"desc": "短程扇形喷吐",
+		"cost": 110,
+		"shape": "cone",
+		"damage": 11.0,
+		"cooldown": 0.55,
+		"range": 92.0,
+		"cone_deg": 60.0,
+		"color": Color(0.98, 0.42, 0.55, 1.0),
+		"accent": Color(1.0, 0.82, 0.86, 1.0),
+		"branches": [
+			{
+				"key": "flame", "name": "烈焰", "desc": "灼烧：命中附加持续燃烧",
+				"upgrade_cost": [85, 150],
+				"levels": [
+					{"shape": "cone", "damage": 14.0, "cooldown": 0.50, "range": 96.0, "cone_deg": 64.0, "burn_dps": 8.0, "burn_time": 3.0},
+					{"shape": "cone", "damage": 20.0, "cooldown": 0.45, "range": 105.0, "cone_deg": 72.0, "burn_dps": 14.0, "burn_time": 3.5},
+				],
+			},
+			{
+				"key": "frost", "name": "冰霜", "desc": "霜冻：大范围减速冻伤",
+				"upgrade_cost": [90, 160],
+				"levels": [
+					{"shape": "cone", "damage": 10.0, "cooldown": 0.60, "range": 96.0, "cone_deg": 70.0, "slow_factor": 0.60, "slow_time": 2.2},
+					{"shape": "cone", "damage": 15.0, "cooldown": 0.55, "range": 105.0, "cone_deg": 80.0, "slow_factor": 0.72, "slow_time": 2.6},
+				],
+			},
+		],
+	},
+	"dendritic": {
+		"name": "树突细胞",
+		"tag": "DENDRITIC CELL",
+		"desc": "光环强化附近友方塔",
+		"cost": 100,
+		"shape": "aura",
+		"damage": 0.0,
+		"cooldown": 1.0,
+		"range": 120.0,
+		"damage_mult": 1.10,
+		"range_mult": 1.05,
+		"cd_mult": 1.0,
+		"color": Color(0.95, 0.82, 0.36, 1.0),
+		"accent": Color(1.0, 0.94, 0.70, 1.0),
+		"branches": [
+			{
+				"key": "empower", "name": "强化", "desc": "光环大幅提高伤害与射程",
+				"upgrade_cost": [90, 160],
+				"levels": [
+					{"shape": "aura", "damage": 0.0, "cooldown": 1.0, "range": 130.0, "damage_mult": 1.25, "range_mult": 1.15, "cd_mult": 1.0},
+					{"shape": "aura", "damage": 0.0, "cooldown": 1.0, "range": 142.0, "damage_mult": 1.40, "range_mult": 1.22, "cd_mult": 1.0},
+				],
+			},
+			{
+				"key": "haste", "name": "急速", "desc": "光环提高攻速并小幅增伤",
+				"upgrade_cost": [90, 160],
+				"levels": [
+					{"shape": "aura", "damage": 0.0, "cooldown": 1.0, "range": 130.0, "damage_mult": 1.10, "range_mult": 1.08, "cd_mult": 0.85},
+					{"shape": "aura", "damage": 0.0, "cooldown": 1.0, "range": 142.0, "damage_mult": 1.15, "range_mult": 1.10, "cd_mult": 0.75},
+				],
+			},
+		],
+	},
+}
+
+# ── 敌人与能力 ────────────────────────────────────────
+# flying: true 的敌人无视迷宫与障碍，从入口直线飞向出口；腐蚀池只伤害地面敌人。
+# 能力：sprint 周期冲刺；shield 护盾先吸收伤害；split 死亡分裂；summon/enrage Boss 技能。
+const ENEMIES := {
+	"virus": {
+		"name": "病毒",
+		"hp": 58.0,
+		"speed": 62.0,
+		"reward": 10,
+		"leak": 1,
+		"radius": 12.0,
+		"is_boss": false,
+		"color": Color(1.0, 0.36, 0.45, 1.0),
+		"accent": Color(1.0, 0.76, 0.80, 1.0),
+	},
+	"bacteria": {
+		"name": "细菌",
+		"hp": 150.0,
+		"speed": 36.0,
+		"reward": 16,
+		"leak": 2,
+		"radius": 15.0,
+		"is_boss": false,
+		"color": Color(0.72, 0.42, 1.0, 1.0),
+		"accent": Color(0.90, 0.80, 1.0, 1.0),
+	},
+	"spore": {
+		"name": "孢子",
+		"hp": 26.0,
+		"speed": 98.0,
+		"reward": 6,
+		"leak": 1,
+		"radius": 8.5,
+		"is_boss": false,
+		"color": Color(0.50, 0.95, 0.45, 1.0),
+		"accent": Color(0.85, 1.0, 0.70, 1.0),
+	},
+	"sprinter": {
+		"name": "鞭毛菌",
+		"hp": 72.0,
+		"speed": 66.0,
+		"reward": 14,
+		"leak": 1,
+		"radius": 11.5,
+		"is_boss": false,
+		"color": Color(1.0, 0.80, 0.28, 1.0),
+		"accent": Color(1.0, 0.95, 0.72, 1.0),
+		"sprint": {"cd": 4.2, "duration": 1.2, "mult": 1.9},
+	},
+	"shield": {
+		"name": "护盾菌",
+		"hp": 95.0,
+		"speed": 42.0,
+		"reward": 18,
+		"leak": 2,
+		"radius": 14.5,
+		"is_boss": false,
+		"color": Color(0.30, 0.72, 1.0, 1.0),
+		"accent": Color(0.82, 0.95, 1.0, 1.0),
+		"shield": 80.0,
+	},
+	"splitter": {
+		"name": "分裂菌",
+		"hp": 130.0,
+		"speed": 40.0,
+		"reward": 20,
+		"leak": 2,
+		"radius": 15.0,
+		"is_boss": false,
+		"color": Color(0.25, 0.85, 0.62, 1.0),
+		"accent": Color(0.80, 1.0, 0.90, 1.0),
+		"split": {"into": "spore", "count": 2, "hp_ratio": 0.8},
+	},
+	"aerosol": {
+		"name": "飞沫",
+		"hp": 34.0,
+		"speed": 92.0,
+		"reward": 7,
+		"leak": 1,
+		"radius": 9.0,
+		"is_boss": false,
+		"flying": true,
+		"color": Color(0.72, 0.95, 1.0, 1.0),
+		"accent": Color(0.95, 1.0, 1.0, 1.0),
+	},
+	"phage": {
+		"name": "噬菌体",
+		"hp": 130.0,
+		"speed": 52.0,
+		"reward": 18,
+		"leak": 2,
+		"radius": 14.5,
+		"is_boss": false,
+		"flying": true,
+		"color": Color(0.56, 0.52, 1.0, 1.0),
+		"accent": Color(0.86, 0.86, 1.0, 1.0),
+	},
+	"boss": {
+		"name": "超级细菌",
+		"hp": 950.0,
+		"speed": 27.0,
+		"reward": 90,
+		"leak": 5,
+		"radius": 24.0,
+		"is_boss": true,
+		"color": Color(1.0, 0.20, 0.35, 1.0),
+		"accent": Color(1.0, 0.85, 0.40, 1.0),
+		"shield": 150.0,
+		"summon": [
+			{"threshold": 0.66, "kind": "bacteria", "count": 2},
+			{"threshold": 0.33, "kind": "spore", "count": 4},
+		],
+		"enrage_threshold": 0.30,
+		"enrage_mult": 1.45,
+	},
+}
+
+# ── 波次 ──────────────────────────────────────────────
+# groups: 每组按顺序刷怪。count 数量、interval 每只间隔秒、gap 组末尾额外停顿。
+# hp_scale 乘到该波所有敌人基础血量上（再乘地图 hp_mult 与难度 hp_mult）；速度按 ENEMY_SPEED_PER_WAVE 成长。
+const WAVES := [
+	{
+		"hp_scale": 1.0,
+		"groups": [
+			{"kind": "virus", "count": 8, "interval": 0.62, "gap": 0.0},
+		],
+	},
+	{
+		"hp_scale": 1.0,
+		"groups": [
+			{"kind": "virus", "count": 10, "interval": 0.52, "gap": 0.8},
+			{"kind": "spore", "count": 6, "interval": 0.32, "gap": 0.0},
+		],
+	},
+	{
+		"hp_scale": 1.05,
+		"groups": [
+			{"kind": "bacteria", "count": 4, "interval": 0.9, "gap": 0.8},
+			{"kind": "virus", "count": 10, "interval": 0.48, "gap": 0.6},
+			{"kind": "aerosol", "count": 5, "interval": 0.55, "gap": 0.0},
+		],
+	},
+	{
+		"hp_scale": 1.1,
+		"groups": [
+			{"kind": "spore", "count": 12, "interval": 0.28, "gap": 0.9},
+			{"kind": "sprinter", "count": 4, "interval": 0.7, "gap": 0.6},
+			{"kind": "aerosol", "count": 6, "interval": 0.5, "gap": 0.6},
+			{"kind": "virus", "count": 8, "interval": 0.48, "gap": 0.0},
+		],
+	},
+	{
+		"hp_scale": 1.16,
+		"groups": [
+			{"kind": "bacteria", "count": 5, "interval": 0.85, "gap": 0.8},
+			{"kind": "sprinter", "count": 6, "interval": 0.6, "gap": 0.6},
+			{"kind": "shield", "count": 3, "interval": 1.1, "gap": 0.8},
+			{"kind": "phage", "count": 3, "interval": 1.0, "gap": 0.6},
+			{"kind": "virus", "count": 6, "interval": 0.45, "gap": 0.0},
+		],
+	},
+	{
+		"hp_scale": 1.22,
+		"groups": [
+			{"kind": "boss", "count": 1, "interval": 1.4, "gap": 1.4},
+			{"kind": "virus", "count": 10, "interval": 0.45, "gap": 0.8},
+			{"kind": "spore", "count": 8, "interval": 0.30, "gap": 0.6},
+			{"kind": "aerosol", "count": 8, "interval": 0.45, "gap": 0.0},
+		],
+	},
+	{
+		"hp_scale": 1.32,
+		"groups": [
+			{"kind": "splitter", "count": 4, "interval": 1.0, "gap": 0.8},
+			{"kind": "sprinter", "count": 8, "interval": 0.55, "gap": 0.6},
+			{"kind": "bacteria", "count": 6, "interval": 0.80, "gap": 0.6},
+			{"kind": "phage", "count": 3, "interval": 0.95, "gap": 0.0},
+		],
+	},
+	{
+		"hp_scale": 1.4,
+		"groups": [
+			{"kind": "spore", "count": 20, "interval": 0.22, "gap": 0.8},
+			{"kind": "shield", "count": 5, "interval": 1.0, "gap": 0.8},
+			{"kind": "splitter", "count": 4, "interval": 0.95, "gap": 0.6},
+			{"kind": "aerosol", "count": 10, "interval": 0.40, "gap": 0.0},
+		],
+	},
+	{
+		"hp_scale": 1.5,
+		"groups": [
+			{"kind": "virus", "count": 16, "interval": 0.38, "gap": 0.8},
+			{"kind": "sprinter", "count": 8, "interval": 0.50, "gap": 0.6},
+			{"kind": "shield", "count": 5, "interval": 1.0, "gap": 0.6},
+			{"kind": "phage", "count": 4, "interval": 0.90, "gap": 0.0},
+		],
+	},
+	{
+		"hp_scale": 1.6,
+		"groups": [
+			{"kind": "splitter", "count": 6, "interval": 0.90, "gap": 0.8},
+			{"kind": "bacteria", "count": 8, "interval": 0.75, "gap": 0.6},
+			{"kind": "spore", "count": 14, "interval": 0.25, "gap": 0.6},
+			{"kind": "sprinter", "count": 8, "interval": 0.50, "gap": 0.6},
+			{"kind": "aerosol", "count": 12, "interval": 0.40, "gap": 0.0},
+		],
+	},
+	{
+		"hp_scale": 1.72,
+		"groups": [
+			{"kind": "boss", "count": 2, "interval": 1.6, "gap": 1.2},
+			{"kind": "shield", "count": 4, "interval": 1.0, "gap": 0.8},
+			{"kind": "sprinter", "count": 8, "interval": 0.50, "gap": 0.6},
+			{"kind": "phage", "count": 4, "interval": 0.90, "gap": 0.0},
+		],
+	},
+	{
+		"hp_scale": 1.86,
+		"groups": [
+			{"kind": "spore", "count": 16, "interval": 0.24, "gap": 0.8},
+			{"kind": "splitter", "count": 6, "interval": 0.85, "gap": 0.8},
+			{"kind": "boss", "count": 2, "interval": 1.8, "gap": 1.0},
+			{"kind": "shield", "count": 6, "interval": 0.95, "gap": 0.6},
+			{"kind": "aerosol", "count": 10, "interval": 0.40, "gap": 0.6},
+			{"kind": "phage", "count": 4, "interval": 0.90, "gap": 0.0},
+		],
+	},
+]
+
+# 取第 wave_number 波（1 基）的波次定义：1..12 用 WAVES；之后为无尽模式程序生成（循环 12 波模板并递增血量/节奏，每 4 波追加首领）。
+static func wave_def(wave_number: int) -> Dictionary:
+	var n: int = WAVES.size()
+	if wave_number <= n:
+		return WAVES[clampi(wave_number - 1, 0, n - 1)]
+	var template: Dictionary = WAVES[(wave_number - 1) % n]
+	var extra: int = wave_number - n
+	var groups: Array = []
+	for g in template.get("groups", []):
+		var ng: Dictionary = g.duplicate()
+		ng["interval"] = maxf(0.18, float(g.get("interval", 0.5)) * pow(0.97, float(extra)))
+		groups.append(ng)
+	if wave_number % 4 == 0:
+		groups.append({
+			"kind": "boss",
+			"count": 1 + int(extra / 12),
+			"interval": 1.4,
+			"gap": 0.8,
+		})
+	return {
+		"hp_scale": float(template.get("hp_scale", 1.0)) * pow(1.16, float(extra)),
+		"groups": groups,
+	}
+
+# ── 配色（显微镜下的深海军蓝 + 生物荧光）──────────────
+const PALETTE := {
+	"bg": Color(0.024, 0.055, 0.094, 1.0),
+	"bg2": Color(0.043, 0.106, 0.161, 1.0),
+	"field": Color(0.043, 0.110, 0.157, 1.0),
+	"grid": Color(0.35, 0.75, 0.85, 0.055),
+	"path": Color(0.075, 0.180, 0.245, 1.0),
+	"path_edge": Color(0.30, 0.72, 0.80, 0.55),
+	"path_glow": Color(0.35, 0.85, 0.95, 0.16),
+	"organ": Color(0.95, 0.32, 0.40, 1.0),
+	"organ_glow": Color(1.0, 0.40, 0.50, 0.25),
+	"panel": Color(0.039, 0.082, 0.133, 0.94),
+	"panel_light": Color(0.075, 0.140, 0.210, 0.94),
+	"panel_border": Color(0.28, 0.56, 0.68, 0.45),
+	"text": Color(0.90, 0.96, 1.0, 1.0),
+	"text_dim": Color(0.58, 0.72, 0.82, 1.0),
+	"gold": Color(1.0, 0.82, 0.35, 1.0),
+	"health": Color(1.0, 0.45, 0.52, 1.0),
+	"good": Color(0.35, 0.90, 0.58, 1.0),
+	"danger": Color(1.0, 0.36, 0.40, 1.0),
+	"accent": Color(0.35, 0.85, 0.95, 1.0),
+}
+
+# ── 共享工具函数 ──────────────────────────────────────
+
+# 按 key 查某条升级分支
+static func tower_branch(type_key: String, branch_key: String) -> Dictionary:
+	var def: Dictionary = TOWERS.get(type_key, {})
+	for b in def.get("branches", []):
+		if str(b.get("key", "")) == branch_key:
+			return b
+	return {}
+
+# 解析防御塔在该等级/分支下的完整数值配置（1 级用本体；2/3 级用分支 levels[0]/[1] 覆盖本体字段）
+static func tower_config(type_key: String, level: int, branch_key: String = "") -> Dictionary:
+	var def: Dictionary = TOWERS.get(type_key, {})
+	if def.is_empty():
+		return {}
+	var cfg: Dictionary = def.duplicate()
+	if level >= 2:
+		var b: Dictionary = tower_branch(type_key, branch_key)
+		var levels: Array = b.get("levels", [])
+		if not levels.is_empty():
+			var lv: Dictionary = levels[clampi(level - 2, 0, levels.size() - 1)]
+			for k in lv.keys():
+				cfg[k] = lv[k]
+	return cfg
+
+static func map_cell_blocked(map: Dictionary, cell: Vector2i) -> bool:
+	return (map.get("blocked", []) as Array).has(cell)
+
+# 某格在网格寻路中的静态阻挡判断：越界 / 障碍格 / 被塔占用 / 额外临时阻挡
+static func cell_is_wall(map: Dictionary, cell: Vector2i, tower_cells: Array, extra: Vector2i = Vector2i(-99, -99)) -> bool:
+	if not cell_in_bounds(cell):
+		return true
+	if cell == extra:
+		return true
+	if map_cell_blocked(map, cell):
+		return true
+	if tower_cells.has(cell):
+		return true
+	return false
