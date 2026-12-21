@@ -6,9 +6,16 @@
     python3 tests/gen_audio.py
 
 输出：
-    项目根目录 audio/ 下的 29 个 wav：
-    28 个音效 + music.wav（20 秒无缝循环背景音乐）。
+    项目根目录 audio/ 下的 30 个 wav：
+    29 个音效 + music.wav（20 秒无缝循环背景音乐）。
     格式：22050 Hz / 16-bit PCM / 单声道。
+
+v4 响度统一：每个 wav 不再按固定峰值归一化，而是按 TARGET_RMS_DB 表统一 RMS（感知响度近似）：
+    - 同类音效（10 个塔射击 / 击杀类 / UI 类）目标完全一致，互相差异为 0 dB；
+    - hit / click 这类高频短音效仍略轻（比击杀类低 4~5 dB），但不再小到听不见；
+    - Boss 三件套整体最响，audio.gd 的 SFX_VOLUME_TRIM 再给 +2~+3 dB 层次；
+    - 若按目标 RMS 放大后峰值超过 PEAK_CEIL，用软拐点限幅器压住峰值，仍保证 RMS 命中目标。
+music.wav 保持独立循环，不参与音效目标表。
 """
 
 import array
@@ -147,8 +154,86 @@ def write_wav(name, buf):
         w.writeframes(pcm.tobytes())
 
 
-def finish(name, buf, peak=0.75, fade_in=0.002, fade_out=0.008):
-    """首尾淡入淡出 + 峰值归一化 + 写出 wav + 打印统计。"""
+# ── v4 响度目标（RMS dBFS，20*log10(rms)）──────────────────
+# tests/test_audio.gd 里有同一份目标表，用来断言实际 wav 命中目标、同类差异 <= 1 dB。
+# 说明：RMS 是感知响度的简化近似；同类音效目标完全一致（组内差异 0 dB）。
+#   击杀/命中类（kill=-15, hit=-19）刻意相差 4 dB，听感上一个轻一个重；
+#   click 比 UI 类低 5 dB（-20 vs -15），但仍比 v3 的 -24.7 dB 提升约 4.7 dB。
+TARGET_RMS_DB = {
+    # 塔射击（10 个，全部 -16.0）
+    "shoot_neutrophil": -16.0,
+    "shoot_macrophage": -16.0,
+    "shoot_plasma": -16.0,
+    "shoot_killer": -16.0,
+    "shoot_laser": -16.0,
+    "shoot_toxin": -16.0,
+    "shoot_weaken": -16.0,
+    "shoot_rail": -16.0,
+    "shoot_nk": -16.0,
+    "shoot_frost": -16.0,
+    # 受击 / 点击：高频短音，比击杀类轻但清晰可闻
+    "hit": -19.0,
+    "click": -20.0,
+    # 击杀 / 战斗反馈类（统一 -15.0）
+    "kill": -15.0,
+    "splash": -15.0,
+    "split": -15.0,
+    "shield_break": -15.0,
+    # UI / 经济类（统一 -15.0）
+    "place": -15.0,
+    "upgrade": -15.0,
+    "sell": -15.0,
+    "error": -15.0,
+    # 波次 / 全局提示 / 输赢（统一 -14.0）
+    "wave_start": -14.0,
+    "wave_clear": -14.0,
+    "leak": -14.0,
+    "won": -14.0,
+    "lost": -14.0,
+    "mutation": -14.0,
+    # Boss 三件套（统一 -12.5，audio.gd 再各自 +2/+3/+2 dB）
+    "boss": -12.5,
+    "boss_skill": -12.5,
+    "boss_kill": -12.5,
+    # 背景音乐单独定目标，保持与 v3 相同听感
+    "music": -17.3,
+}
+
+PEAK_CEIL = 0.95     # 软限幅后的绝对峰值上限（避免 int16 削波）
+SOFT_KNEE = 0.72     # 低于该幅值完全线性，不做任何染色
+
+
+def _soft_limit(v, knee=SOFT_KNEE, ceiling=PEAK_CEIL):
+    """软拐点限幅：|v| <= knee 原样通过；超过后平滑逼近 ceiling。"""
+    a = abs(v)
+    if a <= knee:
+        return v
+    y = knee + (ceiling - knee) * math.tanh((a - knee) / (ceiling - knee))
+    return y if v >= 0.0 else -y
+
+
+def _normalize_rms(buf, target_db):
+    """缩放到目标 RMS（dBFS），峰值超限时用软限幅压住，迭代收敛使 RMS 精确命中。"""
+    n = len(buf)
+    if n == 0:
+        return buf
+    target = 10.0 ** (target_db / 20.0)
+    rms = math.sqrt(sum(v * v for v in buf) / n)
+    if rms < 1e-12:
+        return buf
+    gain = target / rms
+    out = buf
+    for _ in range(32):
+        out = [_soft_limit(v * gain) for v in buf]
+        r = math.sqrt(sum(v * v for v in out) / n)
+        if r < 1e-12 or abs(r - target) <= target * 1e-4:
+            break
+        gain *= target / r
+    return out
+
+
+def finish(name, buf, fade_in=0.002, fade_out=0.008):
+    """首尾淡入淡出 + 按 TARGET_RMS_DB 统一响度（软限幅保峰值）+ 写出 wav + 打印统计。"""
     n = len(buf)
     if fade_in > 0.0:
         k = min(n, int(round(fade_in * SR)))
@@ -158,14 +243,15 @@ def finish(name, buf, peak=0.75, fade_in=0.002, fade_out=0.008):
         k = min(n, int(round(fade_out * SR)))
         for i in range(k):
             buf[n - 1 - i] *= 0.5 - 0.5 * math.cos(math.pi * i / k)
-    mx = max((abs(v) for v in buf), default=0.0)
-    if mx > 1e-9:
-        scale = peak / mx
-        buf = [v * scale for v in buf]
+    target_db = TARGET_RMS_DB[name]
+    buf = _normalize_rms(buf, target_db)
     write_wav(name, buf)
+    mx = max((abs(v) for v in buf), default=0.0)
     rms = math.sqrt(sum(v * v for v in buf) / n) if n else 0.0
-    print("  %-20s %6.3fs  peak=%.2f  rms=%.3f  %6.1f KB" % (
-        name + ".wav", n / SR, peak, rms, os.path.getsize(os.path.join(OUT_DIR, name + ".wav")) / 1024.0))
+    rms_db = 20.0 * math.log10(rms) if rms > 1e-12 else -120.0
+    print("  %-20s %6.3fs  peak=%.3f  rms=%.3f (%6.1f dB, target %5.1f)  %6.1f KB" % (
+        name + ".wav", n / SR, mx, rms, rms_db, target_db,
+        os.path.getsize(os.path.join(OUT_DIR, name + ".wav")) / 1024.0))
 
 
 # ── 音效 ──────────────────────────────────────────────────
@@ -176,7 +262,7 @@ def make_shoot_neutrophil():
     sw = sweep(640.0, 1320.0, 0.085, 0.85)
     add_tone(buf, 0.0, 0.085, sw, "square", amp=0.34, attack=0.002, release=0.014, decay=16.0, duty=0.5, lp=0.32)
     add_tone(buf, 0.0, 0.085, sw, "sine", amp=0.38, attack=0.002, release=0.014, decay=16.0)
-    finish("shoot_neutrophil", buf, peak=0.62)
+    finish("shoot_neutrophil", buf)
 
 
 def make_shoot_macrophage():
@@ -187,7 +273,7 @@ def make_shoot_macrophage():
     add_tone(buf, 0.0, dur, sweep(150.0, 48.0, dur, 0.8), "triangle", amp=0.30, attack=0.004, release=0.035, decay=11.0, lp=0.25)
     add_noise(buf, 0.0, 0.11, amp=0.55, attack=0.003, release=0.03, decay=20.0, lp=0.12)
     add_tone(buf, 0.03, 0.10, sweep(90.0, 150.0, 0.10), "sine", amp=0.16, attack=0.012, release=0.045, decay=12.0)
-    finish("shoot_macrophage", buf, peak=0.80)
+    finish("shoot_macrophage", buf)
 
 
 def make_shoot_plasma():
@@ -202,7 +288,7 @@ def make_shoot_plasma():
         add_tone(buf, t0, d, f, "square", amp=0.15, attack=0.001, release=0.008, decay=13.0, duty=0.25, lp=0.35)
         add_tone(buf, t0, d, f, "sine", amp=0.18, attack=0.001, release=0.008, decay=13.0, vib_rate=70.0, vib_depth=0.025)
     add_noise(buf, 0.0, dur, amp=0.42, attack=0.003, release=0.02, decay=6.0, lp=0.55, am_rate=95.0, am_depth=0.85)
-    finish("shoot_plasma", buf, peak=0.62)
+    finish("shoot_plasma", buf)
 
 
 def make_shoot_killer():
@@ -215,7 +301,7 @@ def make_shoot_killer():
     add_tone(buf, 0.005, dur - 0.005, sw, "saw", amp=0.30, attack=0.003, release=0.035, decay=11.0, lp=0.22)
     add_tone(buf, 0.005, dur - 0.005, sw, "sine", amp=0.44, attack=0.003, release=0.035, decay=10.0)
     add_tone(buf, 0.0, 0.10, sweep(170.0, 70.0, 0.10), "sine", amp=0.35, attack=0.002, release=0.04, decay=18.0)
-    finish("shoot_killer", buf, peak=0.82)
+    finish("shoot_killer", buf)
 
 
 def make_hit():
@@ -223,7 +309,7 @@ def make_hit():
     buf = new_buf(0.042)
     add_tone(buf, 0.0, 0.036, sweep(1450.0, 900.0, 0.036), "sine", amp=0.55, attack=0.001, release=0.012, decay=85.0)
     add_noise(buf, 0.0, 0.018, amp=0.5, attack=0.0005, release=0.008, decay=120.0, lp=0.6)
-    finish("hit", buf, peak=0.30, fade_in=0.001, fade_out=0.005)
+    finish("hit", buf, fade_in=0.001, fade_out=0.005)
 
 
 def make_kill():
@@ -234,7 +320,7 @@ def make_kill():
     add_noise(buf, 0.0, 0.02, amp=0.5, attack=0.0008, release=0.012, decay=70.0, lp=0.5)
     add_tone(buf, 0.05, 0.10, sweep(980.0, 520.0, 0.10), "triangle", amp=0.42, attack=0.004, release=0.035, decay=13.0, lp=0.4)
     add_tone(buf, 0.05, 0.10, sweep(980.0, 520.0, 0.10), "sine", amp=0.30, attack=0.004, release=0.035, decay=13.0)
-    finish("kill", buf, peak=0.72)
+    finish("kill", buf)
 
 
 def make_splash():
@@ -245,7 +331,7 @@ def make_splash():
               lp=lambda t: 0.05 + 0.45 * math.exp(-((t - 0.045) / 0.07) ** 2))
     add_tone(buf, 0.0, 0.19, sweep(95.0, 42.0, 0.19, 0.8), "sine", amp=0.75, attack=0.006, release=0.06, decay=10.0)
     add_tone(buf, 0.0, 0.09, sweep(150.0, 85.0, 0.09), "sine", amp=0.22, attack=0.004, release=0.04, decay=16.0)
-    finish("splash", buf, peak=0.78)
+    finish("splash", buf)
 
 
 def make_leak():
@@ -257,7 +343,7 @@ def make_leak():
     add_tone(buf, 0.11, 0.20, 146.83, "triangle", amp=0.40, attack=0.025, release=0.07, decay=3.5, lp=0.3, vib_rate=6.0, vib_depth=0.008)
     add_tone(buf, 0.11, 0.20, 155.56, "sine", amp=0.36, attack=0.03, release=0.07, decay=3.5)
     add_tone(buf, 0.11, 0.20, 207.65, "sine", amp=0.22, attack=0.035, release=0.07, decay=4.0)
-    finish("leak", buf, peak=0.80)
+    finish("leak", buf)
 
 
 def make_place():
@@ -268,7 +354,7 @@ def make_place():
     add_tone(buf, 0.0, dur, 1568.0, "sine", amp=0.20, attack=0.002, release=0.04, decay=34.0)
     add_tone(buf, 0.0, dur, 2093.0, "sine", amp=0.16, attack=0.002, release=0.04, decay=40.0)
     add_tone(buf, 0.0, 0.07, sweep(880.0, 1400.0, 0.07), "sine", amp=0.22, attack=0.003, release=0.02, decay=18.0)
-    finish("place", buf, peak=0.72)
+    finish("place", buf)
 
 
 def make_upgrade():
@@ -282,7 +368,7 @@ def make_upgrade():
         add_tone(buf, t0, d, f, "triangle", amp=0.18, attack=0.004, release=0.06, decay=8.0, lp=0.4)
     add_tone(buf, 0.22, 0.14, 1046.5, "sine", amp=0.36, attack=0.004, release=0.07, decay=10.0)
     add_tone(buf, 0.22, 0.14, 1568.0, "sine", amp=0.14, attack=0.004, release=0.07, decay=13.0)
-    finish("upgrade", buf, peak=0.76)
+    finish("upgrade", buf)
 
 
 def make_sell():
@@ -294,7 +380,7 @@ def make_sell():
         add_tone(buf, t0, d, f, "sine", amp=a, attack=0.0015, release=0.035, decay=dec)
         add_tone(buf, t0, d, f * 2.76, "sine", amp=a * 0.22, attack=0.0015, release=0.03, decay=dec * 1.5)
         add_tone(buf, t0, d, f * 1.5, "sine", amp=a * 0.16, attack=0.0015, release=0.03, decay=dec * 1.3)
-    finish("sell", buf, peak=0.68)
+    finish("sell", buf)
 
 
 def make_wave_start():
@@ -306,7 +392,7 @@ def make_wave_start():
     add_tone(buf, 0.0, dur, sweep(130.8, 261.6, dur, 0.85), "saw", amp=0.22, attack=0.08, release=0.08, decay=1.5, lp=0.10)
     add_tone(buf, 0.0, dur, sw, "sine", amp=0.42, attack=0.06, release=0.08, decay=1.0)
     add_noise(buf, 0.0, dur, amp=0.45, attack=0.12, release=0.1, decay=1.5, lp=lambda t: 0.03 + 0.10 * (t / dur))
-    finish("wave_start", buf, peak=0.84)
+    finish("wave_start", buf)
 
 
 def make_wave_clear():
@@ -319,7 +405,7 @@ def make_wave_clear():
         add_tone(buf, t0, d, f * 2.0, "sine", amp=a * 0.28, attack=0.003, release=0.08, decay=9.0)
         add_tone(buf, t0, d, f * 3.0, "sine", amp=a * 0.10, attack=0.003, release=0.07, decay=12.0)
     add_tone(buf, 0.13, dur - 0.13, 1046.5, "sine", amp=0.20, attack=0.006, release=0.09, decay=7.0)
-    finish("wave_clear", buf, peak=0.74)
+    finish("wave_clear", buf)
 
 
 def make_won():
@@ -336,7 +422,7 @@ def make_won():
         add_tone(buf, 0.44, dur - 0.44, f * 2.0, "sine", amp=a * 0.22, attack=0.02, release=0.25, decay=2.6)
     for t0, f in [(0.55, 1568.0), (0.68, 2093.0)]:
         add_tone(buf, t0, 0.3, f, "sine", amp=0.10, attack=0.005, release=0.15, decay=9.0)
-    finish("won", buf, peak=0.80)
+    finish("won", buf)
 
 
 def make_lost():
@@ -350,7 +436,7 @@ def make_lost():
         add_tone(buf, t0, d, f * 1.003, "sine", amp=0.14, attack=0.03, release=0.1, decay=1.5)
     add_tone(buf, 0.0, dur, sweep(110.0, 82.41, dur, 1.0), "sine", amp=0.32, attack=0.08, release=0.35, decay=0.8)
     add_tone(buf, 0.80, 0.50, 82.41, "sine", amp=0.30, attack=0.04, release=0.28, decay=1.2)
-    finish("lost", buf, peak=0.80)
+    finish("lost", buf)
 
 
 def make_click():
@@ -358,7 +444,7 @@ def make_click():
     buf = new_buf(0.04)
     add_tone(buf, 0.0, 0.035, sweep(1900.0, 1300.0, 0.035), "sine", amp=0.6, attack=0.0008, release=0.012, decay=110.0)
     add_noise(buf, 0.0, 0.012, amp=0.45, attack=0.0004, release=0.007, decay=150.0, lp=0.7)
-    finish("click", buf, peak=0.30, fade_in=0.0008, fade_out=0.005)
+    finish("click", buf, fade_in=0.0008, fade_out=0.005)
 
 
 def make_error():
@@ -370,7 +456,7 @@ def make_error():
         add_tone(buf, t0, d, 164.81, "square", amp=0.36, attack=0.004, release=0.015, decay=8.0, duty=0.5, lp=0.16)
         add_tone(buf, t0, d, 164.81, "triangle", amp=0.42, attack=0.004, release=0.015, decay=8.0, lp=0.3)
         add_tone(buf, t0, d, 123.47, "sine", amp=0.25, attack=0.004, release=0.015, decay=9.0)
-    finish("error", buf, peak=0.62)
+    finish("error", buf)
 
 
 def make_boss():
@@ -383,7 +469,7 @@ def make_boss():
     add_tone(buf, 0.0, dur, 77.78, "saw", amp=0.16, attack=0.44, release=0.14, lp=0.06)
     add_tone(buf, 0.0, dur, 27.5, "sine", amp=0.45, attack=0.30, release=0.16)
     add_tone(buf, 0.0, dur, 110.0, "saw", amp=0.14, attack=0.48, release=0.14, lp=0.07, vib_rate=5.5, vib_depth=0.01)
-    finish("boss", buf, peak=0.84)
+    finish("boss", buf)
 
 
 # ── v2 新增音效（升级分支 / 特殊敌人 / Boss 技能）──────────
@@ -401,7 +487,7 @@ def make_shoot_laser():
     add_tone(buf, 0.0, dur, lambda t: f(t) * 2.76, "sine", amp=0.14, attack=0.002, release=0.02, decay=24.0)
     add_tone(buf, 0.0, dur, lambda t: f(t) * 0.5, "saw", amp=0.16, attack=0.002, release=0.025, decay=13.0, lp=0.45, vib_rate=95.0, vib_depth=0.012)
     add_noise(buf, 0.0, dur, amp=0.28, attack=0.003, release=0.03, decay=12.0, lp=0.8, am_rate=120.0, am_depth=0.6)
-    finish("shoot_laser", buf, peak=0.66)
+    finish("shoot_laser", buf)
 
 
 def make_shoot_toxin():
@@ -413,7 +499,7 @@ def make_shoot_toxin():
     add_tone(buf, 0.015, 0.075, sweep(72.0, 135.0, 0.075, 0.7), "sine", amp=0.46, attack=0.006, release=0.025, decay=14.0)
     add_tone(buf, 0.085, 0.085, sweep(88.0, 160.0, 0.085, 0.7), "sine", amp=0.40, attack=0.008, release=0.03, decay=13.0)
     add_tone(buf, 0.0, 0.12, sweep(112.0, 56.0, 0.12, 0.8), "sine", amp=0.42, attack=0.006, release=0.05, decay=12.0)
-    finish("shoot_toxin", buf, peak=0.74)
+    finish("shoot_toxin", buf)
 
 
 def make_shoot_weaken():
@@ -424,7 +510,7 @@ def make_shoot_weaken():
     add_tone(buf, 0.0, dur, sw, "saw", amp=0.32, attack=0.006, release=0.03, decay=4.0, lp=0.22, vib_rate=27.0, vib_depth=0.055)
     add_tone(buf, 0.0, dur, lambda t: sw(t) * 1.06, "triangle", amp=0.36, attack=0.006, release=0.03, decay=4.0, lp=0.35, vib_rate=23.0, vib_depth=0.045)
     add_tone(buf, 0.0, dur, lambda t: sw(t) * 0.5, "sine", amp=0.34, attack=0.008, release=0.035, decay=5.0, vib_rate=18.0, vib_depth=0.04)
-    finish("shoot_weaken", buf, peak=0.66)
+    finish("shoot_weaken", buf)
 
 
 def make_shoot_rail():
@@ -446,7 +532,7 @@ def make_shoot_rail():
               lp=lambda t: 0.2 + 0.6 * math.exp(-t / 0.03))
     add_tone(buf, t_hit, 0.16, sweep(3400.0, 850.0, 0.16, 0.7), "sine", amp=0.24, attack=0.0015, release=0.05, decay=18.0)
     add_tone(buf, t_hit, 0.10, 48.0, "sine", amp=0.44, attack=0.006, release=0.05, decay=10.0)
-    finish("shoot_rail", buf, peak=0.85, fade_out=0.015)
+    finish("shoot_rail", buf, fade_out=0.015)
 
 
 def make_shield_break():
@@ -463,7 +549,7 @@ def make_shield_break():
     for t0, f in [(0.055, 2093.0), (0.105, 1760.0), (0.155, 1396.9), (0.200, 1046.5)]:
         add_tone(buf, t0, dur - t0, f, "sine", amp=0.26, attack=0.002, release=0.035, decay=24.0)
         add_tone(buf, t0, dur - t0, f * 2.0, "sine", amp=0.08, attack=0.002, release=0.03, decay=30.0)
-    finish("shield_break", buf, peak=0.68)
+    finish("shield_break", buf)
 
 
 def make_split():
@@ -475,7 +561,7 @@ def make_split():
     add_tone(buf, 0.075, 0.095, sweep(500.0, 1060.0, 0.095, 0.7), "sine", amp=0.64, attack=0.002, release=0.028, decay=11.0)
     add_tone(buf, 0.075, 0.095, sweep(500.0, 1060.0, 0.095, 0.7), "triangle", amp=0.20, attack=0.002, release=0.028, decay=12.0, lp=0.45)
     add_noise(buf, 0.075, 0.016, amp=0.35, attack=0.0008, release=0.01, decay=80.0, lp=0.5)
-    finish("split", buf, peak=0.72)
+    finish("split", buf)
 
 
 def make_boss_skill():
@@ -487,7 +573,7 @@ def make_boss_skill():
     add_tone(buf, 0.0, dur, sweep(92.5, 138.6, dur, 1.0), "saw", amp=0.15, attack=0.30, release=0.09, lp=0.07)
     add_tone(buf, 0.0, dur, sweep(32.7, 49.0, dur, 1.0), "sine", amp=0.50, attack=0.22, release=0.12)
     add_noise(buf, 0.0, dur, amp=0.65, attack=0.22, release=0.10, decay=1.0, lp=0.045, am_rate=8.5, am_depth=0.38)
-    finish("boss_skill", buf, peak=0.84)
+    finish("boss_skill", buf)
 
 
 # ── v3 新增音效（NK 细胞分支 / Boss 击杀演出）──────────────
@@ -505,7 +591,7 @@ def make_shoot_nk():
     # 短低音冲击
     add_tone(buf, 0.0, 0.16, sweep(155.0, 56.0, 0.16, 0.8), "sine", amp=0.62, attack=0.004, release=0.06, decay=11.0)
     add_tone(buf, 0.0, 0.12, sweep(92.0, 44.0, 0.12, 0.8), "triangle", amp=0.26, attack=0.005, release=0.05, decay=13.0, lp=0.3)
-    finish("shoot_nk", buf, peak=0.80)
+    finish("shoot_nk", buf)
 
 
 def make_shoot_frost():
@@ -522,7 +608,7 @@ def make_shoot_frost():
         add_tone(buf, t0, 0.05, f * 2.2, "sine", amp=a * 0.28, attack=0.0015, release=0.015, decay=55.0)
     # 轻微低频冷气下压
     add_tone(buf, 0.0, 0.17, sweep(320.0, 175.0, 0.17, 0.8), "sine", amp=0.24, attack=0.012, release=0.06, decay=10.0)
-    finish("shoot_frost", buf, peak=0.68)
+    finish("shoot_frost", buf)
 
 
 def make_boss_kill():
@@ -546,7 +632,30 @@ def make_boss_kill():
     add_noise(buf, 0.06, dur - 0.06, amp=0.55, attack=0.03, release=0.32, decay=4.6, lp=0.06)
     add_tone(buf, 0.08, dur - 0.08, sweep(112.0, 54.0, dur - 0.08, 0.9), "sine", amp=0.28, attack=0.03, release=0.32, decay=4.2)
     add_noise(buf, 0.10, 0.50, amp=0.22, attack=0.05, release=0.28, decay=5.5, lp=0.82, am_rate=17.0, am_depth=0.5)
-    finish("boss_kill", buf, peak=0.85, fade_out=0.02)
+    finish("boss_kill", buf, fade_out=0.02)
+
+
+# ── v4 新增音效（变异波提示音）──────────────────────────────
+
+def make_mutation():
+    # 变异提示音：不祥的“基因畸变”嘶鸣（0.42s）
+    # 起手：快速上滑的方波/正弦“变异咔哒” + 短噪声
+    # 主体：两条相差三全音（×1.414）的拉扯音 + 半频底音 + 高八度颤音，
+    #       用不规则颤音/调幅制造“不稳定”感；末尾撕裂噪声收尾。
+    dur = 0.42
+    buf = new_buf(dur)
+    add_tone(buf, 0.0, 0.055, sweep(520.0, 1400.0, 0.055, 0.8), "square", amp=0.20, attack=0.002, release=0.014, decay=22.0, duty=0.5, lp=0.40)
+    add_tone(buf, 0.0, 0.055, sweep(520.0, 1400.0, 0.055, 0.8), "sine", amp=0.28, attack=0.002, release=0.014, decay=24.0)
+    add_noise(buf, 0.0, 0.030, amp=0.30, attack=0.001, release=0.015, decay=50.0, lp=0.7)
+    t0 = 0.055
+    rem = dur - t0
+    base = sweep(330.0, 466.16, rem, 0.8)
+    add_tone(buf, t0, rem, base, "saw", amp=0.34, attack=0.030, release=0.10, decay=2.6, lp=0.14, vib_rate=11.0, vib_depth=0.035, am_rate=17.0, am_depth=0.35)
+    add_tone(buf, t0, rem, lambda t: base(t) * 1.4142, "triangle", amp=0.30, attack=0.035, release=0.10, decay=3.0, lp=0.30, vib_rate=13.5, vib_depth=0.045)
+    add_tone(buf, t0, rem, lambda t: base(t) * 0.5, "sine", amp=0.34, attack=0.020, release=0.12, decay=2.2)
+    add_tone(buf, t0, rem, lambda t: base(t) * 1.997, "sine", amp=0.14, attack=0.030, release=0.10, decay=3.5, vib_rate=19.0, vib_depth=0.06)
+    add_noise(buf, dur - 0.13, 0.10, amp=0.28, attack=0.020, release=0.05, decay=14.0, lp=0.45, am_rate=31.0, am_depth=0.7)
+    finish("mutation", buf)
 
 
 # ── 背景音乐（20 秒无缝循环）──────────────────────────────
@@ -656,7 +765,7 @@ def make_music():
     seam = abs(buf[0] - buf[-1])
     mx = max(abs(v) for v in buf)
     print("  music 接缝跳变(归一化前) = %.6f  (峰值 %.3f)" % (seam, mx))
-    finish("music", buf, peak=0.70, fade_in=0.0, fade_out=0.0)
+    finish("music", buf, fade_in=0.0, fade_out=0.0)
 
 
 # ── 入口 ──────────────────────────────────────────────────
@@ -690,6 +799,7 @@ MAKERS = [
     make_shoot_nk,
     make_shoot_frost,
     make_boss_kill,
+    make_mutation,
     make_music,
 ]
 
@@ -701,6 +811,10 @@ def main():
         fn()
     files = sorted(f for f in os.listdir(OUT_DIR) if f.endswith(".wav"))
     print("完成，共 %d 个 wav 文件。" % len(files))
+    missing = [n for n in TARGET_RMS_DB if n + ".wav" not in files]
+    if missing:
+        print("警告：目标表中有未生成的音效: %s" % ", ".join(sorted(missing)))
+        sys.exit(1)
 
 
 if __name__ == "__main__":
