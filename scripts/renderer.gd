@@ -5,6 +5,7 @@ extends Node2D
 
 const Data := preload("res://scripts/data.gd")
 const PALETTE := Data.PALETTE
+const UITheme := preload("res://scripts/ui_theme.gd")
 
 # ── 接口契约（由 main 每帧设置）──────────────────────────
 var game
@@ -64,6 +65,17 @@ var _warp_col: Color = Color(1.0, 0.42, 0.28)
 var _preview_stats: Dictionary = {}
 var _preview_valid: bool = false
 var _preview_route: Array = []
+
+# v5：显微荧光（地图背景素材 / 氛围 / 场景淡入过渡）
+const FADE_DUR := 0.28
+const AMBIENT_MOTES := 18
+var _fade_t: float = 0.0
+var _fade_dur: float = FADE_DUR
+var _last_map_key: String = ""
+var _bg_tex_cache: Dictionary = {}
+var _bg_tex_override_enabled: bool = false   # 测试/调试：强制指定背景纹理（含 null 回退）
+var _bg_tex_override: Texture2D = null
+var _bg_tex_source: String = "none"          # 最近一帧背景来源："art" / "fallback"
 
 const AURA_BREATH_SPEED := 2.6
 
@@ -315,6 +327,8 @@ func _process(delta: float) -> void:
 		_boss_fx_t = maxf(0.0, _boss_fx_t - dt)
 	if _warp_t > 0.0:
 		_warp_t = maxf(0.0, _warp_t - dt)
+	if _fade_t > 0.0:
+		_fade_t = maxf(0.0, _fade_t - dt)
 	queue_redraw()
 
 
@@ -772,6 +786,8 @@ func _reset_fx() -> void:
 	_preview_stats = {}
 	_preview_valid = false
 	_preview_route.clear()
+	# v5：重开/切场景淡入
+	_fade_t = _fade_dur
 
 
 func _add_shake(amp: float, dur: float) -> void:
@@ -884,6 +900,42 @@ func _exit_center(map: Dictionary) -> Vector2:
 	return Data.cell_center(_map_cell(map, "exit", Vector2i(24, 5)))
 
 
+func _route_end_dir(_map: Dictionary, at_exit: bool) -> Vector2:
+	# 路线在入口/器官处的行进方向（单位向量）；数据不足时回退为水平向右
+	var have_first: bool = false
+	var have_second: bool = false
+	var first := Vector2.ZERO
+	var second := Vector2.ZERO
+	var prev := Vector2.ZERO
+	var last := Vector2.ZERO
+	if game != null:
+		var rv = game.get("route")
+		if rv is Array:
+			for c in rv:
+				if not (c is Vector2i and Data.cell_in_bounds(c)):
+					continue
+				var p: Vector2 = Data.cell_center(c)
+				if not have_first:
+					first = p
+					prev = p
+					last = p
+					have_first = true
+				elif not have_second:
+					if p.distance_to(first) > 1.0:
+						second = p
+						prev = first
+						last = p
+						have_second = true
+				elif p.distance_to(last) > 1.0:
+					prev = last
+					last = p
+	if have_second:
+		var dv: Vector2 = (last - prev) if at_exit else (second - first)
+		if dv.length_squared() > 0.01:
+			return dv.normalized()
+	return Vector2.RIGHT
+
+
 func _cell_hash(cell: Vector2i) -> int:
 	return absi((cell.x * 73856093) ^ (cell.y * 19349663) ^ 0x5bd1e995)
 
@@ -907,9 +959,18 @@ func _draw() -> void:
 	var theme: Dictionary = _themes.get(style, _themes["petri"])
 	var accent: Color = _map_accent(map)
 
+	# v5：切换地图（场景）时触发淡入过渡（与重开事件共用计时）
+	var map_key: String = _map_art_key(map, style)
+	if _last_map_key == "":
+		_last_map_key = map_key
+		_fade_t = maxf(_fade_t, _fade_dur)
+	elif map_key != _last_map_key:
+		_last_map_key = map_key
+		_fade_t = maxf(_fade_t, _fade_dur)
+
 	# ① 背景（不随震动）
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
-	_draw_background(theme, accent)
+	_draw_background(theme, accent, map, map_key)
 
 	# ② 世界层（统一偏移震动）
 	draw_set_transform(_shake, 0.0, Vector2.ONE)
@@ -960,45 +1021,127 @@ func _with_a(c: Color, a: float) -> Color:
 # 主题背景
 # ══════════════════════════════════════════════════════════
 
-func _draw_background(theme: Dictionary, accent: Color) -> void:
+func _map_art_key(map: Dictionary, style: String) -> String:
+	var mid: String = str(map.get("id", style))
+	if not UITheme.ART_FILES.has("map:" + mid):
+		mid = style
+	if not UITheme.ART_FILES.has("map:" + mid):
+		mid = "petri"
+	return mid
+
+
+func _bg_texture_for(key: String) -> Texture2D:
+	if _bg_tex_override_enabled:
+		return _bg_tex_override
+	if _bg_tex_cache.has(key):
+		return _bg_tex_cache[key]
+	# 缺图 / 未导入时 map_bg_art 返回 null → 走程序化回退
+	var tex: Texture2D = UITheme.map_bg_art(key)
+	_bg_tex_cache[key] = tex
+	return tex
+
+
+func _cover_src_rect(tex_size: Vector2, dst_size: Vector2) -> Rect2:
+	# 等比铺满目标区域（cover）：裁掉多余的一边，不拉伸
+	var ta: float = tex_size.x / maxf(tex_size.y, 0.001)
+	var da: float = dst_size.x / maxf(dst_size.y, 0.001)
+	if ta > da:
+		var w: float = tex_size.y * da
+		return Rect2((tex_size.x - w) * 0.5, 0.0, w, tex_size.y)
+	var h: float = tex_size.x / maxf(da, 0.001)
+	return Rect2(0.0, (tex_size.y - h) * 0.5, tex_size.x, h)
+
+
+func _map_veil_alpha(key: String) -> float:
+	# 各图压暗强度：血管图偏亮需压得更狠，其余保持组织纹理层次
+	match key:
+		"vessel":
+			return 0.48
+		"lymph":
+			return 0.34
+		"marrow":
+			return 0.32
+		_:
+			return 0.30
+
+
+func _draw_background(theme: Dictionary, accent: Color, map: Dictionary, map_key: String) -> void:
 	var bg: Color = theme.get("bg", PALETTE.bg)
 	var bloom: Color = theme.get("bloom", Color(0.105, 0.225, 0.305))
-	draw_rect(Rect2(0.0, 0.0, VIEW_W, VIEW_H), bg)
+	var deep: Color = UITheme.C.bg_deep
+	# v5：底色向深靛蓝靠拢，保留各图主题色倾向
+	draw_rect(Rect2(0.0, 0.0, VIEW_W, VIEW_H), bg.lerp(deep, 0.38))
 
-	# 显微镜视野式径向光晕（8 层叠加近似渐变）
 	var center := Vector2(VIEW_W * 0.5, 310.0)
-	draw_circle(center, 800.0, _with_a(bloom, 0.12))
-	draw_circle(center, 660.0, _with_a(bloom, 0.12))
-	draw_circle(center, 530.0, _with_a(bloom, 0.12))
-	draw_circle(center, 420.0, _with_a(bloom, 0.12))
-	draw_circle(center, 325.0, _with_a(bloom, 0.12))
-	draw_circle(center, 240.0, _with_a(bloom, 0.12))
+	var tex: Texture2D = _bg_texture_for(map_key)
+	var art_drawn: bool = false
+	if tex != null:
+		var ts: Vector2 = tex.get_size()
+		if ts.x > 1.0 and ts.y > 1.0:
+			var dst := Rect2(0.0, Data.FIELD_TOP, VIEW_W, Data.FIELD_BOTTOM - Data.FIELD_TOP)
+			draw_texture_rect_region(tex, dst, _cover_src_rect(ts, dst.size))
+			# 压暗罩：让网格 / 路线 / 塔 / 敌人 / 预览保持高对比
+			draw_rect(dst, Color(deep.r, deep.g, deep.b, _map_veil_alpha(map_key)))
+			# 荧光染色：中心偏青、底部偏品红的极淡层次
+			draw_circle(center, 430.0, _with_a(UITheme.C.cyan.lerp(bloom, 0.55), 0.030))
+			draw_circle(center, 250.0, _with_a(UITheme.C.cyan, 0.020))
+			var edge_a: float = 0.85
+			draw_rect(Rect2(0.0, 0.0, VIEW_W, Data.FIELD_TOP), Color(deep.r, deep.g, deep.b, edge_a))
+			draw_rect(Rect2(0.0, Data.FIELD_BOTTOM, VIEW_W, VIEW_H - Data.FIELD_BOTTOM), Color(deep.r, deep.g, deep.b, edge_a))
+			draw_rect(Rect2(0.0, Data.FIELD_TOP, VIEW_W, 3.0), _with_a(UITheme.C.cyan, 0.16))
+			draw_rect(Rect2(0.0, Data.FIELD_BOTTOM - 3.0, VIEW_W, 3.0), _with_a(UITheme.C.pink, 0.14))
+			art_drawn = true
+			_bg_tex_source = "art"
 
-	# 缓慢游走的柔和光团
-	var b1: Vector2 = center + Vector2(cos(_time * 0.11) * 280.0, sin(_time * 0.17) * 110.0)
-	var b2: Vector2 = center + Vector2(cos(_time * 0.13 + 2.1) * 310.0, sin(_time * 0.09 + 1.0) * 115.0)
-	draw_circle(b1, 180.0, _with_a(accent.lerp(bloom, 0.55), 0.032))
-	draw_circle(b2, 150.0, _with_a(bloom.lightened(0.28), 0.032))
+	if not art_drawn:
+		# 缺图回退：保留现有程序化主题绘制
+		_bg_tex_source = "fallback"
+		# 显微镜视野式径向光晕（6 层叠加近似渐变）
+		draw_circle(center, 800.0, _with_a(bloom, 0.12))
+		draw_circle(center, 660.0, _with_a(bloom, 0.12))
+		draw_circle(center, 530.0, _with_a(bloom, 0.12))
+		draw_circle(center, 420.0, _with_a(bloom, 0.12))
+		draw_circle(center, 325.0, _with_a(bloom, 0.12))
+		draw_circle(center, 240.0, _with_a(bloom, 0.12))
+		# 缓慢游走的柔和光团
+		var b1: Vector2 = center + Vector2(cos(_time * 0.11) * 280.0, sin(_time * 0.17) * 110.0)
+		var b2: Vector2 = center + Vector2(cos(_time * 0.13 + 2.1) * 310.0, sin(_time * 0.09 + 1.0) * 115.0)
+		draw_circle(b1, 180.0, _with_a(accent.lerp(bloom, 0.55), 0.032))
+		draw_circle(b2, 150.0, _with_a(bloom.lightened(0.28), 0.032))
+		# 主题纹理
+		match str(theme.get("rock", "agar")):
+			"clot":
+				_decor_vessel(theme)
+			"bone":
+				_decor_marrow(theme)
+			"follicle":
+				_decor_lymph(theme, accent)
+			_:
+				_decor_petri(accent)
+		_draw_bokeh(theme, 1, 1.0)
+	else:
+		# 有素材时保留少量景深光斑增加层次（隔 3 取 1，压低透明度）
+		_draw_bokeh(theme, 3, 0.55)
 
-	# 主题纹理
-	match str(theme.get("rock", "agar")):
-		"clot":
-			_decor_vessel(theme)
-		"bone":
-			_decor_marrow(theme)
-		"follicle":
-			_decor_lymph(theme, accent)
-		_:
-			_decor_petri(accent)
+	# v5：低强度氛围（极淡扫描线 + 上浮光尘 + 游走扫描带）
+	_decor_atmosphere(accent)
 
-	# 景深光斑 / 微粒
-	for b in theme.get("bokeh", []):
+
+func _draw_bokeh(theme: Dictionary, stride: int = 1, alpha_mul: float = 1.0) -> void:
+	var list = theme.get("bokeh", [])
+	if not (list is Array):
+		return
+	var idx: int = 0
+	for b in list:
+		idx += 1
+		if stride > 1 and idx % stride != 0:
+			continue
 		var bx: float = fposmod(float(b["x"]) + _time * float(b["vx"]) + 40.0, VIEW_W + 80.0) - 40.0
 		var by: float = fposmod(float(b["y"]) + _time * float(b["vy"]) + 40.0, VIEW_H + 80.0) - 40.0
 		var p := Vector2(bx, by)
 		var col: Color = b["col"]
 		var rad: float = float(b["r"])
-		var a: float = float(b["a"]) * (0.75 + 0.25 * sin(_time * 0.7 + float(b["ph"])))
+		var a: float = float(b["a"]) * (0.75 + 0.25 * sin(_time * 0.7 + float(b["ph"]))) * alpha_mul
 		match str(b["kind"]):
 			"ring":
 				draw_circle(p, rad, Color(col.r, col.g, col.b, a * 0.55))
@@ -1018,6 +1161,30 @@ func _draw_background(theme: Dictionary, accent: Color) -> void:
 				draw_circle(p + Vector2(-rad * 0.36, -rad * 0.38), rad * 0.2, Color(1.0, 1.0, 0.95, a * 1.7))
 			_:
 				draw_circle(p, rad, Color(col.r, col.g, col.b, a))
+
+
+func _decor_atmosphere(accent: Color) -> void:
+	# 极淡扫描线（固定 6 条）
+	var cy: Color = UITheme.C.cyan
+	var sl_col := Color(cy.r, cy.g, cy.b, 0.022)
+	for i in range(6):
+		draw_rect(Rect2(0.0, Data.FIELD_TOP + 24.0 + float(i) * 84.0, VIEW_W, 1.0), sl_col)
+	# 缓慢上浮的显微光尘（位置由 _time 计算，不占用粒子池）
+	var field_h: float = Data.FIELD_BOTTOM - Data.FIELD_TOP
+	var pk: Color = UITheme.C.pink
+	for i in range(AMBIENT_MOTES):
+		var fi: float = float(i)
+		var base_x: float = fposmod(fi * 197.3 + 31.0, VIEW_W)
+		var spd: float = 7.0 + fposmod(fi * 5.7, 9.0)
+		var yy: float = Data.FIELD_BOTTOM - fposmod(fi * 83.1 + _time * spd, field_h)
+		var xx: float = base_x + sin(_time * 0.35 + fi * 1.7) * 16.0
+		var tw: float = 0.5 + 0.5 * sin(_time * (0.8 + fposmod(fi * 0.13, 0.7)) + fi * 2.3)
+		var rad: float = 1.0 + fposmod(fi * 0.37, 1.2)
+		var mc: Color = accent.lerp(cy, 0.5) if (i % 3) != 0 else accent.lerp(pk, 0.45)
+		draw_circle(Vector2(xx, yy), rad, Color(mc.r, mc.g, mc.b, 0.06 + 0.10 * tw))
+	# 游走扫描带
+	var band_y: float = Data.FIELD_TOP + fposmod(_time * 26.0, field_h)
+	draw_rect(Rect2(0.0, band_y, VIEW_W, 2.0), Color(cy.r, cy.g, cy.b, 0.035))
 
 
 func _decor_petri(accent: Color) -> void:
@@ -1479,28 +1646,44 @@ func _bezier_pts(p0: Vector2, p1: Vector2, p2: Vector2, steps: int) -> PackedVec
 
 func _draw_entry(map: Dictionary) -> void:
 	var c: Vector2 = _entry_center(map)
-	# 外层柔光
-	draw_circle(c, 20.5, Color(1.0, 0.22, 0.35, 0.09))
-	# 脉冲环
+	var pink: Color = UITheme.C.pink
+	var cyan: Color = UITheme.C.cyan
+	var dir: Vector2 = _route_end_dir(map, false)
+	var perp := Vector2(-dir.y, dir.x)
+	# v5：入口方向引导（极淡锥形光 + 指向路线的箭头）
+	draw_colored_polygon(PackedVector2Array([
+		c + perp * 7.0, c + dir * 30.0, c - perp * 7.0,
+	]), Color(pink.r, pink.g, pink.b, 0.055 + 0.03 * sin(_time * 3.0)))
+	for k in range(2):
+		var base: Vector2 = c + dir * (13.0 + float(k) * 5.0)
+		var tip: Vector2 = base + dir * 4.5
+		var aa: float = (0.55 - 0.18 * float(k)) * (0.7 + 0.3 * sin(_time * 4.0 - float(k) * 0.9))
+		draw_line(base - perp * 4.2, tip, Color(pink.r, pink.g, pink.b, aa), 1.8, true)
+		draw_line(base + perp * 4.2, tip, Color(pink.r, pink.g, pink.b, aa), 1.8, true)
+	# 外层柔光（品红 + 青色荧光晕）
+	draw_circle(c, 22.0, Color(pink.r, pink.g, pink.b, 0.10))
+	draw_circle(c, 15.0, Color(cyan.r, cyan.g, cyan.b, 0.07))
+	# 脉冲环（品红→青交替）
 	for i in range(2):
 		var phase: float = fposmod(_time * 0.6 + float(i) * 0.5, 1.0)
-		var rad: float = 10.0 + phase * 10.0
-		draw_arc(c, rad, 0.0, TAU, 26, Color(1.0, 0.32, 0.44, (1.0 - phase) * 0.55), 2.2, true)
+		var rad: float = 10.0 + phase * 10.5
+		var rc: Color = pink if i == 0 else cyan
+		draw_arc(c, rad, 0.0, TAU, 26, Color(rc.r, rc.g, rc.b, (1.0 - phase) * 0.58), 2.2, true)
 	# 旋转弧漩涡
 	var spin: float = _time * 1.6
 	for i in range(3):
 		var a0: float = spin + float(i) * TAU / 3.0
-		draw_arc(c, 9.5, a0, a0 + 1.45, 10, Color(1.0, 0.40, 0.55, 0.85), 2.6, true)
-		draw_arc(c, 6.0, -a0 * 1.4, -a0 * 1.4 + 1.3, 8, Color(1.0, 0.62, 0.72, 0.75), 2.0, true)
+		draw_arc(c, 9.5, a0, a0 + 1.45, 10, Color(pink.r, pink.g, pink.b, 0.88), 2.6, true)
+		draw_arc(c, 6.0, -a0 * 1.4, -a0 * 1.4 + 1.3, 8, Color(1.0, 0.66, 0.78, 0.78), 2.0, true)
 	# 裂口核心
 	draw_circle(c, 6.6, Color(0.10, 0.02, 0.05, 0.95))
-	draw_circle(c, 4.4 + 1.1 * sin(_time * 4.0), Color(0.72, 0.12, 0.24, 0.95))
-	draw_circle(c, 1.9 + 0.6 * sin(_time * 5.0), Color(1.0, 0.55, 0.62, 0.95))
+	draw_circle(c, 4.4 + 1.1 * sin(_time * 4.0), Color(0.78, 0.14, 0.32, 0.95))
+	draw_circle(c, 1.9 + 0.6 * sin(_time * 5.0), Color(1.0, 0.60, 0.70, 0.95))
 	# 溢出微粒
 	for i in range(3):
 		var a: float = spin * 0.7 + float(i) * TAU / 3.0
 		var rr: float = 12.0 + 3.0 * sin(_time * 2.0 + float(i) * 1.5)
-		draw_circle(c + Vector2(cos(a), sin(a)) * rr, 1.8, Color(1.0, 0.60, 0.68, 0.85))
+		draw_circle(c + Vector2(cos(a), sin(a)) * rr, 1.8, Color(1.0, 0.64, 0.76, 0.88))
 	# 标签
 	if _font != null:
 		var label: String = "入口"
@@ -1509,7 +1692,7 @@ func _draw_entry(map: Dictionary) -> void:
 		var lx: float = clampf(c.x, 22.0, VIEW_W - 22.0)
 		var ly: float = clampf(c.y + 23.0, Data.FIELD_TOP + 16.0, Data.FIELD_BOTTOM - 8.0)
 		draw_string(_font, Vector2(lx - tw * 0.5 + 1.0, ly + 1.2), label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.0, 0.0, 0.0, 0.78))
-		draw_string(_font, Vector2(lx - tw * 0.5, ly), label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.95, 0.70, 0.72, 0.94))
+		draw_string(_font, Vector2(lx - tw * 0.5, ly), label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(1.0, 0.74, 0.84, 0.96))
 
 
 func _draw_organ(map: Dictionary) -> void:
@@ -1526,6 +1709,24 @@ func _draw_organ(map: Dictionary) -> void:
 	var base: Color = PALETTE.organ.lerp(Color(0.34, 0.10, 0.12), (1.0 - ratio) * 0.85)
 	var dim: float = lerpf(0.62, 1.0, ratio)
 	var core_col: Color = _map_accent(map)
+
+	# v5：荧光外环（青/品红晕 + 呼吸弧 + 来向指示）
+	var fcyan: Color = UITheme.C.cyan
+	var fpink: Color = UITheme.C.pink
+	var fspin: float = _time * 0.9
+	draw_circle(c, 32.0 + 1.5 * beat, Color(fcyan.r, fcyan.g, fcyan.b, (0.055 + 0.045 * beat) * dim))
+	draw_arc(c, 31.0, fspin, fspin + 1.3, 18, Color(fcyan.r, fcyan.g, fcyan.b, (0.30 + 0.24 * beat) * dim), 1.8, true)
+	draw_arc(c, 31.0, fspin + PI, fspin + PI + 1.3, 18, Color(fcyan.r, fcyan.g, fcyan.b, (0.30 + 0.24 * beat) * dim), 1.8, true)
+	draw_arc(c, 29.2 + 1.2 * beat, -fspin * 0.7, -fspin * 0.7 + TAU, 36, Color(fpink.r, fpink.g, fpink.b, (0.10 + 0.20 * beat) * dim), 1.4, true)
+	var in_dir: Vector2 = _route_end_dir(map, true)
+	if in_dir.length_squared() > 0.25:
+		var iperp := Vector2(-in_dir.y, in_dir.x)
+		for k in range(2):
+			var ebase: Vector2 = c - in_dir * (33.0 + float(k) * 5.0)
+			var etip: Vector2 = ebase + in_dir * 5.0
+			var aa: float = (0.55 - 0.22 * float(k)) * dim
+			draw_line(ebase - iperp * 4.0, etip, Color(fcyan.r, fcyan.g, fcyan.b, aa), 1.8, true)
+			draw_line(ebase + iperp * 4.0, etip, Color(fcyan.r, fcyan.g, fcyan.b, aa), 1.8, true)
 
 	# ① 外晕（≤ 30）
 	var glow: Color = PALETTE.organ_glow
@@ -1591,7 +1792,7 @@ func _draw_organ(map: Dictionary) -> void:
 		var tw: float = _font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
 		var ly: float = clampf(c.y + 25.0, Data.FIELD_TOP + 16.0, Data.FIELD_BOTTOM - 6.0)
 		draw_string(_font, Vector2(c.x - tw * 0.5 + 1.0, ly + 1.2), label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.0, 0.0, 0.0, 0.78))
-		draw_string(_font, Vector2(c.x - tw * 0.5, ly), label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.98, 0.72, 0.74, 0.94))
+		draw_string(_font, Vector2(c.x - tw * 0.5, ly), label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(1.0, 0.78, 0.86, 0.96))
 
 
 # ══════════════════════════════════════════════════════════
@@ -1836,6 +2037,13 @@ func _draw_one_tower(info: Dictionary) -> void:
 		base_col = base_col.lerp(buff_col.lightened(0.55), bk)
 		accent = accent.lerp(Color(1.0, 1.0, 1.0), 0.05 + 0.15 * breath)
 	var sc: float = lv_scale * (1.0 + 0.035 * sin(phase) + 0.14 * fire + (0.035 * breath if buffed else 0.0))
+
+	# v5：荧光外晕（软光 + 呼吸细环；在塔身与血条之下）
+	var glow_k: float = 0.5 + 0.5 * sin(phase * 0.9)
+	var glow_col: Color = accent.lerp(base_col, 0.45)
+	draw_circle(pos, 23.0, _with_a(glow_col, 0.05 + 0.03 * glow_k + (0.05 * breath if buffed else 0.0)))
+	draw_circle(pos, 16.5, _with_a(glow_col, 0.06 + 0.03 * glow_k))
+	draw_arc(pos, 21.0, 0.0, TAU, 24, _with_a(glow_col, 0.15 + 0.09 * glow_k), 1.4, true)
 
 	# 底座阴影
 	draw_circle(pos + Vector2(1.5, 4.5), 19.0, Color(0.0, 0.02, 0.04, 0.30))
@@ -2541,6 +2749,11 @@ func _draw_one_enemy(e: Dictionary) -> void:
 		_reset_local()
 
 	var rot: float = dir.angle() if (kind == "bacteria" or kind == "sprinter" or kind == "splitter" or kind == "phage") else 0.0
+	# v5：荧光外晕（在身体之下；不遮挡血条 / 变异徽记 / 狂化）
+	var g_rad: float = radius * appear
+	if g_rad > 1.0:
+		draw_circle(draw_pos, g_rad * (1.34 if is_boss else 1.44), Color(col.r, col.g, col.b, (0.12 if is_boss else 0.085) * alpha))
+		draw_circle(draw_pos, g_rad * 1.10, Color(accent.r, accent.g, accent.b, 0.065 * alpha))
 	_set_local(draw_pos, rot, Vector2(appear, appear))
 	match kind:
 		"bacteria":
@@ -2565,9 +2778,14 @@ func _draw_one_enemy(e: Dictionary) -> void:
 
 	var ar: float = radius * appear
 
-	# 受击白闪
+	# v5：荧光描边细环（受击/入场时更亮；在状态环与血条之下）
+	var rim_a: float = (0.20 + 0.09 * sin(t * 2.2) + 0.38 * fa) * alpha
+	draw_arc(draw_pos, ar + 1.2, 0.0, TAU, 22, Color(accent.r, accent.g, accent.b, clampf(rim_a, 0.0, 0.86)), 1.4, true)
+
+	# 受击白闪（核心亮斑 + 扩散白环）
 	if fa > 0.0:
 		draw_circle(draw_pos, ar * 0.95, Color(1.0, 1.0, 1.0, 0.35 * fa * alpha))
+		draw_arc(draw_pos, ar + 2.5 + 3.0 * fa, 0.0, TAU, 24, Color(1.0, 1.0, 1.0, 0.50 * fa * alpha), 2.2, true)
 
 	# 减速冰霜光环
 	if slow > 0.0:
@@ -3588,6 +3806,25 @@ func _preview_route_path(place_cell: Vector2i, remove: bool) -> Array:
 	return out
 
 
+func _path_sample(pts: PackedVector2Array, cum: PackedFloat32Array, d: float) -> Vector2:
+	var n: int = pts.size()
+	if n < 2:
+		return pts[0] if n == 1 else Vector2.ZERO
+	var total: float = cum[n - 1]
+	d = clampf(d, 0.0, total)
+	var lo: int = 0
+	var hi: int = n - 2
+	while lo < hi:
+		var mid: int = (lo + hi) >> 1
+		if cum[mid + 1] < d:
+			lo = mid + 1
+		else:
+			hi = mid
+	var seg: float = cum[lo + 1] - cum[lo]
+	var f: float = 0.0 if seg <= 0.0001 else (d - cum[lo]) / seg
+	return pts[lo].lerp(pts[lo + 1], f)
+
+
 func _draw_preview_route(cells: Array, col: Color) -> void:
 	if cells.size() < 2:
 		return
@@ -3597,13 +3834,57 @@ func _draw_preview_route(cells: Array, col: Color) -> void:
 			pts.append(Data.cell_center(c))
 	if pts.size() < 2:
 		return
-	draw_polyline(pts, _with_a(col, 0.13), 10.0, true)
-	for i in range(pts.size() - 1):
-		draw_dashed_line(pts[i], pts[i + 1], _with_a(col, 0.90), 2.6, 7.0, true, true)
-	for i in range(pts.size()):
-		var end_pt: bool = (i == 0 or i == pts.size() - 1)
-		draw_circle(pts[i], 4.0 if end_pt else 2.3, _with_a(col, 0.92))
-	draw_arc(pts[pts.size() - 1], 8.5, 0.0, TAU, 18, _with_a(col, 0.88), 2.0, true)
+	var n: int = pts.size()
+	var cum := PackedFloat32Array()
+	cum.resize(n)
+	cum[0] = 0.0
+	for i in range(1, n):
+		cum[i] = cum[i - 1] + pts[i - 1].distance_to(pts[i])
+	var total: float = cum[n - 1]
+	# 柔光底层（两层）
+	draw_polyline(pts, _with_a(col, 0.15), 11.0, true)
+	draw_polyline(pts, _with_a(col, 0.10), 5.0, true)
+	# 静态虚线
+	for i in range(n - 1):
+		draw_dashed_line(pts[i], pts[i + 1], _with_a(col, 0.62), 2.4, 7.0, true, true)
+	if total > 1.0:
+		# 流动亮段（沿路线向终点流动）
+		var flow_speed: float = 118.0
+		var pulse_len: float = 16.0
+		var spacing: float = 88.0
+		var pulses: int = maxi(1, int(total / spacing))
+		var pcol: Color = _with_a(col.lerp(Color(1.0, 1.0, 1.0), 0.42), 0.94)
+		for k in range(pulses):
+			var d0: float = fposmod(_time * flow_speed + float(k) * spacing, total)
+			var d1: float = minf(total, d0 + pulse_len)
+			if d1 - d0 < 2.0:
+				continue
+			draw_line(_path_sample(pts, cum, d0), _path_sample(pts, cum, d1), pcol, 3.4, true)
+		# 方向箭头（比 v4 更清晰）
+		var arrow_step: float = 108.0
+		var arrow_n: int = maxi(1, int(total / arrow_step))
+		for k in range(arrow_n):
+			var ad: float = (float(k) + 0.5) * total / float(arrow_n)
+			var ap: Vector2 = _path_sample(pts, cum, ad)
+			var ap2: Vector2 = _path_sample(pts, cum, minf(total, ad + 4.0))
+			var dirv: Vector2 = ap2 - ap
+			if dirv.length_squared() < 0.01:
+				continue
+			dirv = dirv.normalized()
+			var perp := Vector2(-dirv.y, dirv.x)
+			var tip: Vector2 = ap + dirv * 6.8
+			var acol: Color = _with_a(col.lightened(0.28), 0.96)
+			draw_line(ap - dirv * 2.6 + perp * 5.4, tip, acol, 2.5, true)
+			draw_line(ap - dirv * 2.6 - perp * 5.4, tip, acol, 2.5, true)
+	# 格心节点 + 起终点
+	for i in range(n):
+		var end_pt: bool = (i == 0 or i == n - 1)
+		draw_circle(pts[i], 4.2 if end_pt else 2.3, _with_a(col, 0.94))
+	var ep: Vector2 = pts[n - 1]
+	var ep_pulse: float = 0.5 + 0.5 * sin(_time * 5.0)
+	draw_circle(ep, 8.5, _with_a(col, 0.10 + 0.08 * ep_pulse))
+	draw_arc(ep, 8.5 + 1.5 * ep_pulse, 0.0, TAU, 20, _with_a(col, 0.88), 2.0, true)
+	draw_arc(ep, 12.5 + 2.0 * ep_pulse, 0.0, TAU, 22, _with_a(col, 0.28 * (1.0 - ep_pulse * 0.5)), 1.4, true)
 
 
 func _draw_preview(state: String) -> void:
@@ -3689,10 +3970,14 @@ func _draw_preview(state: String) -> void:
 	var cr: Rect2 = Data.cell_rect(cell)
 	var half: float = Data.GRID * 0.5
 
-	# 格子高亮方块 + 四角括号
+	# 格子高亮方块 + 四角括号 + v5 呼吸光环（放置/拆除预览更醒目）
 	var ir: Rect2 = cr.grow(-2.0)
-	draw_rect(ir, _with_a(col, 0.10))
-	draw_rect(ir, _with_a(col, 0.72), false, 1.6)
+	var place_pulse: float = 0.5 + 0.5 * sin(_time * 5.0)
+	draw_circle(ctr, 22.0, _with_a(col, 0.055 + 0.045 * place_pulse))
+	draw_arc(ctr, 22.5 + 1.2 * place_pulse, 0.0, TAU, 30, _with_a(col, 0.34 + 0.22 * place_pulse), 2.0, true)
+	draw_arc(ctr, 19.0, 0.0, TAU, 28, _with_a(accent, 0.22), 1.2, true)
+	draw_rect(ir, _with_a(col, 0.10 + 0.04 * place_pulse))
+	draw_rect(ir, _with_a(col, 0.78), false, 1.8)
 	var corner: float = 9.0
 	for sx in [-1.0, 1.0]:
 		for sy in [-1.0, 1.0]:
@@ -3708,10 +3993,15 @@ func _draw_preview(state: String) -> void:
 	if path_cells.size() >= 2:
 		_draw_preview_route(path_cells, rcol)
 	elif has_stats and not route_valid:
-		# 堵死：格上画红色禁行叉
-		var xs: float = 10.0
-		draw_line(ctr + Vector2(-xs, -xs), ctr + Vector2(xs, xs), Color(1.0, 0.36, 0.40, 0.95), 3.2, true)
-		draw_line(ctr + Vector2(xs, -xs), ctr + Vector2(-xs, xs), Color(1.0, 0.36, 0.40, 0.95), 3.2, true)
+		# 堵死：格上画红色禁行叉（v5：加红色警示光晕与呼吸环）
+		var xp: float = 0.5 + 0.5 * sin(_time * 7.0)
+		draw_circle(ctr, 19.0, Color(1.0, 0.20, 0.26, 0.10 + 0.08 * xp))
+		draw_arc(ctr, 20.0 + 1.0 * xp, 0.0, TAU, 26, Color(1.0, 0.32, 0.38, 0.55 + 0.30 * xp), 2.0, true)
+		var xs: float = 10.5
+		draw_line(ctr + Vector2(-xs, -xs), ctr + Vector2(xs, xs), Color(1.0, 0.30, 0.34, 0.34), 6.0, true)
+		draw_line(ctr + Vector2(xs, -xs), ctr + Vector2(-xs, xs), Color(1.0, 0.30, 0.34, 0.34), 6.0, true)
+		draw_line(ctr + Vector2(-xs, -xs), ctr + Vector2(xs, xs), Color(1.0, 0.38, 0.42, 0.96), 3.2, true)
+		draw_line(ctr + Vector2(xs, -xs), ctr + Vector2(-xs, xs), Color(1.0, 0.38, 0.42, 0.96), 3.2, true)
 
 	var reason_pill_y: float = -9999.0
 	if not removing:
@@ -3820,6 +4110,14 @@ func _draw_vignette() -> void:
 		draw_rect(Rect2(VIEW_W - off - bw, off + bw, bw, VIEW_H - off * 2.0 - bw * 2.0), vc)
 
 
+func _fade_alpha() -> float:
+	# v5：淡入遮罩透明度（0 = 无遮罩；重开 / 切图时从 ~0.92 平滑淡出）
+	if _fade_t <= 0.0:
+		return 0.0
+	var k: float = clampf(_fade_t / maxf(_fade_dur, 0.01), 0.0, 1.0)
+	return 0.92 * k * k * (3.0 - 2.0 * k)
+
+
 func _draw_overlays(state: String) -> void:
 	_draw_vignette()
 
@@ -3890,3 +4188,12 @@ func _draw_overlays(state: String) -> void:
 		_draw_border_glow(Color(1.0, 0.85, 0.40), 0.48 * wp * clampf(_won_t / 1.5, 0.0, 1.0))
 	elif state == "lost":
 		_draw_border_glow(Color(0.90, 0.12, 0.18), 0.52)
+
+	# v5：场景切换 / 重开淡入（仅渲染层全屏遮罩；UI 绘制在渲染器之上，不会被挡住，也不拦截输入）
+	var fade_a: float = _fade_alpha()
+	if fade_a > 0.001:
+		var deep: Color = UITheme.C.bg_deep
+		draw_rect(Rect2(0.0, 0.0, VIEW_W, VIEW_H), Color(deep.r, deep.g, deep.b, fade_a))
+		# 淡入初期叠一层极淡青色荧光边光，和显微主题呼应
+		if fade_a > 0.35:
+			_draw_border_glow(UITheme.C.cyan, 0.18 * (fade_a - 0.35) / 0.57)
