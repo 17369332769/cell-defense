@@ -81,6 +81,31 @@ var _bg_tex_source: String = "none"          # 最近一帧背景来源："art" 
 
 const AURA_BREATH_SPEED := 2.6
 
+# v6：打击感分级 / 连击里程碑 / 索敌角标 / Boss 脉冲
+# 震动强度分级：普通重击 < 处决 < 漏怪 < Boss 技能/登场 < Boss 击破
+const SHAKE_HEAVY_AMP := 1.8
+const SHAKE_HEAVY_DUR := 0.08
+const SHAKE_EXECUTE_AMP := 3.8
+const SHAKE_EXECUTE_DUR := 0.14
+const SHAKE_LEAK_AMP := 5.0
+const SHAKE_LEAK_DUR := 0.25
+const SHAKE_BOSS_SUMMON_AMP := 6.2
+const SHAKE_BOSS_SUMMON_DUR := 0.30
+const SHAKE_BOSS_SPAWN_AMP := 6.5
+const SHAKE_BOSS_SPAWN_DUR := 0.32
+const SHAKE_BOSS_ENRAGE_AMP := 7.2
+const SHAKE_BOSS_ENRAGE_DUR := 0.35
+const SHAKE_BOSS_KILL_AMP := 9.0
+const SHAKE_BOSS_KILL_DUR := 0.42
+const EXECUTE_MAGENTA := Color(1.0, 0.28, 0.72, 1.0)
+const EXECUTE_AMBER := Color(1.0, 0.80, 0.34, 1.0)
+const COMBO_CYAN := Color(0.36, 0.95, 1.0, 1.0)
+const BOSS_PULSE_MAGENTA := Color(1.0, 0.34, 0.72, 1.0)
+const BOSS_PULSE_GOLD := Color(1.0, 0.80, 0.38, 1.0)
+const BOSS_PULSE_RADIUS := 520.0
+const TARGET_BADGE_RADIUS := 7.5
+var _target_badges_drawn: Array = []   # 本帧实际绘制的索敌角标 mode 列表（测试/调试用）
+
 
 func _ready() -> void:
 	_ensure_init()
@@ -374,16 +399,33 @@ func on_event(kind: String, data: Dictionary) -> void:
 			var col: Color = data.get("color", Color(1.0, 0.95, 0.85))
 			if not (col is Color):
 				col = Color(1.0, 0.95, 0.85)
+			var is_execute: bool = bool(data.get("execute", false))
+			var is_heavy: bool = bool(data.get("heavy", false))
 			var txt: String = str(int(round(amount)))
-			var big: bool = amount >= 40.0
+			var big: bool = amount >= 40.0 or is_heavy or is_execute
 			var c: Color = col.lerp(Color(1.0, 1.0, 1.0), 0.35)
-			_add_floater(pos + Vector2(randf_range(-7.0, 7.0), -6.0), txt, c, 22 if big else 16, 0.62, -36.0, randf_range(-10.0, 10.0))
-			_hit_feedback(pos, c)
+			var fsize: int = 24 if is_execute else (22 if big else 16)
+			_add_floater(pos + Vector2(randf_range(-7.0, 7.0), -6.0), txt, c, fsize, 0.62, -36.0, randf_range(-10.0, 10.0))
+			if is_execute:
+				_hit_execute_fx(pos, col)
+			elif is_heavy:
+				_hit_heavy_fx(pos, col)
+			else:
+				_hit_feedback(pos, c)
+		"combo_milestone":
+			var cpos: Vector2 = data.get("pos", Vector2.ZERO)
+			var combo: int = int(data.get("combo", 0))
+			var mult: float = float(data.get("mult", Data.combo_score_mult(combo)))
+			_combo_milestone_fx(cpos, combo, mult)
+		"target_mode":
+			var tmpos: Vector2 = data.get("pos", Vector2.ZERO)
+			var tmode: String = str(data.get("mode", "first"))
+			_target_mode_fx(tmpos, tmode)
 		"kill":
 			_event_kill(data)
 		"leak":
 			var leak: int = int(data.get("leak", 1))
-			_add_shake(5.0, 0.25)
+			_add_shake(SHAKE_LEAK_AMP, SHAKE_LEAK_DUR)
 			_hurt_t = maxf(_hurt_t, 0.3)
 			var op: Vector2 = _exit_center(_get_map())
 			_add_ring(op, 10.0, 52.0, Color(1.0, 0.32, 0.36), 0.4, 6.0, "ring")
@@ -456,7 +498,7 @@ func on_event(kind: String, data: Dictionary) -> void:
 			if dp.x >= 0.0 and dp.x <= VIEW_W and dp.y >= Data.FIELD_TOP and dp.y <= Data.FIELD_BOTTOM:
 				ec = dp
 			_alarm_t = 0.95
-			_add_shake(4.5, 0.28)
+			_add_shake(SHAKE_BOSS_SPAWN_AMP, SHAKE_BOSS_SPAWN_DUR)
 			_add_ring(ec, 10.0, 50.0, Color(1.0, 0.28, 0.32), 0.55, 5.5, "ring")
 			_add_ring(ec, 8.0, 74.0, Color(1.0, 0.52, 0.40), 0.75, 3.6, "ring")
 			_add_ring(ec, 6.0, 98.0, Color(1.0, 0.82, 0.42), 0.95, 2.6, "ring")
@@ -634,6 +676,113 @@ func _hit_feedback(pos: Vector2, c: Color) -> void:
 			_spawn_burst(pos, c, 2, 30.0, 90.0, 1.0, 2.2, 0.12, 0.24, true, 0.0, 2.0)
 
 
+# v6：重击（非处决）——更亮的高初速碎屑 + 小冲击波环 + 轻度微震
+func _hit_heavy_fx(pos: Vector2, col: Color) -> void:
+	var bright: Color = col.lerp(Color(1.0, 1.0, 1.0), 0.55)
+	var shape: String = _debris_shape_for_kind(_nearest_enemy_kind(pos))
+	_spawn_burst(pos, bright, 6, 150.0, 330.0, 1.8, 3.2, 0.16, 0.32, true, 20.0, 1.8, shape)
+	_spawn_burst(pos, Color(1.0, 1.0, 1.0), 4, 90.0, 220.0, 1.2, 2.2, 0.12, 0.24, false, 0.0, 1.8)
+	_add_ring(pos, 6.0, 30.0, bright, 0.24, 3.2, "ring")
+	_add_shake(SHAKE_HEAVY_AMP, SHAKE_HEAVY_DUR)
+
+
+# v6：处决——品红 + 琥珀金双层冲击波环 + 十字斩发光粒子 + 金色飘字 + 重击级震动
+func _hit_execute_fx(pos: Vector2, col: Color) -> void:
+	_add_ring(pos, 8.0, 66.0, EXECUTE_MAGENTA, 0.42, 5.5, "ring")
+	_add_ring(pos, 5.0, 44.0, EXECUTE_AMBER, 0.32, 3.8, "ring")
+	_add_ring(pos, 4.0, 28.0, Color(1.0, 0.92, 0.72), 0.22, 2.6, "fill")
+	# 十字斩发光粒子：6~10 颗高速飞溅
+	var slash_col: Color = col.lerp(EXECUTE_AMBER, 0.55).lightened(0.25)
+	_spawn_burst(pos, slash_col, 8, 180.0, 380.0, 4.2, 6.2, 0.22, 0.42, false, 0.0, 2.4, "slash")
+	_spawn_burst(pos, EXECUTE_MAGENTA.lightened(0.2), 4, 120.0, 260.0, 2.0, 3.4, 0.20, 0.36, true, 0.0, 2.4)
+	_spawn_burst(pos, Color(1.0, 0.95, 0.82), 4, 80.0, 200.0, 1.4, 2.4, 0.18, 0.30, false, 0.0, 2.0)
+	_add_floater(pos + Vector2(0.0, -30.0), "处决!", EXECUTE_AMBER, 28, 1.05, -42.0, 0.0)
+	_add_shake(SHAKE_EXECUTE_AMP, SHAKE_EXECUTE_DUR)
+
+
+# v6：连击里程碑文案（优先用 Data.combo_tier_label；无对应档位则用 mult 格式化）
+func _combo_milestone_text(combo: int, mult: float) -> String:
+	var label: String = str(Data.combo_tier_label(combo))
+	if label == "":
+		label = "×" + str(snappedf(mult, 0.01))
+	return "%d 连击! %s" % [combo, label]
+
+
+# v6：连击里程碑演出——霓虹青/金大号飘字 + 扩散荧光环 + 环状星尘
+func _combo_milestone_fx(pos: Vector2, combo: int, mult: float) -> void:
+	var gold: Color = PALETTE.gold
+	var text: String = _combo_milestone_text(combo, mult)
+	var p: Vector2 = pos + Vector2(0.0, -34.0)
+	# 青色偏移底字 + 金色主字，做霓虹描边感
+	_add_floater(p + Vector2(1.4, 1.6), text, COMBO_CYAN, 26, 1.15, -30.0, 0.0)
+	_add_floater(p, text, gold, 26, 1.15, -30.0, 0.0)
+	_add_ring(pos, 10.0, 92.0, COMBO_CYAN, 0.55, 4.5, "combo")
+	_add_ring(pos, 6.0, 64.0, gold, 0.45, 3.2, "ring")
+	_spawn_ring_particles(pos, COMBO_CYAN, 14, 26.0, 70.0, 170.0, 1.6, 3.0, 0.34, 0.62)
+	_spawn_ring_particles(pos, gold, 10, 20.0, 50.0, 130.0, 1.4, 2.6, 0.30, 0.56)
+
+
+# 环状星尘：粒子沿圆周均布、沿径向向外飞散
+func _spawn_ring_particles(center: Vector2, col: Color, count: int, radius: float, spd_min: float, spd_max: float, size_min: float, size_max: float, life_min: float, life_max: float, shape: String = "") -> void:
+	for i in range(count):
+		if _particles.size() >= MAX_PARTICLES:
+			break
+		var ang: float = TAU * float(i) / float(maxi(count, 1)) + randf_range(-0.12, 0.12)
+		var dir := Vector2(cos(ang), sin(ang))
+		var lf: float = randf_range(life_min, life_max)
+		_particles.append({
+			"p": center + dir * radius * randf_range(0.86, 1.04),
+			"v": dir * randf_range(spd_min, spd_max),
+			"life": lf, "max": lf,
+			"size": randf_range(size_min, size_max),
+			"col": col, "grav": 0.0, "damp": 2.4, "streak": true, "shape": shape,
+		})
+
+
+# v6：索敌切换反馈——按优先级配色的闪现光环 + 简短飘字
+func _target_mode_fx(pos: Vector2, mode: String) -> void:
+	var c = Data.target_priority_color(mode)
+	if not (c is Color):
+		c = PALETTE.accent
+	var cc: Color = c
+	_add_ring(pos, 8.0, 46.0, cc, 0.42, 4.0, "ring")
+	_add_ring(pos, 4.0, 30.0, cc.lightened(0.35), 0.30, 2.4, "fill")
+	_add_floater(pos + Vector2(0.0, -30.0), "目标: " + Data.target_priority_name(mode), cc.lightened(0.18), 16, 0.9, -34.0, 0.0)
+
+
+# v6：索敌角标单字（仅 strong/weak/flying）
+func _target_mode_badge_char(mode: String) -> String:
+	match mode:
+		"strong":
+			return "硬"
+		"weak":
+			return "残"
+		"flying":
+			return "空"
+		_:
+			return ""
+
+
+# v6：塔右下角极简索敌角标（深蓝半透底 + 优先级色描边 + 居中单字，使用内置 _font）
+func _draw_target_badge(pos: Vector2, mode: String) -> void:
+	var ch: String = _target_mode_badge_char(mode)
+	if ch == "" or _font == null:
+		return
+	var c = Data.target_priority_color(mode)
+	if not (c is Color):
+		c = PALETTE.accent
+	var cc: Color = c
+	var bp: Vector2 = pos + Vector2(12.0, 12.0)
+	draw_circle(bp, TARGET_BADGE_RADIUS, Color(0.03, 0.07, 0.16, 0.88))
+	draw_arc(bp, TARGET_BADGE_RADIUS, 0.0, TAU, 20, Color(cc.r, cc.g, cc.b, 0.95), 1.6, true)
+	var fs: int = 9
+	var tw: float = _font.get_string_size(ch, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+	var asc: float = _font.get_ascent(fs)
+	var desc: float = _font.get_descent(fs)
+	draw_string(_font, Vector2(bp.x - tw * 0.5, bp.y + (asc - desc) * 0.5), ch, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(1.0, 1.0, 1.0, 0.96))
+	_target_badges_drawn.append(mode)
+
+
 func _event_kill(data: Dictionary) -> void:
 	var pos: Vector2 = data.get("pos", Vector2.ZERO)
 	var kind_name: String = str(data.get("kind", "virus"))
@@ -651,7 +800,7 @@ func _event_kill(data: Dictionary) -> void:
 	var rad: float = float(def.get("radius", 12.0))
 	if is_boss:
 		# 首领击破：大型多环爆炸 + 晶体碎片 + 火屑 + 强震屏 + 大字
-		_add_shake(9.0, 0.42)
+		_add_shake(SHAKE_BOSS_KILL_AMP, SHAKE_BOSS_KILL_DUR)
 		_add_ring(pos, 10.0, 64.0, col, 0.50, 6.0, "ring")
 		_add_ring(pos, 14.0, 104.0, col, 0.68, 5.0, "ring")
 		_add_ring(pos, 8.0, 84.0, accent, 0.52, 3.6, "ring")
@@ -736,6 +885,9 @@ func _event_boss_skill(data: Dictionary) -> void:
 	var pos: Vector2 = data.get("pos", Vector2.ZERO)
 	if pos == Vector2.ZERO:
 		pos = _exit_center(_get_map())
+	# v6：Boss 技能全屏级荧光脉冲波环（品红 + 金，低透明度扩散到 ~520px，不遮挡战场）
+	_add_ring(pos, 18.0, BOSS_PULSE_RADIUS, BOSS_PULSE_MAGENTA, 0.72, 6.0, "pulse")
+	_add_ring(pos, 10.0, BOSS_PULSE_RADIUS - 90.0, BOSS_PULSE_GOLD, 0.58, 4.2, "pulse")
 	match skill:
 		"summon":
 			# 打召唤：全屏轻压暗 + 落点前摇预警圈（0.65 秒）+ 能量聚拢
@@ -747,6 +899,7 @@ func _event_boss_skill(data: Dictionary) -> void:
 				_add_telegraph(pos + Vector2(cos(ang), sin(ang)) * 48.0, 17.0, 0.65, Color(1.0, 0.78, 0.42))
 			_add_ring(pos, 10.0, 76.0, scol, 0.62, 5.0, "ring")
 			_add_ring(pos, 6.0, 52.0, Color(1.0, 0.76, 0.36), 0.46, 3.2, "ring")
+			_add_shake(SHAKE_BOSS_SUMMON_AMP, SHAKE_BOSS_SUMMON_DUR)
 			_spawn_burst(pos, scol, 14, 40.0, 160.0, 1.8, 3.8, 0.32, 0.68, true, 30.0, 1.8)
 			_spawn_burst(pos, Color(1.0, 0.85, 0.45), 7, 25.0, 100.0, 1.5, 2.8, 0.28, 0.58, false, 10.0, 1.6, "shard")
 		"enrage":
@@ -757,7 +910,7 @@ func _event_boss_skill(data: Dictionary) -> void:
 			_add_ring(pos, 8.0, 80.0, Color(1.0, 0.52, 0.26), 0.44, 3.8, "ring")
 			_add_ring(pos, 6.0, 56.0, Color(1.0, 0.82, 0.45), 0.32, 3.4, "fill")
 			_add_ring(pos, 22.0, 170.0, ecol, 0.62, 3.0, "warp")
-			_add_shake(7.5, 0.34)
+			_add_shake(SHAKE_BOSS_ENRAGE_AMP, SHAKE_BOSS_ENRAGE_DUR)
 			_alarm_t = maxf(_alarm_t, 0.65)
 			_spawn_burst(pos, ecol, 18, 60.0, 240.0, 2.0, 4.6, 0.30, 0.68, true, 40.0, 1.8)
 			_spawn_burst(pos, Color(1.0, 0.62, 0.30), 9, 30.0, 140.0, 1.6, 3.2, 0.30, 0.62, false, 20.0, 1.8, "shard")
@@ -788,6 +941,7 @@ func _reset_fx() -> void:
 	_preview_stats = {}
 	_preview_valid = false
 	_preview_route.clear()
+	_target_badges_drawn.clear()
 	# v5：重开/切场景淡入
 	_fade_t = _fade_dur
 
@@ -954,6 +1108,7 @@ func _draw() -> void:
 	if game == null:
 		return
 	_ensure_init()
+	_target_badges_drawn.clear()
 	_update_shake()
 	var state: String = str(game.state)
 	var map: Dictionary = _get_map()
@@ -2104,6 +2259,11 @@ func _draw_one_tower(info: Dictionary) -> void:
 			var a: float = float(i) * PI * 0.5 + _time * 0.8
 			var dv := Vector2(cos(a), sin(a))
 			draw_circle(pos + dv * (pr + 4.0), 2.6, _with_a(accent, 0.9))
+
+	# v6：索敌优先级微角标（非光环塔且非默认 first 才绘制；未知 mode 不画）
+	var tmode: String = str(t.get("target_mode", "first"))
+	if str(Data.TOWERS.get(type_key, {}).get("shape", "")) != "aura" and tmode != "first":
+		_draw_target_badge(pos, tmode)
 
 
 func _draw_tower_body(type_key: String, branch: String, level: int, aim: float, col: Color, accent: Color, fire: float, phase: float, alpha: float) -> void:
@@ -3304,6 +3464,16 @@ func _draw_rings() -> void:
 				draw_arc(pos, rad, 0.0, TAU, 40, Color(c.r, c.g, c.b, a * 0.42), maxf(1.2, w * (1.0 - 0.5 * k)), true)
 				draw_arc(pos + Vector2(3.0 * wob, -2.0 * wob), rad * 0.92, 0.0, TAU, 36, Color(c.r, c.g, c.b, a * 0.30), maxf(1.0, w * 0.8), true)
 				draw_arc(pos - Vector2(3.0 * wob, -2.0 * wob), rad * 1.06, 0.0, TAU, 36, Color(1.0, 0.82, 0.62, a * 0.26), maxf(1.0, w * 0.7), true)
+			"pulse":
+				# v6：Boss 技能全屏荧光脉冲（低透明度，不遮挡战场）
+				draw_circle(pos, rad, Color(c.r, c.g, c.b, a * 0.045))
+				draw_arc(pos, rad, 0.0, TAU, 48, Color(c.r, c.g, c.b, a * 0.42), maxf(1.6, w * (1.0 - 0.55 * k)), true)
+				draw_arc(pos, rad * 0.90, 0.0, TAU, 40, Color(c.r, c.g, c.b, a * 0.22), maxf(1.0, w * 0.5 * (1.0 - 0.4 * k)), true)
+			"combo":
+				# v6：连击里程碑扩散荧光环
+				draw_circle(pos, rad, Color(c.r, c.g, c.b, a * 0.10))
+				draw_arc(pos, rad, 0.0, TAU, 36, Color(c.r, c.g, c.b, a * 0.85), maxf(1.4, w * (1.0 - 0.5 * k)), true)
+				draw_arc(pos, rad * 0.78, 0.0, TAU, 28, Color(1.0, 1.0, 1.0, a * 0.35), maxf(1.0, w * 0.4 * (1.0 - 0.5 * k)), true)
 			_:
 				draw_arc(pos, rad, 0.0, TAU, 32, Color(c.r, c.g, c.b, a), maxf(1.0, w * (1.0 - 0.55 * k) + 0.4), true)
 
@@ -3588,6 +3758,16 @@ func _draw_particles() -> void:
 					var fl: float = maxf(1.5, sz * (0.75 + 0.55 * k))
 					draw_line(pp - d3 * fl, pp + d3 * fl, Color(c.r, c.g, c.b, a * 0.85), maxf(0.8, sz * 0.42), true)
 					draw_line(pp, pp + n3 * fl * 0.75 - d3 * fl * 0.25, Color(c.r, c.g, c.b, a * 0.62), maxf(0.6, sz * 0.30), true)
+				"slash":
+					# v6：十字斩发光粒子——沿速度方向的亮白长刃 + 垂直短刃 + 中心光核
+					var v4: Vector2 = p["v"]
+					var d4: Vector2 = v4.normalized() if v4.length_squared() > 0.01 else Vector2.RIGHT
+					var n4 := Vector2(-d4.y, d4.x)
+					var arm: float = maxf(2.0, sz * (0.55 + 0.65 * k))
+					draw_line(pp - d4 * arm, pp + d4 * arm, Color(c.r, c.g, c.b, a * 0.38), maxf(2.0, sz * 0.72 * k), true)
+					draw_line(pp - d4 * arm, pp + d4 * arm, Color(1.0, 1.0, 0.96, a * 0.95), maxf(1.0, sz * 0.34 * k + 0.5), true)
+					draw_line(pp - n4 * arm * 0.62, pp + n4 * arm * 0.62, Color(1.0, 0.94, 0.80, a * 0.9), maxf(1.0, sz * 0.26 * k + 0.4), true)
+					draw_circle(pp, maxf(0.8, sz * 0.28 * k), Color(1.0, 1.0, 0.95, a * 0.9))
 				_:
 					draw_circle(pp, maxf(0.5, sz * (0.35 + 0.65 * k)), Color(c.r, c.g, c.b, a))
 		elif bool(p.get("streak", false)):
