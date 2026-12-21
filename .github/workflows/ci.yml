@@ -1,0 +1,73 @@
+name: CI
+
+# 在 Ubuntu runner 上安装 Godot 4.8-stable（Linux 无头二进制 + Web 导出模板），
+# 跑 4 套无头测试并导出 Web 版，把 build/ 作为 artifact 上传。
+# 说明：私有仓库（免费账号）暂不支持 GitHub Pages，所以本工作流不包含 Pages 部署。
+
+on:
+  push:
+    branches: [main, 'v4/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GODOT_VERSION: "4.8-stable"
+  GODOT_BIN: "${{ github.workspace }}/.ci/Godot_v4.8-stable_linux.x86_64"
+  RELEASE_URL: "https://github.com/godotengine/godot-builds/releases/download/4.8-stable"
+
+jobs:
+  test-and-export:
+    name: 无头测试 + Web 导出
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 缓存 Godot 二进制与导出模板
+        uses: actions/cache@v4
+        with:
+          path: |
+            .ci
+            ~/.local/share/godot/export_templates
+          key: godot-${{ runner.os }}-${{ env.GODOT_VERSION }}-v1
+
+      - name: 安装 Godot 运行依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends unzip curl ca-certificates \
+            libfontconfig1 libxcursor1 libxinerama1 libxi6 libxrandr2 libgl1 libegl1 libpulse0 || true
+          sudo apt-get install -y --no-install-recommends libasound2t64 || sudo apt-get install -y --no-install-recommends libasound2 || true
+
+      - name: 安装 Godot 4.8-stable 与 Web 导出模板
+        run: |
+          mkdir -p .ci
+          if [ ! -x "$GODOT_BIN" ]; then
+            curl -fsSL -o /tmp/godot.zip "${RELEASE_URL}/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+            unzip -q -o /tmp/godot.zip -d .ci
+            [ -f "$GODOT_BIN" ] || mv ".ci/Godot_v${GODOT_VERSION}_linux.x86_64" "$GODOT_BIN"
+            chmod +x "$GODOT_BIN"
+          fi
+          "$GODOT_BIN" --version
+
+          TDIR="$HOME/.local/share/godot/export_templates/4.8.stable"
+          mkdir -p "$TDIR"
+          if [ ! -f "$TDIR/web_nothreads_release.zip" ] || [ ! -f "$TDIR/web_release.zip" ] || [ ! -f "$TDIR/version.txt" ]; then
+            curl -fsSL -o /tmp/templates.tpz "${RELEASE_URL}/Godot_v${GODOT_VERSION}_export_templates.tpz"
+            rm -rf /tmp/tpl && mkdir -p /tmp/tpl
+            unzip -q /tmp/templates.tpz 'templates/version.txt' 'templates/web_nothreads_release.zip' 'templates/web_release.zip' -d /tmp/tpl
+            cp /tmp/tpl/templates/* "$TDIR/"
+          fi
+          ls -la "$TDIR"
+
+      - name: 4 套无头测试 + 导出 Web
+        run: ./release.sh --no-sync
+
+      - name: 上传 Web 构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: cell-defense-web
+          path: build/
+          retention-days: 14

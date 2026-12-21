@@ -2,11 +2,18 @@ extends Node
 ## 细胞阵地 —— 音频模块：负责全部音效与循环背景音乐。
 ## 用法：main.gd 中 new() 并 add_child；信号 game.sfx 连到 play()；M 键调用 toggle_mute()。
 ## 不依赖其他模块，也不依赖导入缓存：音频直接用 AudioStreamWAV.load_from_file 读取 audio/*.wav。
+##
+## v4 改动：
+##   1. 响度统一在 wav 生成阶段完成（tests/gen_audio.py 的 TARGET_RMS_DB，RMS 目标写进每个 wav），
+##      SFX_VOLUME_TRIM 只保留 Boss 家族 +2~+3 dB 层次，其余为 0。
+##   2. play("boss") / play("boss_kill") 触发音乐 ducking：0.15s 内平滑压低 7 dB，
+##      保持约 1.4s 后 0.45s 平滑恢复（由 _process 驱动；静音期间冻结状态不破坏）。
+##   3. hit 等高频重复音效在 play() 中做确定性音高轮换（0.94 / 1.0 / 1.06）。
 
 const AUDIO_DIR := "res://audio/"
 const MUSIC_NAME := "music"
 
-## 音效名全集（与 audio/<name>.wav 一一对应，共 28 个）
+## 音效名全集（与 audio/<name>.wav 一一对应，共 29 个：v3 的 28 个 + v4 的 mutation）
 const SFX_NAMES: Array[String] = [
 	"shoot_neutrophil", "shoot_macrophage", "shoot_plasma", "shoot_killer",
 	"shoot_laser", "shoot_toxin", "shoot_weaken", "shoot_rail",
@@ -14,29 +21,33 @@ const SFX_NAMES: Array[String] = [
 	"hit", "kill", "splash", "leak", "place", "upgrade", "sell",
 	"wave_start", "wave_clear", "won", "lost", "click", "error", "boss",
 	"shield_break", "split", "boss_skill", "boss_kill",
+	"mutation",
 ]
 
 const POOL_SIZE := 12              # 同时可叠加的音效播放器数量
 const MIN_INTERVAL_MSEC := 35      # 同一音效的最小触发间隔（避免连发叠成噪音）
 const SFX_BASE_DB := -6.0          # 音效基础音量
 const MUSIC_DB := -17.0            # 背景音乐音量（明显低于音效）
-## 个别音效的额外音量微调（dB）：本身就该小声的再压低一些
+
+## 个体音量微调（dB）。wav 本身已按感知响度统一（见 tests/gen_audio.py 的 TARGET_RMS_DB）：
+##   塔射击 -16 / 击杀·战斗·UI -15 / 波次·全局·变异 -14 / Boss 三件套 -12.5 / hit -19 / click -20。
+## 这里只给 Boss 家族加一点层次，让它们在压低音乐时更突出；其余音效 trim 均为 0。
 const SFX_VOLUME_TRIM := {
-	"hit": -8.0,
-	"click": -9.0,
-	"shoot_neutrophil": -2.0,
-	"kill": -2.0,
-	"shoot_laser": -2.0,
-	"shoot_toxin": -1.0,
-	"shoot_weaken": -1.0,
-	"shoot_rail": 1.0,
-	"shield_break": -1.0,
-	"split": -1.0,
-	"boss_skill": 1.0,
-	"shoot_nk": -1.0,
-	"shoot_frost": -1.0,
+	"boss": 2.0,
 	"boss_kill": 3.0,
+	"boss_skill": 2.0,
 }
+
+## 高频重复音效的确定性音高轮换（避免机械重复）；未列出的音效 pitch_scale 恒为 1.0。
+const PITCH_VARY_NAMES: Array[String] = ["hit"]
+const PITCH_CYCLE := [0.94, 1.0, 1.06]
+
+## Boss 出场/击杀时压低音乐（ducking）
+const DUCK_DB := -7.0              # 音乐被压低的幅度
+const DUCK_DOWN_SEC := 0.15        # 从 MUSIC_DB 压到 MUSIC_DB+DUCK_DB 所需时间
+const DUCK_HOLD_SEC := 1.4         # 触发后保持压低的总时长（含下降段，之后开始恢复）
+const DUCK_UP_SEC := 0.45          # 从压低平滑恢复到 MUSIC_DB 所需时间
+const DUCK_TRIGGER_NAMES: Array[String] = ["boss", "boss_kill"]
 
 var muted: bool = false
 
@@ -48,12 +59,23 @@ var _next_player: int = 0
 var _last_play_msec: Dictionary = {}
 var _master_bus_idx: int = -1
 
+var _music_duck_db: float = 0.0     # 当前音乐压低量（DUCK_DB..0）
+var _music_duck_target_db: float = 0.0
+var _music_duck_hold_left: float = 0.0  # 触发后剩余保持时间
+var _pitch_index: Dictionary = {}   # sound_name -> 已播放次数（用于确定性音高轮换）
+var _last_player: AudioStreamPlayer = null  # 最近一次 play() 选中的播放器（便于调试/测试）
+var _last_pitch_scale: float = 1.0
+
 
 func _ready() -> void:
 	_master_bus_idx = AudioServer.get_bus_index("Master")
 	_load_streams()
 	_build_sfx_pool()
 	_setup_music()
+
+
+func _process(delta: float) -> void:
+	_update_ducking(delta)
 
 
 ## 加载全部音效与音乐（缺文件时跳过，不报错）。
@@ -110,7 +132,7 @@ func _build_sfx_pool() -> void:
 func _setup_music() -> void:
 	_music_player = AudioStreamPlayer.new()
 	_music_player.name = "MusicPlayer"
-	_music_player.volume_db = MUSIC_DB
+	_music_player.volume_db = MUSIC_DB + _music_duck_db
 	add_child(_music_player)
 	if _music_stream != null:
 		_music_player.stream = _music_stream
@@ -120,13 +142,46 @@ func _setup_music() -> void:
 
 
 func _on_music_finished() -> void:
-	# 兜底：若环境未按 LOOP_FORWARD 循环，则手动重播
+	# 兜底：若环境未按 LOOP_FORWARD 循环，则手动重播；重播时保持当前目标音量（可能正在 ducking）
 	if muted or _music_player == null or _music_player.stream == null:
 		return
+	_apply_music_volume()
 	_music_player.play()
 
 
+## 把当前音乐音量（基准 + ducking 偏移）写到音乐播放器。
+func _apply_music_volume() -> void:
+	if _music_player == null:
+		return
+	_music_player.volume_db = MUSIC_DB + _music_duck_db
+
+
+## 触发/续期 ducking：从当前音量在 DUCK_DOWN_SEC 内压到 DUCK_DB，保持 DUCK_HOLD_SEC 后恢复。
+func _trigger_duck() -> void:
+	_music_duck_target_db = DUCK_DB
+	_music_duck_hold_left = DUCK_HOLD_SEC
+
+
+## 每帧平滑推进 ducking。静音（音乐暂停）期间冻结计时与音量，不破坏状态。
+func _update_ducking(delta: float) -> void:
+	if muted or _music_player == null:
+		return
+	if _music_duck_hold_left > 0.0:
+		_music_duck_hold_left = maxf(0.0, _music_duck_hold_left - delta)
+		_music_duck_target_db = DUCK_DB if _music_duck_hold_left > 0.0 else 0.0
+	else:
+		_music_duck_target_db = 0.0
+	if _music_duck_db > _music_duck_target_db:
+		var rate_down: float = absf(DUCK_DB) / DUCK_DOWN_SEC
+		_music_duck_db = maxf(_music_duck_target_db, _music_duck_db - rate_down * delta)
+	elif _music_duck_db < _music_duck_target_db:
+		var rate_up: float = absf(DUCK_DB) / DUCK_UP_SEC
+		_music_duck_db = minf(_music_duck_target_db, _music_duck_db + rate_up * delta)
+	_apply_music_volume()
+
+
 ## 播放音效。未知名字安全忽略；静音时不播；同名 35ms 内节流。
+## "boss" / "boss_kill" 会触发音乐 ducking；hit 等重复音效做确定性音高轮换。
 func play(sound_name: String) -> void:
 	if muted:
 		return
@@ -140,12 +195,26 @@ func play(sound_name: String) -> void:
 	if now - last < MIN_INTERVAL_MSEC:
 		return
 	_last_play_msec[sound_name] = now
+	if DUCK_TRIGGER_NAMES.has(sound_name):
+		_trigger_duck()
 	var player := _pick_player()
 	if player == null:
 		return
 	player.stream = stream
 	player.volume_db = SFX_BASE_DB + float(SFX_VOLUME_TRIM.get(sound_name, 0.0))
+	player.pitch_scale = _next_pitch_scale(sound_name)
+	_last_player = player
+	_last_pitch_scale = player.pitch_scale
 	player.play()
+
+
+## 确定性音高轮换：对 PITCH_VARY_NAMES 中的音效按 0.94 / 1.0 / 1.06 循环，其余恒为 1.0。
+func _next_pitch_scale(sound_name: String) -> float:
+	if not PITCH_VARY_NAMES.has(sound_name):
+		return 1.0
+	var idx: int = int(_pitch_index.get(sound_name, 0))
+	_pitch_index[sound_name] = idx + 1
+	return float(PITCH_CYCLE[idx % PITCH_CYCLE.size()])
 
 
 func _pick_player() -> AudioStreamPlayer:
@@ -164,14 +233,17 @@ func _pick_player() -> AudioStreamPlayer:
 
 
 ## 切换静音并返回新的 muted 值；同时静音 Master bus 与暂停/恢复音乐。
+## ducking 状态（当前压低量/保持计时）保持不变，取消静音后从原处继续。
 func toggle_mute() -> bool:
 	muted = not muted
 	if _master_bus_idx >= 0:
 		AudioServer.set_bus_mute(_master_bus_idx, muted)
 	if _music_player != null:
 		_music_player.stream_paused = muted
-		if not muted and _music_player.stream != null and not _music_player.playing:
-			_music_player.play()
+		if not muted:
+			_apply_music_volume()
+			if _music_player.stream != null and not _music_player.playing:
+				_music_player.play()
 	if muted:
 		for player in _players:
 			if player.playing:

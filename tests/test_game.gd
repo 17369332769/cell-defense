@@ -11,7 +11,7 @@ const ALLOWED_SFX := [
 	"shoot_nk", "shoot_frost", "boss_kill",
 	"hit", "kill", "splash", "leak", "place", "upgrade", "sell",
 	"wave_start", "wave_clear", "won", "lost", "click", "error",
-	"boss", "shield_break", "split", "boss_skill",
+	"boss", "shield_break", "split", "boss_skill", "mutation",
 ]
 const ALLOWED_EVENTS := [
 	"restart", "wave_start", "early_bonus", "boss_spawn", "shot", "splash",
@@ -20,13 +20,13 @@ const ALLOWED_EVENTS := [
 ]
 const EVENT_REQUIRED_KEYS := {
 	"restart": [],
-	"wave_start": ["wave"],
+	"wave_start": ["wave", "mutation"],
 	"early_bonus": ["amount"],
 	"boss_spawn": ["pos", "id"],
 	"shot": ["type", "branch", "shape", "from", "targets", "color", "burst"],
 	"splash": ["pos", "radius", "color", "branch"],
 	"hit": ["pos", "amount", "color"],
-	"kill": ["pos", "kind", "reward"],
+	"kill": ["pos", "kind", "reward", "gold"],
 	"leak": ["pos", "kind", "leak"],
 	"place": ["pos", "type"],
 	"upgrade": ["pos", "type", "level", "branch"],
@@ -43,7 +43,7 @@ const ENEMY_KEYS := [
 	"progress", "remaining", "slow_timer", "slow_factor", "flash", "leak", "reward",
 	"age", "shield", "shield_max", "sprint_timer", "sprint_cd", "poison_timer",
 	"poison_dps", "burn_timer", "burn_dps", "vulnerable_timer", "vulnerable_bonus",
-	"enraged", "summoned",
+	"enraged", "summoned", "mutation", "frenzy", "regen_pause",
 ]
 const TOWER_KEYS := [
 	"id", "type", "cell", "pos", "branch", "level", "cooldown", "cooldown_max",
@@ -78,6 +78,9 @@ func _initialize() -> void:
 	_test_14_difficulty_mode_waves()
 	_test_15_score_rating_highscores()
 	_test_16_back_to_menu_maps()
+	_test_17_v4_mutations()
+	_test_18_v4_maze_route()
+	_test_19_v4_settlement()
 	_test_09_allowlists_payloads()
 	_test_10_perf_smoke()
 	_remove_file(_tmp_score_default)
@@ -249,6 +252,9 @@ func _make_enemy(g, kind: String, cell: Vector2i, opts: Dictionary = {}) -> Dict
 		"vulnerable_bonus": 0.0,
 		"enraged": false,
 		"summoned": 0,
+		"mutation": str(opts.get("mutation", "")),
+		"frenzy": bool(opts.get("frenzy", false)),
+		"regen_pause": float(opts.get("regen_pause", 0.0)),
 	}
 	g.enemies.append(e)
 	return e
@@ -741,7 +747,9 @@ func _test_04_waves_pause_speed_lost() -> void:
 	check(_has_sfx("wave_start"), "wave_start 音效")
 	check(g.ready_timer == 0.0, "开波后 ready_timer=0")
 	check(not g.call_next_wave(), "fighting 状态 call_next_wave 返回 false")
-	check(g.get_wave_preview(0) == Data.WAVES[0] and g.get_wave_preview(11) == Data.WAVES[11], "get_wave_preview 合法下标")
+	var pv0: Dictionary = g.get_wave_preview(0)
+	var pv11: Dictionary = g.get_wave_preview(11)
+	check(approx(float(pv0.hp_scale), float(Data.WAVES[0].hp_scale)) and pv0.groups == Data.WAVES[0].groups and approx(float(pv11.hp_scale), float(Data.WAVES[11].hp_scale)) and pv11.groups == Data.WAVES[11].groups, "get_wave_preview 合法下标（hp_scale/groups 同 WAVES）")
 	check(g.get_wave_preview(-1).is_empty(), "get_wave_preview(-1) 返回 {}")
 	check(g.get_wave_preview(12) == Data.wave_def(13) and not g.get_wave_preview(12).is_empty(), "v3：get_wave_preview(12) 返回无尽第 13 波（Data.wave_def(13)）")
 
@@ -2033,8 +2041,11 @@ func _expected_base_enemies() -> int:
 
 func _expected_split_children() -> int:
 	var total := 0
-	var split_count: int = int(Data.ENEMIES["splitter"].split.count)
-	for w in Data.WAVES:
+	for wi in range(Data.TOTAL_WAVES):
+		var w: Dictionary = Data.wave_def(wi + 1)
+		var split_count: int = int(Data.ENEMIES["splitter"].split.count)
+		if str(w.get("mutation", "")) == "split_boost" and Data.mutation_applies("split_boost", "splitter"):
+			split_count = int(Data.MUTATIONS["split_boost"].split_count)
 		for grp in w.groups:
 			if grp.kind == "splitter":
 				total += int(grp.count) * split_count
@@ -2178,7 +2189,7 @@ func _test_09_allowlists_payloads() -> void:
 	for s in ALLOWED_SFX:
 		if not _all_sfx_seen.has(s):
 			missing_sfx.append(s)
-	check(missing_sfx.is_empty(), "28 个允许音效全部被触发过", "missing=%s" % str(missing_sfx))
+	check(missing_sfx.is_empty(), "29 个允许音效全部被触发过", "missing=%s" % str(missing_sfx))
 	var missing_ev: Array = []
 	for k in ALLOWED_EVENTS:
 		if not _all_events_seen.has(k):
@@ -2372,7 +2383,7 @@ func _test_11a_flying_spawn_wave3() -> void:
 	var fp: Dictionary = g.enemies[1]
 	check(fp.kind == "phage" and approx(fp.hp, 130.0) and fp.leak == 2 and fp.reward == 18 and approx(fp.radius, 14.5), "phage 字段：hp 130 / leak 2 / reward 18 / radius 14.5")
 	check(fp.cell == Vector2i(0, 5) and fp.target_cell == Vector2i(0, 5) and approx(fp.remaining, 24.0), "phage 初始 cell/target_cell=entry、remaining=24")
-	check(ENEMY_KEYS.has("burn_timer") and ENEMY_KEYS.has("burn_dps") and ENEMY_KEYS.size() == 29, "ENEMY_KEYS 共 29 个字段（含 burn_timer/burn_dps）")
+	check(ENEMY_KEYS.has("burn_timer") and ENEMY_KEYS.has("burn_dps") and ENEMY_KEYS.has("mutation") and ENEMY_KEYS.has("frenzy") and ENEMY_KEYS.has("regen_pause") and ENEMY_KEYS.size() == 32, "ENEMY_KEYS 共 32 个字段（含 burn_timer/burn_dps 与 v4 mutation/frenzy/regen_pause）")
 
 
 func _test_11b_flying_wall_flight() -> void:
@@ -2955,9 +2966,10 @@ func _test_14a_difficulty() -> void:
 func _test_14b_wave_def() -> void:
 	var prefix_ok := true
 	for i in range(1, Data.TOTAL_WAVES + 1):
-		if Data.wave_def(i) != Data.WAVES[i - 1]:
+		var wd: Dictionary = Data.wave_def(i)
+		if not approx(float(wd.hp_scale), float(Data.WAVES[i - 1].hp_scale)) or wd.groups != Data.WAVES[i - 1].groups:
 			prefix_ok = false
-	check(prefix_ok, "Data.wave_def(1..12) 返回原表 WAVES[0..11]")
+	check(prefix_ok, "Data.wave_def(1..12) 的 hp_scale/groups 同原表 WAVES[0..11]")
 	var w13: Dictionary = Data.wave_def(13)
 	check(approx(float(w13.hp_scale), float(Data.WAVES[0].hp_scale) * 1.16), "wave_def(13).hp_scale = WAVES[0].hp_scale * 1.16 = 1.16")
 	check(w13.groups.size() == Data.WAVES[0].groups.size(), "wave_def(13) 沿用模板 1 组数（13 非 4 倍数，不追加 boss）")
@@ -2995,7 +3007,7 @@ func _test_14b_wave_def() -> void:
 	_clear_logs()
 	var g = _new_game(0, true)
 	check(g.get_wave_preview(-1).is_empty(), "get_wave_preview(-1) 返回 {}")
-	check(g.get_wave_preview(0) == Data.WAVES[0] and g.get_wave_preview(11) == Data.WAVES[11], "get_wave_preview(0/11) 返回 WAVES[0/11]")
+	check(approx(float(g.get_wave_preview(0).hp_scale), float(Data.WAVES[0].hp_scale)) and g.get_wave_preview(0).groups == Data.WAVES[0].groups and approx(float(g.get_wave_preview(11).hp_scale), float(Data.WAVES[11].hp_scale)) and g.get_wave_preview(11).groups == Data.WAVES[11].groups, "get_wave_preview(0/11) 的 hp_scale/groups 同 WAVES[0/11]")
 	check(g.get_wave_preview(12) == Data.wave_def(13) and approx(float(g.get_wave_preview(12).hp_scale), 1.16), "get_wave_preview(12) 返回 Data.wave_def(13)（hp_scale 1.16）")
 	check(g.get_wave_preview(15) == Data.wave_def(16) and g.get_wave_preview(100) == Data.wave_def(101), "get_wave_preview(15/100) 返回对应无尽波定义")
 
@@ -3148,13 +3160,13 @@ func _test_15b_normal_ratings() -> void:
 	# 详细检查 leaks=0（S）的 result 字段完整性 + 最高分写入
 	var p_s = _fresh_tmp_path("rate_detail")
 	var gs = _finish_normal_with_leaks(0, p_s)
-	check(gs.result.size() == 12, "result 恰好 12 个契约键", "size=%d keys=%s" % [gs.result.size(), str(gs.result.keys())])
-	var req := ["score", "stars", "grade", "new_record", "best_score", "best_wave", "map_id", "map_name", "difficulty_key", "difficulty_name", "mode", "won"]
+	check(gs.result.size() == 15, "result 恰好 15 个契约键", "size=%d keys=%s" % [gs.result.size(), str(gs.result.keys())])
+	var req := ["score", "stars", "grade", "new_record", "best_score", "best_wave", "map_id", "map_name", "difficulty_key", "difficulty_name", "mode", "won", "time", "max_combo", "wave_log"]
 	var all_req := true
 	for k in req:
 		if not gs.result.has(k):
 			all_req = false
-	check(all_req, "result 包含全部 12 个字段")
+	check(all_req, "result 包含全部 15 个字段")
 	check(gs.result.score == gs.score and gs.score > 0, "result.score == 当前 score > 0", "score=%d" % gs.score)
 	check(gs.result.stars == 3 and gs.result.grade == "S" and gs.result.won == true, "leaks=0 通关：3 星 S、won=true")
 	check(gs.result.new_record == true and gs.result.best_score == gs.score and gs.result.best_wave == 12, "首次记录：new_record=true, best_score=score, best_wave=12")
@@ -3174,7 +3186,7 @@ func _test_15b_normal_ratings() -> void:
 	_trigger_lost(gf, 4, 500)
 	check(gf.state == "lost" and gf.rating_stars == 1 and gf.rating_grade == "C", "normal 失败 → 1 星 C")
 	check(gf.result.won == false and gf.result.stars == 1 and gf.result.grade == "C" and gf.result.mode == "normal", "normal 失败 result.won=false / 1 星 C")
-	check(gf.result.size() == 12 and gf.result.score == 500 and gf.result.new_record == true and gf.result.best_score == 500 and gf.result.best_wave == 4, "失败 result 字段齐全：score 500 / new_record / best 500/4")
+	check(gf.result.size() == 15 and gf.result.score == 500 and gf.result.new_record == true and gf.result.best_score == 500 and gf.result.best_wave == 4, "失败 result 字段齐全：score 500 / new_record / best 500/4")
 	check(gf.result.map_id == "petri" and gf.result.map_name == "培养皿" and gf.result.difficulty_key == "normal" and gf.result.difficulty_name == "普通", "失败 result 的 map/difficulty 字段正确")
 	check(gf.highscores["petri|normal|normal"] == {"score": 500, "wave": 4, "stars": 1}, "失败也按 score 写入最高分（key 含 map/difficulty/mode）")
 
@@ -3355,3 +3367,420 @@ func _test_16_back_to_menu_maps() -> void:
 	check(g.enemies.size() == 1 and approx(g.enemies[0].max_hp, 58.0 * float(Data.MAPS[3].hp_mult)), "lymph 第 1 波 virus max_hp = 58 * 1.38 = 80.04", "max_hp=%f" % g.enemies[0].max_hp)
 	check(g.enemies[0].kind == "virus" and g.enemies[0].cell == Vector2i(0, 0), "lymph 第 1 波从入口 (0,0) 刷出")
 	check(g.enemies[0].reward == int(round(10.0 * float(Data.MAPS[3].gold_mult))), "lymph 赏金 round(10*1.15) = 12")
+
+
+# ════════════════════════════════════════════════════════
+# v4 新增测试：变异 / 迷宫可见化 / 结算数据
+# ════════════════════════════════════════════════════════
+
+func _test_17_v4_mutations() -> void:
+	_clear_logs()
+	# 变异轮转确定性（普通 1..12）
+	var expect_normal := ["", "", "armored", "insulated", "swift", "frenzy", "regen", "split_boost", "armored", "insulated", "swift", "frenzy"]
+	var rot_ok := true
+	for i in range(1, 13):
+		var wd: Dictionary = Data.wave_def(i)
+		if Data.mutation_for_wave(i) != expect_normal[i - 1] or str(wd.mutation) != expect_normal[i - 1]:
+			rot_ok = false
+		if expect_normal[i - 1] == "":
+			if not wd.mutation_info.is_empty():
+				rot_ok = false
+		elif str(wd.mutation_info.get("key", "")) != expect_normal[i - 1]:
+			rot_ok = false
+	check(rot_ok, "普通 1..12 波变异轮转：1-2 无 → 甲壳/隔热/迅捷/狂化/再生/增殖 → 甲壳/隔热/迅捷/狂化")
+	# 无尽模式同规则（applies_to 不满足时顺延）
+	var expect_endless := ["regen", "armored", "armored", "insulated", "swift", "frenzy", "regen", "split_boost", "armored", "insulated", "swift", "frenzy"]
+	var rot_e_ok := true
+	for i in range(13, 25):
+		if Data.mutation_for_wave(i) != expect_endless[i - 13] or str(Data.wave_def(i).mutation) != expect_endless[i - 13]:
+			rot_e_ok = false
+	check(rot_e_ok, "无尽 13..24 波变异轮转确定（14 波无分裂菌→增殖顺延为甲壳；20 波有分裂菌→增殖）")
+	check(Data.mutation_for_wave(0) == "" and Data.mutation_for_wave(-3) == "", "mutation_for_wave(<=0) 返回空")
+	check(Data.mutation_applies("split_boost", "splitter") and not Data.mutation_applies("split_boost", "spore") and not Data.mutation_applies("split_boost", "virus"), "split_boost 只作用于 splitter")
+	check(Data.mutation_applies("armored", "virus") and Data.mutation_applies("armored", "boss") and not Data.mutation_applies("", "virus") and not Data.mutation_applies("bogus", "virus"), "applies_to 为空 = 全体；未知/空 key 不生效")
+
+	# 开局/重启清空变异；第 1 波无变异、无 mutation 音效
+	var g0 = _new_game(0, true)
+	check(g0.wave_mutation == "" and g0.wave_mutation_info.is_empty(), "开局 wave_mutation 为空、info 为 {}")
+	_clear_logs()
+	check(g0.call_next_wave() and g0.wave == 1, "准备：开第 1 波")
+	var ws1: Dictionary = _events_of("wave_start")[0]
+	check(g0.wave_mutation == "" and ws1.mutation == "" and _count_sfx("mutation") == 0, "第 1 波无变异：wave_start.mutation 为空、不发 mutation 音效")
+	# 跳到第 3 波：甲壳硬化
+	g0.spawn_queue.clear(); g0.enemies.clear(); g0.state = "ready"; g0.wave = 2; g0.ready_timer = 0.0
+	_clear_logs()
+	check(g0.call_next_wave() and g0.wave == 3, "准备：跳到第 3 波")
+	check(g0.wave_mutation == "armored" and str(g0.wave_mutation_info.get("key", "")) == "armored" and str(g0.wave_mutation_info.get("name", "")) == "甲壳硬化", "第 3 波 wave_mutation=armored 且 info 指向 MUTATIONS.armored")
+	check(_events_of("wave_start")[0].mutation == "armored", "wave_start 事件带 mutation=armored")
+	check(_count_sfx("mutation") == 1 and _count_sfx("wave_start") == 1, "有变异波播 wave_start + mutation 音效")
+	# 第 3 波生成敌人带 mutation 标记
+	g0.spawn_queue.clear()
+	g0._spawn_from_queue("virus")
+	g0._spawn_from_queue("bacteria")
+	var ev: Dictionary = g0.enemies[0]
+	var eb: Dictionary = g0.enemies[1]
+	check(ev.mutation == "armored" and eb.mutation == "armored", "甲壳波生成的 virus/bacteria 带 mutation=armored（applies_to 空=全体）")
+	check(ev.has("frenzy") and not ev.frenzy and approx(float(ev.regen_pause), 0.0), "新敌人字段 frenzy=false / regen_pause=0")
+	# 第 8 波 split_boost 只标记分裂菌本体
+	g0.state = "ready"; g0.wave = 7; g0.ready_timer = 0.0; g0.enemies.clear(); g0.spawn_queue.clear()
+	check(g0.call_next_wave() and g0.wave == 8 and g0.wave_mutation == "split_boost", "准备：第 8 波 split_boost")
+	g0.spawn_queue.clear()
+	g0._spawn_from_queue("splitter")
+	g0._spawn_from_queue("spore")
+	check(g0.enemies[0].mutation == "split_boost" and g0.enemies[1].mutation == "", "split_boost 只挂分裂菌本体，孢子无变异标记")
+	# 回菜单清空变异
+	g0.back_to_menu()
+	check(g0.wave_mutation == "" and g0.wave_mutation_info.is_empty(), "back_to_menu 清空 wave_mutation/info")
+
+	# 迅捷：生成移速 ×1.28；减速减半
+	g0.wave_mutation = "swift"; g0.wave = 1; g0.enemies.clear(); g0.spawn_queue.clear()
+	g0._spawn_from_queue("virus")
+	check(approx(float(g0.enemies[0].speed), 62.0 * 1.28), "迅捷：virus 生成速度 62*1.28=79.36")
+	var gs = _new_game(0, true)
+	_start_clean_wave(gs)
+	var es = _make_enemy(gs, "virus", Vector2i(0, 5), {"speed": 100.0, "mutation": "swift", "remaining": 24.0})
+	es.slow_timer = 1.0
+	es.slow_factor = 0.5
+	gs.update(0.1)
+	check(approx(es.progress, 100.0 * (1.0 - 0.5 * 0.5) * 0.1), "迅捷：减速 0.5 减半为 0.25 → 速度 75，0.1s 走 7.5px", "progress=%f" % es.progress)
+	check(approx(es.slow_factor, 0.5) and es.slow_timer > 0.0, "迅捷不修改 enemy.slow_factor 本身")
+	var gn = _new_game(0, true)
+	_start_clean_wave(gn)
+	var en = _make_enemy(gn, "virus", Vector2i(0, 5), {"speed": 100.0, "remaining": 24.0})
+	en.slow_timer = 1.0
+	en.slow_factor = 0.5
+	gn.update(0.1)
+	check(approx(en.progress, 100.0 * 0.5 * 0.1), "无变异：同条件减速 0.5 → 速度 50，0.1s 走 5px")
+
+	# 甲壳硬化 / 隔热膜：直伤与 DoT 倍率（先乘脆弱）
+	var gd = _new_game(0, true)
+	var ea = _make_enemy(gd, "virus", Vector2i(5, 5), {"mutation": "armored", "hp": 100.0, "max_hp": 100.0})
+	gd._damage(ea, 20.0, null, false)
+	check(approx(ea.hp, 85.0), "甲壳硬化：直接伤害 20 → 15（×0.75）", "hp=%f" % ea.hp)
+	gd._damage(ea, 20.0, null, true)
+	check(approx(ea.hp, 65.0), "甲壳硬化：持续伤害 20 不受影响", "hp=%f" % ea.hp)
+	var ei = _make_enemy(gd, "virus", Vector2i(5, 5), {"mutation": "insulated", "hp": 100.0, "max_hp": 100.0})
+	gd._damage(ei, 20.0, null, false)
+	check(approx(ei.hp, 80.0), "隔热膜：直接伤害 20 不受影响", "hp=%f" % ei.hp)
+	gd._damage(ei, 20.0, null, true)
+	check(approx(ei.hp, 72.0), "隔热膜：持续伤害 20 → 8（×0.40）", "hp=%f" % ei.hp)
+	var evul = _make_enemy(gd, "virus", Vector2i(5, 5), {"mutation": "armored", "hp": 100.0, "max_hp": 100.0})
+	evul.vulnerable_timer = 1.0
+	evul.vulnerable_bonus = 0.5
+	gd._damage(evul, 20.0, null, false)
+	check(approx(evul.hp, 77.5), "甲壳 + 脆弱：20*1.5*0.75 = 22.5 → hp 77.5", "hp=%f" % evul.hp)
+	var esh = _make_enemy(gd, "virus", Vector2i(5, 5), {"mutation": "armored", "hp": 100.0, "max_hp": 100.0, "shield": 10.0})
+	gd._damage(esh, 20.0, null, false)
+	check(approx(esh.shield, 0.0) and approx(esh.hp, 95.0), "甲壳 + 护盾：先按 15 吸收护盾 10，剩余 5 扣血", "shield=%f hp=%f" % [esh.shield, esh.hp])
+	var ez = _make_enemy(gd, "virus", Vector2i(5, 5), {"hp": 100.0, "max_hp": 100.0})
+	gd._damage(ez, 20.0, null, false)
+	check(approx(ez.hp, 80.0), "无变异：直接伤害 20 原样扣血", "hp=%f" % ez.hp)
+
+	# 狂化：hp/max_hp <= 0.5 时移速 ×1.45；Boss 狂暴与狂化不叠乘
+	var gf = _new_game(0, true)
+	_start_clean_wave(gf)
+	var ef = _make_enemy(gf, "virus", Vector2i(0, 5), {"speed": 100.0, "mutation": "frenzy", "hp": 50.0, "max_hp": 100.0})
+	gf.update(0.1)
+	check(ef.frenzy and approx(ef.progress, 100.0 * 1.45 * 0.1), "狂化：50% 血触发移速 ×1.45，0.1s 走 14.5px", "frenzy=%s progress=%f" % [str(ef.frenzy), ef.progress])
+	ef.hp = 60.0
+	gf.update(0.1)
+	check(not ef.frenzy and approx(ef.progress, 14.5 + 100.0 * 0.1), "狂化：回到 60% 血解除，速度恢复 100", "frenzy=%s progress=%f" % [str(ef.frenzy), ef.progress])
+	var gb = _new_game(0, true)
+	_start_clean_wave(gb)
+	var eboss = _make_enemy(gb, "boss", Vector2i(0, 5), {"speed": 100.0, "mutation": "frenzy", "hp": 25.0, "max_hp": 100.0, "shield": 0.0})
+	gb.update(0.1)
+	check(eboss.enraged and eboss.frenzy, "Boss 25% 血：狂暴与狂化同时触发（enraged=true, frenzy=true）")
+	check(approx(eboss.progress, 100.0 * 1.45 * 0.1), "Boss 狂暴 1.45 与狂化 1.45 取较大倍率不叠乘（0.1s 走 14.5px）", "progress=%f" % eboss.progress)
+
+	# 再生：受伤暂停 1.5s；每秒回 1.5% 最大生命；计入战斗 dt；不增加 damage_dealt
+	var gr = _new_game(0, true)
+	_start_clean_wave(gr)
+	var er = _make_enemy(gr, "virus", Vector2i(0, 5), {"mutation": "regen", "hp": 50.0, "max_hp": 100.0})
+	gr.stats.damage_dealt = 0.0
+	gr._damage(er, 10.0, null, true)
+	check(approx(er.hp, 40.0) and approx(float(er.regen_pause), 1.5), "再生：受伤后 hp=40、regen_pause=1.5", "pause=%f" % float(er.regen_pause))
+	gr.update(1.0)
+	check(approx(er.hp, 40.0) and approx(float(er.regen_pause), 0.5), "再生：暂停 1.0s 后仍不回血（regen_pause=0.5）", "hp=%f pause=%f" % [er.hp, float(er.regen_pause)])
+	gr.update(0.4)
+	check(approx(er.hp, 40.0), "再生：暂停 1.4s 后仍不回血", "hp=%f" % er.hp)
+	gr.update(0.1)
+	check(approx(er.hp, 40.15) and approx(float(er.regen_pause), 0.0), "再生：1.5s 到点当帧开始回血 +100*1.5%*0.1=0.15", "hp=%f" % er.hp)
+	gr.update(1.0)
+	check(approx(er.hp, 41.65), "再生：健康 1s 回血 +1.5 → 41.65", "hp=%f" % er.hp)
+	check(approx(gr.stats.damage_dealt, 10.0), "再生回血不计入 damage_dealt")
+	gr.speed = 2.0
+	gr.update(0.5)
+	check(approx(er.hp, 43.15), "再生：倍速 2x 下 update(0.5) 用战斗 dt=1.0 回血 +1.5", "hp=%f" % er.hp)
+	er.hp = 99.5
+	er.regen_pause = 0.0
+	gr.speed = 1.0
+	gr.update(1.0)
+	check(approx(er.hp, 100.0), "再生：回血不超过 max_hp", "hp=%f" % er.hp)
+	var ers = _new_game(0, true)
+	_start_clean_wave(ers)
+	var eshield = _make_enemy(ers, "virus", Vector2i(0, 5), {"mutation": "regen", "hp": 40.0, "max_hp": 100.0, "shield": 20.0})
+	ers._damage(eshield, 10.0, null, false)
+	check(approx(eshield.hp, 40.0) and approx(eshield.shield, 10.0) and approx(float(eshield.regen_pause), 1.5), "再生：全被护盾吸收也算受伤 → 暂停 1.5s", "pause=%f" % float(eshield.regen_pause))
+	var er2 = _make_enemy(gr, "virus", Vector2i(10, 5), {"mutation": "regen", "hp": 99.9, "max_hp": 100.0})
+	gr.update(0.1)
+	check(approx(er2.hp, 100.0), "再生：暂停 0 时每帧自然回血，钳到 max_hp", "hp=%f" % er2.hp)
+
+	# 增殖：分裂菌死亡分裂 4 只孢子（hp_ratio 1.0），子体移速 ×1.15；子体无变异标记
+	var gsp = _new_game(0, true)
+	_start_clean_wave(gsp)
+	gsp.wave_mutation = "split_boost"
+	var esp = _make_enemy(gsp, "splitter", Vector2i(5, 5), {"mutation": "split_boost", "hp": 5.0, "max_hp": 130.0, "remaining": 10.0, "progress": 10.0})
+	gsp._damage(esp, 1000.0, null, false)
+	check(gsp.enemies.size() == 4, "增殖：分裂菌死亡生成 4 只孢子", "size=%d" % gsp.enemies.size())
+	var sp_ok := true
+	for c in gsp.enemies:
+		if c.kind != "spore" or not approx(float(c.hp), 26.0) or not approx(float(c.max_hp), 26.0):
+			sp_ok = false
+		if not approx(float(c.speed), 98.0 * 1.15):
+			sp_ok = false
+		if c.mutation != "" or not c.has("frenzy") or not c.has("regen_pause"):
+			sp_ok = false
+	check(sp_ok, "增殖子体：4 只 spore，hp=26*1.0、speed=98*1.15=112.7、mutation 为空")
+	# 旧存档缺字段容错：update 初始化安全
+	var old_enemy = _make_enemy(gsp, "virus", Vector2i(10, 5), {"speed": 10.0})
+	old_enemy.erase("mutation")
+	old_enemy.erase("frenzy")
+	old_enemy.erase("regen_pause")
+	gsp.update(0.01)
+	check(old_enemy.has("mutation") and old_enemy.has("frenzy") and old_enemy.has("regen_pause"), "缺失变异字段的旧敌人 update 后补全默认值")
+
+
+func _test_18_v4_maze_route() -> void:
+	_clear_logs()
+	var g = _new_game(0, true)
+	check(approx(g.route_base, 24.0) and approx(g.route_length, 24.0) and approx(g.route_ratio, 1.0) and approx(g.route_gold_bonus, 0.0), "map0 初始：route_base=24, length=24, ratio=1, bonus=0")
+	# 预览放塔：单格障碍（最优绕行 24+2*(sqrt2-1)≈24.8284）
+	var p1: Dictionary = g.preview_route_stats(Vector2i(5, 5), false)
+	check(p1.valid and approx(float(p1.length), 24.828427, 0.001) and approx(float(p1.length) / 24.0, float(p1.ratio), 0.0001) and approx(float(p1.bonus), 0.0) and approx(float(p1.delta_length), 0.828427, 0.001) and approx(float(p1.delta_bonus), 0.0), "预览在 (5,5) 放塔：length≈24.8284 (+0.8284), ratio≈1.0345, bonus 0（绕行<10%）", str(p1))
+	var pinv: Dictionary = g.preview_route_stats(Vector2i(-1, 0), false)
+	check(not pinv.valid and approx(float(pinv.length), 0.0) and approx(float(pinv.ratio), 0.0) and approx(float(pinv.bonus), 0.0) and approx(float(pinv.delta_length), 0.0) and approx(float(pinv.delta_bonus), 0.0), "预览越界格 → valid=false 且数值全 0")
+	var pblock: Dictionary = g.preview_route_stats(Vector2i(7, 2), false)
+	check(not pblock.valid, "预览已存在的障碍格 (7,2) → valid=false")
+	var pent: Dictionary = g.preview_route_stats(Vector2i(0, 5), false)
+	check(not pent.valid, "预览入口格 → valid=false")
+	var prem: Dictionary = g.preview_route_stats(Vector2i(5, 5), true)
+	check(not prem.valid, "预览拆无塔格 → valid=false")
+	# 实际放塔后指标更新
+	g.gold = 10000
+	check(g.try_place_tower(Data.cell_center(Vector2i(5, 5)), "neutrophil"), "在 (5,5) 放塔")
+	check(approx(g.route_length, 24.828427, 0.001) and approx(g.route_length / 24.0, g.route_ratio, 0.0001) and approx(g.route_gold_bonus, 0.0), "放塔后 route_length≈24.8284, ratio≈1.0345, bonus=0")
+	# 预览拆塔恢复直线
+	var pr: Dictionary = g.preview_route_stats(Vector2i(5, 5), true)
+	check(pr.valid and approx(float(pr.length), 24.0, 0.001) and approx(float(pr.delta_length), -0.828427, 0.001) and approx(float(pr.ratio), 1.0, 0.0001) and approx(float(pr.bonus), 0.0) and approx(float(pr.delta_bonus), 0.0), "预览拆 (5,5)：length 24, delta_length≈-0.8284, bonus=0", str(pr))
+	g.sell_tower(g.towers[0])
+	check(approx(g.route_length, 24.0) and approx(g.route_ratio, 1.0) and approx(g.route_gold_bonus, 0.0), "卖塔后 route_length 回到 24, ratio=1, bonus=0")
+
+	# 放塔变长 / 预览与实放一致 / 绕行超阈值出现金币加成：竖墙 (5,3..6) + 预览补 (5,7)
+	var g2 = _new_game(0, true)
+	g2.gold = 10000
+	for c in [Vector2i(5, 5), Vector2i(5, 4), Vector2i(5, 6), Vector2i(5, 3)]:
+		check(g2.try_place_tower(Data.cell_center(c), "neutrophil"), "竖墙放塔 %s" % str(c))
+	check(approx(g2.route_length, 25.656854, 0.001) and approx(g2.route_gold_bonus, 0.0), "竖墙 4 塔后 route_length≈25.6569, bonus=0")
+	var p2: Dictionary = g2.preview_route_stats(Vector2i(5, 7), false)
+	var bonus_add: float = Data.route_gold_bonus_for_ratio(27.071068 / 24.0)
+	check(p2.valid and approx(float(p2.length), 27.071068, 0.001) and approx(float(p2.delta_length), 1.414214, 0.001) and approx(float(p2.bonus), bonus_add, 0.0001) and approx(float(p2.delta_bonus), bonus_add, 0.0001), "预览补 (5,7)：length≈27.0711 (+1.4142), bonus≈0.00979", str(p2))
+	check(g2.try_place_tower(Data.cell_center(Vector2i(5, 7)), "neutrophil"), "在 (5,7) 再放塔")
+	check(approx(g2.route_length, 27.071068, 0.001) and approx(g2.route_ratio, 27.071068 / 24.0, 0.0001) and approx(g2.route_gold_bonus, bonus_add, 0.0001), "实放 (5,7) 后 route_length/ratio/bonus 与预览一致")
+	# 入口被围死 → 不可达 valid=false
+	var gt = _new_game(0, true)
+	gt.gold = 10000
+	check(gt.try_place_tower(Data.cell_center(Vector2i(0, 4)), "neutrophil"), "放置 (0,4)")
+	check(gt.try_place_tower(Data.cell_center(Vector2i(1, 5)), "neutrophil"), "放置 (1,5)")
+	var pdead: Dictionary = gt.preview_route_stats(Vector2i(0, 6), false)
+	check(not pdead.valid and approx(float(pdead.length), 0.0) and approx(float(pdead.bonus), 0.0) and approx(float(pdead.delta_length), 0.0), "预览堵死入口最后一格 → valid=false 且数值 0", str(pdead))
+	check(gt.place_block_reason(Data.cell_center(Vector2i(0, 6)), "neutrophil") == "path", "实际在 (0,6) 放塔被 path 拒绝")
+	# 金币加成公式边界与上限
+	check(approx(Data.route_gold_bonus_for_ratio(1.0), 0.0) and approx(Data.route_gold_bonus_for_ratio(1.10), 0.0) and approx(Data.route_gold_bonus_for_ratio(1.5), 0.14) and approx(Data.route_gold_bonus_for_ratio(10.0), 0.40), "route_gold_bonus_for_ratio：<1.10=0，1.5→0.14，超上限钳 0.40")
+	# 蛇形墙 → 绕行触发加成上限；击杀金币按加成结算
+	var gm = _new_game(0, true)
+	gm.gold = 100000
+	var walls: Array = []
+	for r in range(0, 10):
+		walls.append(Vector2i(6, r))
+	for r in range(1, 11):
+		walls.append(Vector2i(12, r))
+	for r in range(0, 10):
+		walls.append(Vector2i(18, r))
+	for r in range(1, 11):
+		walls.append(Vector2i(22, r))
+	var placed_walls := 0
+	for wc in walls:
+		if gm.try_place_tower(Data.cell_center(wc), "neutrophil"):
+			placed_walls += 1
+	check(placed_walls == walls.size(), "蛇形墙 %d 座塔全部放置成功" % walls.size(), "placed=%d" % placed_walls)
+	check(gm.route_ratio > 2.24 and approx(gm.route_gold_bonus, 0.40), "长迷宫绕行触发金币加成上限 0.40", "ratio=%f bonus=%f length=%f" % [gm.route_ratio, gm.route_gold_bonus, gm.route_length])
+	check(approx(gm.route_length, gm.route_ratio * gm.route_base), "route_ratio = route_length / route_base")
+	gm.state = "ready"; gm.wave = 0; gm.ready_timer = 0.0
+	gm.call_next_wave(); gm.spawn_queue.clear(); gm.enemies.clear()
+	var ek = _make_enemy(gm, "virus", Vector2i(1, 5), {"hp": 1.0, "max_hp": 10.0})
+	gm.gold = 0; gm.score = 0; gm.stats.gold_earned = 0
+	_clear_logs()
+	gm._damage(ek, 1000.0, null, false)
+	check(gm.gold == 14 and gm.stats.gold_earned == 14 and gm.score == 140, "加成上限击杀 virus：基础 10 → 14 金、score +140", "gold=%d score=%d" % [gm.gold, gm.score])
+	check(ek.reward == 10, "enemy.reward 仍存基础赏金 10")
+	check(_events_of("kill")[0].get("gold", -1) == 14 and _events_of("kill")[0].reward == 10, "kill 事件 gold=14、reward=10")
+
+
+func _test_19_v4_settlement() -> void:
+	_clear_logs()
+	# elapsed_time：非暂停累加真实 delta（不乘倍速）；开局/重启/回菜单归零
+	var g = _new_game(0, true)
+	check(g.elapsed_time == 0.0 and g.combo == 0, "开局 elapsed_time=0, combo=0")
+	g.update(0.5)
+	check(approx(g.elapsed_time, 0.5), "update(0.5) elapsed_time += 0.5（ready 状态也计时）")
+	g.paused = true
+	g.update(1.0)
+	check(approx(g.elapsed_time, 0.5), "暂停时不累计 elapsed_time")
+	g.paused = false
+	g.speed = 3.0
+	g.update(0.2)
+	check(approx(g.elapsed_time, 0.7), "3x 倍速 update(0.2) elapsed_time 只加真实 0.2", "elapsed=%f" % g.elapsed_time)
+	g.restart()
+	check(g.elapsed_time == 0.0 and g.combo == 0, "restart 重置 elapsed_time/combo")
+	g.update(0.25)
+	g.back_to_menu()
+	check(g.elapsed_time == 0.0, "back_to_menu 重置 elapsed_time")
+
+	# 连击：COMBO_WINDOW=2.5 内连续击杀递增，超时归零；max_combo 记最高
+	var gc = _new_game(0, true)
+	_start_clean_wave(gc)
+	var c1 = _make_enemy(gc, "virus", Vector2i(5, 5), {"hp": 1.0, "remaining": 10.0})
+	var c2 = _make_enemy(gc, "virus", Vector2i(6, 5), {"hp": 1.0, "remaining": 10.0})
+	gc._damage(c1, 100.0, null, false)
+	check(gc.combo == 1 and int(gc.stats.max_combo) == 1, "第 1 杀 combo=1, max_combo=1")
+	gc._damage(c2, 100.0, null, false)
+	check(gc.combo == 2 and int(gc.stats.max_combo) == 2, "2.5s 内第 2 杀 combo=2, max_combo=2")
+	check(approx(gc._combo_timer, Data.COMBO_WINDOW), "击杀后连击计时重置为 COMBO_WINDOW")
+	gc.update(1.0)
+	check(gc.combo == 2 and approx(gc._combo_timer, 1.5), "update(1.0) 后计时 1.5、combo 仍 2")
+	var c3 = _make_enemy(gc, "virus", Vector2i(5, 5), {"hp": 1.0, "remaining": 10.0})
+	gc._damage(c3, 100.0, null, false)
+	check(gc.combo == 3 and int(gc.stats.max_combo) == 3, "窗口内第 3 杀 combo=3, max_combo=3")
+	gc.update(2.5)
+	check(gc.combo == 0 and float(gc._combo_timer) <= 0.0 and int(gc.stats.max_combo) == 3, "超过 2.5s 后 combo 归零，max_combo 保持 3")
+	var c4 = _make_enemy(gc, "virus", Vector2i(5, 5), {"hp": 1.0, "remaining": 10.0})
+	gc._damage(c4, 100.0, null, false)
+	check(gc.combo == 1 and int(gc.stats.max_combo) == 3, "超时后重新计数 combo=1，max_combo 不被覆盖")
+	gc.restart()
+	check(gc.combo == 0 and int(gc.stats.max_combo) == 0 and (gc.stats.wave_log as Array).is_empty(), "restart 重置 combo/max_combo/wave_log")
+	# 倍速下连击计时用战斗 dt
+	var gcs = _new_game(0, true)
+	_start_clean_wave(gcs)
+	gcs.speed = 2.0
+	var cs1 = _make_enemy(gcs, "virus", Vector2i(5, 5), {"hp": 1.0, "remaining": 10.0})
+	gcs._damage(cs1, 100.0, null, false)
+	gcs.update(1.0)
+	check(gcs.combo == 1 and approx(gcs._combo_timer, 0.5), "2x 倍速 update(1.0) 连击计时 2.5-2.0=0.5")
+	gcs.update(0.25)
+	check(gcs.combo == 0, "倍速下计时到 0 → combo 归零")
+
+	# wave_log：每波净增 score/kills/leaks 与 mutation，每个开始的波恰好一条
+	var gw = _new_game(0, true)
+	_clear_logs()
+	gw.ready_timer = 0.0
+	check(gw.call_next_wave() and gw.wave == 1, "波次日志：开第 1 波")
+	gw.spawn_queue.clear()
+	var w1a = _make_enemy(gw, "virus", Vector2i(5, 5), {"hp": 1.0, "remaining": 10.0})
+	var w1b = _make_enemy(gw, "virus", Vector2i(5, 5), {"hp": 1.0, "remaining": 10.0})
+	gw._damage(w1a, 100.0, null, false)
+	gw._damage(w1b, 100.0, null, false)
+	gw.update(0.001)
+	check(gw.state == "ready" and int(gw.stats.wave_log.size()) == 1, "清第 1 波追加 1 条 wave_log")
+	var l1: Dictionary = gw.stats.wave_log[0]
+	check(int(l1.wave) == 1 and int(l1.score) == 200 + 150 and int(l1.kills) == 2 and int(l1.leaks) == 0 and str(l1.mutation) == "", "wave_log[1]：score=击杀 200+清波 150, kills=2, leaks=0, mutation 空", str(l1))
+	gw.ready_timer = 0.0
+	check(gw.call_next_wave() and gw.wave == 2, "开第 2 波")
+	gw.spawn_queue.clear()
+	var w2 = _make_enemy(gw, "spore", Vector2i(5, 5), {"hp": 1.0, "remaining": 10.0})
+	gw._damage(w2, 100.0, null, false)
+	var w2leak = _make_enemy(gw, "virus", Vector2i(23, 5), {"hp": 100.0, "remaining": 1.0})
+	gw._handle_leak(w2leak)
+	gw.update(0.001)
+	check(int(gw.stats.wave_log.size()) == 2, "清第 2 波再追加 1 条（共 2 条）")
+	var l2: Dictionary = gw.stats.wave_log[1]
+	check(int(l2.wave) == 2 and int(l2.score) == 60 + Data.SCORE_PER_WAVE * 2 and int(l2.kills) == 1 and int(l2.leaks) == 1 and str(l2.mutation) == "", "wave_log[2]：score=击杀 60+清波 300, kills=1, leaks=1, mutation 空", str(l2))
+	gw.ready_timer = 0.0
+	check(gw.call_next_wave() and gw.wave == 3 and gw.wave_mutation == "armored", "开第 3 波（甲壳硬化）")
+	gw.spawn_queue.clear()
+	var w3 = _make_enemy(gw, "virus", Vector2i(5, 5), {"hp": 1.0, "remaining": 10.0})
+	gw._damage(w3, 100.0, null, false)
+	gw.update(0.001)
+	var l3: Dictionary = gw.stats.wave_log[2]
+	check(int(gw.stats.wave_log.size()) == 3 and int(l3.wave) == 3 and str(l3.mutation) == "armored" and int(l3.score) == 100 + Data.SCORE_PER_WAVE * 3 and int(l3.kills) == 1 and int(l3.leaks) == 0, "wave_log[3]：mutation=armored，净增 score=100+450, kills=1, leaks=0", str(l3))
+
+	# 中途失败：为进行中的波补一条 + result 新字段（time/max_combo/wave_log）
+	var gl = _new_game(0, true)
+	gl.ready_timer = 0.0
+	gl.call_next_wave()
+	gl.spawn_queue.clear()
+	_make_enemy(gl, "virus", Vector2i(10, 5), {"hp": 100.0, "remaining": 10.0})
+	gl.update(0.25)
+	check(approx(gl.elapsed_time, 0.25), "战斗中 elapsed_time 累加 0.25")
+	var lk = _make_enemy(gl, "virus", Vector2i(5, 5), {"hp": 1.0, "remaining": 10.0})
+	gl._damage(lk, 100.0, null, false)
+	gl.health = 1
+	var fatal = _make_enemy(gl, "virus", Vector2i(23, 5), {"remaining": 1.0})
+	gl._handle_leak(fatal)
+	check(gl.state == "lost" and int(gl.stats.wave_log.size()) == 1, "中途失败也为进行中的波补 1 条 wave_log")
+	var lf: Dictionary = gl.stats.wave_log[0]
+	check(int(lf.wave) == 1 and int(lf.score) == 100 and int(lf.kills) == 1 and int(lf.leaks) == 1 and str(lf.mutation) == "", "失败波日志：净增 score=100, kills=1, leaks=1", str(lf))
+	check(approx(float(gl.result.time), 0.25) and int(gl.result.max_combo) == 1 and (gl.result.wave_log as Array).size() == 1, "result：time=0.25、max_combo=1、wave_log 含失败波 1 条")
+	gl._finish(false)
+	check(int(gl.stats.wave_log.size()) == 1, "重复 _finish(false) 不重复追加 wave_log")
+	(gl.result.wave_log as Array).clear()
+	check(int(gl.stats.wave_log.size()) == 1, "result.wave_log 是深拷贝，改动不影响 stats.wave_log")
+	# 通关结算 result 字段
+	var gz = _new_game(0, true)
+	gz.gold = 1000000
+	gz.ready_timer = 0.0
+	gz.call_next_wave()
+	gz.spawn_queue.clear()
+	gz.stats.kills = 0
+	gz.health = 1
+	var zfatal = _make_enemy(gz, "virus", Vector2i(23, 5), {"remaining": 1.0})
+	_make_enemy(gz, "virus", Vector2i(5, 5), {"hp": 1.0, "remaining": 10.0})
+	gz._damage(gz.enemies[1], 100.0, null, false)
+	gz.update(0.4)
+	gz._handle_leak(zfatal)
+	check(gz.state == "lost" and gz.result.has("time") and approx(float(gz.result.time), 0.4) and int(gz.result.max_combo) == 1 and (gz.result.wave_log as Array).size() == 1, "失败结算 result 带 time=0.4 / max_combo=1 / wave_log 1 条", str(gz.result.keys()))
+
+	# 无尽最佳波数独立刷新 + 合并写回
+	var pe = _fresh_tmp_path("v4_endless_best")
+	var ge = _new_game(0, false, pe)
+	ge.select_mode("endless")
+	ge.start_game(0)
+	_trigger_lost(ge, 10, 5000)
+	check(ge.result.new_record and ge.result.best_score == 5000 and ge.result.best_wave == 10 and ge.highscores["petri|normal|endless"] == {"score": 5000, "wave": 10, "stars": 1}, "无尽首局：5000 分 / 第 10 波 写入记录", str(ge.highscores))
+	var ge2 = _new_game(0, false, pe)
+	ge2.select_mode("endless")
+	ge2.start_game(0)
+	_trigger_lost(ge2, 14, 4000)
+	check(ge2.result.new_record and ge2.result.best_score == 5000 and ge2.result.best_wave == 14, "无尽：波数更高但分数更低 → 仍算新纪录，best 合并为 5000/14", "best=%d/%d" % [ge2.result.best_score, ge2.result.best_wave])
+	check(ge2.highscores["petri|normal|endless"] == {"score": 5000, "wave": 14, "stars": 1}, "写回条目：score 取 max=5000，wave 取 max=14，stars 沿用上次（本次未刷新分数）", str(ge2.highscores["petri|normal|endless"]))
+	var ge3 = _new_game(0, false, pe)
+	ge3.select_mode("endless")
+	ge3.start_game(0)
+	_trigger_lost(ge3, 16, 6000)
+	check(ge3.result.new_record and ge3.result.best_score == 6000 and ge3.result.best_wave == 16 and ge3.highscores["petri|normal|endless"] == {"score": 6000, "wave": 16, "stars": 2}, "无尽：分数与波数都刷新 → 6000/16/2 星", str(ge3.highscores["petri|normal|endless"]))
+	var ge4 = _new_game(0, false, pe)
+	ge4.select_mode("endless")
+	ge4.start_game(0)
+	_trigger_lost(ge4, 8, 1000)
+	check(not ge4.result.new_record and ge4.result.best_score == 6000 and ge4.result.best_wave == 16 and ge4.highscores["petri|normal|endless"] == {"score": 6000, "wave": 16, "stars": 2}, "无尽：分数与波数都更低 → 不算新纪录，记录不变")
+	var pn = _fresh_tmp_path("v4_normal_best")
+	var gn1 = _new_game(0, false, pn)
+	gn1.start_game(0)
+	_trigger_lost(gn1, 4, 500)
+	var gn2 = _new_game(0, false, pn)
+	gn2.start_game(0)
+	_trigger_lost(gn2, 8, 500)
+	check(not gn2.result.new_record and gn2.result.best_score == 500 and gn2.result.best_wave == 4 and gn2.highscores["petri|normal|normal"] == {"score": 500, "wave": 4, "stars": 1}, "普通模式：同分更高波不算新纪录（只看 score > prev）")
+	var gn3 = _new_game(0, false, pn)
+	gn3.start_game(0)
+	_trigger_lost(gn3, 3, 600)
+	check(gn3.result.new_record and gn3.result.best_score == 600 and gn3.result.best_wave == 4 and gn3.highscores["petri|normal|normal"] == {"score": 600, "wave": 4, "stars": 1}, "普通模式：更高分算新纪录，写回 wave 取 max(3,4)=4", str(gn3.highscores["petri|normal|normal"]))

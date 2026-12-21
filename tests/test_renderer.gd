@@ -25,6 +25,12 @@ class MockGame extends RefCounted:
 	var enemies: Array = []
 	var zones: Array = []
 	var route: Array = []
+	var route_length: float = 0.0
+	var route_base: float = 0.0
+	var route_ratio: float = 1.0
+	var route_gold_bonus: float = 0.0
+	var wave_mutation: String = ""
+	var wave_mutation_info: Dictionary = {}
 	var _next_id: int = 1
 	var enemy_route_idx: Dictionary = {}
 
@@ -160,6 +166,7 @@ class MockGame extends RefCounted:
 			"burn_timer": 0.0, "burn_dps": 0.0,
 			"vulnerable_timer": 0.0, "vulnerable_bonus": 0.0,
 			"enraged": false, "summoned": 0,
+			"mutation": "", "frenzy": false,
 		}
 		for k in overrides.keys():
 			e[k] = overrides[k]
@@ -167,16 +174,21 @@ class MockGame extends RefCounted:
 		enemy_route_idx[eid] = ridx
 		return e
 
-	func _recalc_route() -> void:
-		var entry: Vector2i = map.get("entry", Vector2i(0, 5))
-		var exit_c: Vector2i = map.get("exit", Vector2i(24, 5))
-		var blocked: Array = map.get("blocked", [])
-		var tw_cells: Array = []
-		for t in towers:
-			tw_cells.append(t.cell)
-		var dist := {entry: 0}
+	func _route_cells(entry_c: Vector2i, exit_c: Vector2i, blocked: Array, tw_cells: Array, extra: Vector2i, remove_mode: bool) -> Array:
+		var walls: Array = []
+		for bc in blocked:
+			if bc is Vector2i:
+				walls.append(bc)
+		for tc in tw_cells:
+			if tc is Vector2i:
+				if remove_mode and tc == extra:
+					continue
+				walls.append(tc)
+		if not remove_mode and extra != entry_c and extra != exit_c:
+			walls.append(extra)
+		var dist := {entry_c: 0.0}
 		var prev := {}
-		var open: Array = [entry]
+		var open: Array = [entry_c]
 		while not open.is_empty():
 			var best_i: int = 0
 			var best_d: float = INF
@@ -194,7 +206,7 @@ class MockGame extends RefCounted:
 				var nb: Vector2i = nb_v
 				if not Data.cell_in_bounds(nb):
 					continue
-				if nb != exit_c and (blocked.has(nb) or tw_cells.has(nb)):
+				if nb != exit_c and walls.has(nb):
 					continue
 				var nd: float = best_d + 1.0
 				if not dist.has(nb) or nd < dist[nb]:
@@ -203,17 +215,65 @@ class MockGame extends RefCounted:
 					if not open.has(nb):
 						open.append(nb)
 		var out_r: Array = []
-		if entry == exit_c:
-			out_r.append(entry)
+		if entry_c == exit_c:
+			out_r.append(entry_c)
 		elif prev.has(exit_c):
 			var c: Vector2i = exit_c
-			while c != entry:
+			while c != entry_c:
 				out_r.push_front(c)
 				if not prev.has(c):
 					break
 				c = prev[c]
-			out_r.push_front(entry)
-		route = out_r
+			out_r.push_front(entry_c)
+		return out_r
+
+	func _recalc_route() -> void:
+		var entry: Vector2i = map.get("entry", Vector2i(0, 5))
+		var exit_c: Vector2i = map.get("exit", Vector2i(24, 5))
+		var blocked: Array = map.get("blocked", [])
+		var tw_cells: Array = []
+		for t in towers:
+			tw_cells.append(t.cell)
+		route = _route_cells(entry, exit_c, blocked, tw_cells, Vector2i(-99, -99), false)
+		route_length = float(maxi(route.size() - 1, 0))
+		route_base = Vector2(exit_c - entry).length()
+		route_ratio = route_length / route_base if route_base > 0.0 else 1.0
+		route_gold_bonus = Data.route_gold_bonus_for_ratio(route_ratio)
+
+	# v4 契约：假设在 cell 放塔（remove=false）或拆塔（remove=true）后的路线指标
+	func preview_route_stats(cell: Vector2i, remove: bool = false) -> Dictionary:
+		var zero: Dictionary = {
+			"valid": false, "length": 0.0, "ratio": 0.0, "bonus": 0.0,
+			"delta_length": 0.0, "delta_bonus": 0.0,
+		}
+		if not Data.cell_in_bounds(cell):
+			return zero
+		var entry: Vector2i = map.get("entry", Vector2i(0, 5))
+		var exit_c: Vector2i = map.get("exit", Vector2i(24, 5))
+		var blocked: Array = map.get("blocked", [])
+		var tw_cells: Array = []
+		for t in towers:
+			tw_cells.append(t.cell)
+		if remove:
+			var has_t: bool = false
+			for tc in tw_cells:
+				if tc == cell:
+					has_t = true
+					break
+			if not has_t:
+				return zero
+		elif cell == entry or cell == exit_c or blocked.has(cell) or tw_cells.has(cell):
+			return zero
+		var r: Array = _route_cells(entry, exit_c, blocked, tw_cells, cell, remove)
+		if r.is_empty():
+			return zero
+		var length: float = float(maxi(r.size() - 1, 0))
+		var ratio: float = length / route_base if route_base > 0.0 else 1.0
+		var bonus: float = Data.route_gold_bonus_for_ratio(ratio)
+		return {
+			"valid": true, "length": length, "ratio": ratio, "bonus": bonus,
+			"delta_length": length - route_length, "delta_bonus": bonus - route_gold_bonus,
+		}
 
 	func advance(dt: float) -> void:
 		for t in towers:
@@ -270,16 +330,31 @@ class MockGame extends RefCounted:
 				z.ttl = maxf(0.0, float(z.ttl) - dt)
 
 
-enum Phase { PETRI_MENU, PETRI_PLAY, VESSEL_MENU, VESSEL_PLAY, MARROW_MENU, MARROW_PLAY, LYMPH_MENU, LYMPH_PLAY, DIRTY, ENDED }
+enum Phase { PETRI_MENU, PETRI_PLAY, VESSEL_MENU, VESSEL_PLAY, MARROW_MENU, MARROW_PLAY, LYMPH_MENU, LYMPH_PLAY, DIRTY, ENDED, V4_PLAY }
+
+const V4_START_FRAME := 86
+const V4_END_FRAME := 106
 
 var renderer
 var mock
 var frames: int = 0
 var phase: int = Phase.PETRI_MENU
 var fails: int = 0
+var _last_tick_us: int = 0
+var _perf_sum_ms: float = 0.0
+var _perf_n: int = 0
+var _perf_max_ms: float = 0.0
+var _verbose_perf: bool = false
+
+
+func _check(cond: bool, label: String) -> void:
+	if not cond:
+		fails += 1
+		print("[test] FAIL ", label)
 
 
 func _initialize() -> void:
+	_verbose_perf = OS.has_environment("TEST_RENDERER_VERBOSE")
 	mock = MockGame.new()
 	renderer = RendererScript.new()
 	renderer.game = mock
@@ -523,6 +598,15 @@ func _kill_all_nonboss() -> void:
 
 func _process(delta: float) -> bool:
 	frames += 1
+	var now_us: int = Time.get_ticks_usec()
+	if _last_tick_us > 0 and frames > 5:
+		var ms: float = float(now_us - _last_tick_us) / 1000.0
+		_perf_sum_ms += ms
+		_perf_n += 1
+		_perf_max_ms = maxf(_perf_max_ms, ms)
+		if _verbose_perf and ms > 9.0:
+			print("[test] slow frame=", frames, " ms=%.2f" % ms)
+	_last_tick_us = now_us
 	var r = renderer
 	if mock.state == "fighting" or phase == Phase.PETRI_PLAY or phase == Phase.VESSEL_PLAY or phase == Phase.MARROW_PLAY or phase == Phase.LYMPH_PLAY:
 		mock.advance(delta)
@@ -561,11 +645,18 @@ func _process(delta: float) -> bool:
 		Phase.DIRTY:
 			_dirty_frame()
 		Phase.ENDED:
-			pass
+			if frames == V4_START_FRAME:
+				_start_v4()
+				phase = Phase.V4_PLAY
+		Phase.V4_PLAY:
+			_v4_frame()
 
-	if frames >= 86:
+	if phase == Phase.V4_PLAY and frames >= V4_END_FRAME:
+		_v4_checks()
+		var avg_ms: float = _perf_sum_ms / float(maxi(_perf_n, 1))
+		print("[test] perf avg_ms=%.2f max_ms=%.2f samples=%d" % [avg_ms, _perf_max_ms, _perf_n])
 		print("[test] PASS frames=", frames, " fails=", fails)
-		quit(0)
+		quit(0 if fails == 0 else 1)
 		return true
 	return false
 
@@ -798,3 +889,213 @@ func _dirty_frame() -> void:
 		83:
 			phase = Phase.ENDED
 			renderer._process(0.016)  # 手动推进一次验证安全
+
+
+# ══════════════════════════════════════════════════════════
+# v4 新增覆盖：变异外观（6 种 icon）、frenzy、Boss 转阶段（summon/enrage）、
+# 路线预览（变长 / 变短 / 堵死）+ 各材质击杀/受击碎屑
+# ══════════════════════════════════════════════════════════
+
+func _v4_two_gap_map() -> Dictionary:
+	# 第 12 列是墙，仅第 5、10 行留缺口：直走 24 格；在 (12,5) 放塔迫使绕到第 10 行（34 格）
+	var m: Dictionary = (Data.MAPS[0] as Dictionary).duplicate(true)
+	m["blocked"] = []
+	for r in range(Data.GRID_ROWS):
+		if r != 5 and r != 10:
+			m["blocked"].append(Vector2i(12, r))
+	return m
+
+
+func _v4_single_gap_map() -> Dictionary:
+	# 第 12 列仅第 5 行一个缺口：在 (12,5) 放塔会把路线堵死
+	var m: Dictionary = (Data.MAPS[0] as Dictionary).duplicate(true)
+	m["blocked"] = []
+	for r in range(Data.GRID_ROWS):
+		if r != 5:
+			m["blocked"].append(Vector2i(12, r))
+	return m
+
+
+func _v4_spawn_mutants() -> void:
+	mock.enemies.clear()
+	var specs: Array = [
+		["virus", 2, {"mutation": "armored"}],
+		["bacteria", 4, {"mutation": "insulated"}],
+		["spore", 6, {"mutation": "swift"}],
+		["sprinter", 8, {"mutation": "frenzy", "frenzy": true, "sprint_timer": 1.2}],
+		["shield", 10, {"mutation": "regen", "shield": 40.0, "shield_max": 80.0}],
+		["splitter", 13, {"mutation": "split_boost"}],
+		["spore", 15, {"mutation": "frenzy", "frenzy": true}],
+		["boss", 18, {"mutation": "armored", "hp": 600.0, "shield": 60.0, "shield_max": 120.0}],
+		["boss", 7, {"mutation": "frenzy", "frenzy": true, "enraged": true, "hp": 500.0}],
+	]
+	for sp in specs:
+		var ov: Dictionary = (sp[2] as Dictionary).duplicate()
+		ov["age"] = 0.6
+		mock.add_enemy(str(sp[0]), int(sp[1]), ov)
+	# 飞行敌人也带变异 / 狂化
+	var a1: Dictionary = mock.add_enemy("aerosol", 0, {"pos": Data.cell_center(Vector2i(5, 2)), "mutation": "insulated", "age": 0.6})
+	var ph: Dictionary = mock.add_enemy("phage", 0, {"pos": Data.cell_center(Vector2i(8, 8)), "mutation": "swift", "frenzy": true, "age": 0.6})
+	for e in [a1, ph]:
+		e.cell = Data.pos_to_cell(e.pos)
+		e.target_cell = mock.map.get("exit", Vector2i(24, 5))
+
+
+func _start_v4() -> void:
+	var r = renderer
+	r.on_event("restart", {})
+	mock.towers.clear()
+	mock.zones.clear()
+	mock.map = _v4_two_gap_map()
+	mock._recalc_route()
+	mock.state = "ready"
+	mock.wave = 7
+	mock.gold = 999
+	mock.health = 20
+	mock.wave_mutation = "armored"
+	mock.wave_mutation_info = Data.mutation_def("armored")
+	r.hover_enabled = false
+	r.selected_tower = {}
+	r.mouse_pos = Vector2(420, 250)
+	_v4_spawn_mutants()
+
+
+func _v4_frame() -> void:
+	var r = renderer
+	var f: int = frames - V4_START_FRAME
+	match f:
+		1:
+			# 路线预览：变长（放塔到缺口 → 绕行，绿/金）
+			mock.state = "ready"
+			r.hover_enabled = true
+			r.selected_tower = {}
+			r.build_type = "nk"
+			r.mouse_pos = Data.cell_center(Vector2i(12, 5))
+			var st: Dictionary = mock.preview_route_stats(Vector2i(12, 5), false)
+			_check(bool(st.get("valid", false)) and float(st.get("delta_length", 0.0)) > 9.0 and float(st.get("delta_bonus", 0.0)) > 0.05, "preview longer calc")
+		2:
+			# 上一帧绘制后：渲染器读到了变长统计
+			_check(not r._preview_stats.is_empty() and bool(r._preview_stats.get("valid", false)) and float(r._preview_stats.get("delta_length", 0.0)) > 9.0, "preview longer drawn")
+		3:
+			# 路线预览：变短（选中 (12,5) 的塔并悬停其格子 → remove=true 拆塔预览，偏红）
+			var tw: Dictionary = mock.add_tower("neutrophil", Vector2i(12, 5), "", 1)
+			r.selected_tower = tw
+			r.hover_enabled = false
+			r.mouse_pos = Data.cell_center(Vector2i(12, 5))
+			var st2: Dictionary = mock.preview_route_stats(Vector2i(12, 5), true)
+			_check(bool(st2.get("valid", false)) and float(st2.get("delta_length", 0.0)) < -9.0 and float(st2.get("delta_bonus", 0.0)) < -0.05, "preview shorter calc")
+		4:
+			_check(not r._preview_stats.is_empty() and bool(r._preview_stats.get("valid", false)) and float(r._preview_stats.get("delta_length", 0.0)) < -9.0, "preview shorter drawn")
+		5:
+			# 路线预览：堵死（仅一个缺口，在缺口放塔 → valid=false 红色）
+			mock.towers.clear()
+			mock.map = _v4_single_gap_map()
+			mock._recalc_route()
+			r.selected_tower = {}
+			r.hover_enabled = true
+			r.build_type = "neutrophil"
+			r.mouse_pos = Data.cell_center(Vector2i(12, 5))
+			var st3: Dictionary = mock.preview_route_stats(Vector2i(12, 5), false)
+			_check(not bool(st3.get("valid", true)), "preview blocked calc")
+		6:
+			_check(not r._preview_stats.is_empty() and not bool(r._preview_stats.get("valid", true)), "preview blocked drawn")
+		7:
+			# 恢复双缺口地图 + 变异敌人，触发 Boss 召唤转阶段（预警圈 + 压暗 + 扭曲）
+			mock.towers.clear()
+			mock.map = _v4_two_gap_map()
+			mock._recalc_route()
+			mock.state = "fighting"
+			mock.wave_mutation = "frenzy"
+			mock.wave_mutation_info = Data.mutation_def("frenzy")
+			r.hover_enabled = false
+			r.selected_tower = {}
+			_v4_spawn_mutants()
+			var bpos: Vector2 = mock.enemies[7].pos
+			r.on_event("wave_start", {"wave": 8, "mutation": "frenzy"})
+			r.on_event("boss_skill", {"skill": "summon", "pos": bpos, "kind": "spore"})
+		8:
+			# 预警圈前摇中
+			pass
+		9:
+			# Boss 狂暴转阶段（全屏压暗/暗角 + 扭曲冲击波）
+			var bpos2: Vector2 = mock.enemies[7].pos
+			r.on_event("boss_skill", {"skill": "enrage", "pos": bpos2})
+		10:
+			# 受击残影：按敌人材质逐个打击
+			for i in range(mock.enemies.size()):
+				var e: Dictionary = mock.enemies[i]
+				if not e.has("kind") or not e.has("pos"):
+					continue
+				var kd: Dictionary = Data.ENEMIES.get(str(e.kind), {})
+				r.on_event("hit", {"pos": e.pos, "amount": 12.0 + float(i) * 3.0, "color": kd.get("color", Color(1.0, 0.9, 0.8))})
+			if mock.enemies.size() > 4:
+				r.on_event("shield_break", {"pos": mock.enemies[4].pos})
+			if mock.enemies.size() > 5:
+				r.on_event("split", {"pos": mock.enemies[5].pos, "kind": "spore"})
+		11:
+			# 击杀非 Boss：各材质差异化碎屑
+			for i in range(mock.enemies.size() - 1, -1, -1):
+				var e: Dictionary = mock.enemies[i]
+				if not e.has("kind") or str(e.kind) == "boss":
+					continue
+				r.on_event("kill", {"pos": e.pos, "kind": e.kind, "reward": int(e.get("reward", 0))})
+				mock.enemies.remove_at(i)
+		12:
+			# 击杀 Boss：大爆裂（晶体碎片 + 火屑）
+			for i in range(mock.enemies.size() - 1, -1, -1):
+				var e: Dictionary = mock.enemies[i]
+				if not e.has("kind"):
+					continue
+				r.on_event("kill", {"pos": e.pos, "kind": "boss", "reward": 90})
+				mock.enemies.remove_at(i)
+		13:
+			# 再刷一轮变异敌人（wave_mutation 换 swift），渲染各变异帧
+			mock.wave_mutation = "swift"
+			mock.wave_mutation_info = Data.mutation_def("swift")
+			_v4_spawn_mutants()
+			r.on_event("wave_start", {"wave": 9, "mutation": "swift"})
+		14:
+			# 让狂化脉冲/怒气残影与变异外环动画再走一帧
+			pass
+		15:
+			# 再次召唤转阶段并叠加受击特效
+			var bpos3: Vector2 = mock.enemies[7].pos
+			r.on_event("boss_skill", {"skill": "summon", "pos": bpos3, "kind": "bacteria"})
+			r.on_event("hit", {"pos": mock.enemies[2].pos, "amount": 26.0, "color": Data.TOWERS["nk"].color})
+		16:
+			pass
+		17:
+			# 狂化杂兵击杀 + Boss 狂暴
+			var bpos4: Vector2 = mock.enemies[7].pos
+			r.on_event("boss_skill", {"skill": "enrage", "pos": bpos4})
+			for i in range(mock.enemies.size() - 1, -1, -1):
+				var e: Dictionary = mock.enemies[i]
+				if not e.has("kind") or str(e.kind) == "boss":
+					continue
+				if bool(e.get("frenzy", false)):
+					r.on_event("kill", {"pos": e.pos, "kind": e.kind, "reward": int(e.get("reward", 0))})
+					mock.enemies.remove_at(i)
+		18:
+			# 击杀冷却/特效衰减帧
+			pass
+		19:
+			pass
+
+
+func _v4_checks() -> void:
+	var f_long: String = renderer._format_preview_stats({"valid": true, "delta_length": 3.2, "delta_bonus": 0.08})
+	_check(f_long == "路线 +3.2 格 · 击杀金币 +8%", "format longer: " + f_long)
+	var f_short: String = renderer._format_preview_stats({"valid": true, "delta_length": -2.0, "delta_bonus": -0.05})
+	_check(f_short == "路线 -2 格 · 金币加成 -5%", "format shorter: " + f_short)
+	var f_block: String = renderer._format_preview_stats({"valid": false})
+	_check(f_block == "路线将堵死", "format blocked: " + f_block)
+	var c_long: Color = renderer._preview_stats_color({"valid": true, "delta_length": 3.2, "delta_bonus": 0.08})
+	var c_short: Color = renderer._preview_stats_color({"valid": true, "delta_length": -2.0, "delta_bonus": -0.05})
+	var c_block: Color = renderer._preview_stats_color({"valid": false})
+	_check(c_long.g > c_long.r, "longer preview green-ish")
+	_check(c_short.r > c_short.g, "shorter preview red-ish")
+	_check(c_block.r > c_block.g, "blocked preview red")
+	for key in ["armored", "insulated", "swift", "frenzy", "regen", "split_boost"]:
+		var md: Dictionary = Data.mutation_def(key)
+		_check(not md.is_empty() and str(md.get("icon", "")) != "" and md.has("color"), "mutation def " + key)
+	_check(not renderer._preview_stats.is_empty(), "preview stats captured during render")

@@ -1,7 +1,7 @@
 extends Node2D
 ## 细胞阵地 —— 主协调器：串联玩法核心(game)、渲染(renderer)、界面(ui)、音频(audio)。
 ## 操作：1-6 选塔，左键空地放置 / 点击已放塔查看，右键取消选中，空格召唤下一波，
-## P/Esc 暂停，F 切换倍速，M 静音，R 结算后重开。
+## P/Esc 暂停，F 切换倍速，M 静音，U 升级选中塔 / S 出售选中塔，R 结算后重开。
 
 const Data := preload("res://scripts/data.gd")
 const GameCoreScript := preload("res://scripts/game.gd")
@@ -27,9 +27,14 @@ func _ready() -> void:
 	game.sfx.connect(Callable(audio, "play"))
 	game.event.connect(Callable(renderer, "on_event"))
 	game.event.connect(Callable(ui, "on_event"))
+	# v4：UI 顶栏的静音按钮点击后发 mute_requested 信号，由这里转给音频模块
+	if ui.has_signal("mute_requested"):
+		ui.connect("mute_requested", Callable(audio, "toggle_mute"))
 
 func _process(delta: float) -> void:
 	game.update(delta)
+	# v4：把静音状态同步给 UI（W3 在 ui.gd 定义 muted 字段；M 键或点击按钮切换后按钮显示同步）
+	ui.set("muted", audio.muted)
 	var mouse := get_global_mouse_position()
 	var in_game: bool = game.state == "ready" or game.state == "fighting"
 	renderer.build_type = ui.selected_build_type
@@ -82,6 +87,14 @@ func _handle_key(keycode: int) -> void:
 				ui.cycle_speed()
 		KEY_M:
 			audio.toggle_mute()
+		KEY_U:
+			# v4：选中塔快捷升级（Lv.1→第一条分支，Lv.2→沿当前分支升 Lv.3），由 ui.gd 实现
+			if _in_game() and not game.paused and not ui.selected_tower.is_empty() and ui.has_method("handle_key_upgrade"):
+				ui.handle_key_upgrade()
+		KEY_S:
+			# v4：选中塔快捷出售，由 ui.gd 实现
+			if _in_game() and not game.paused and not ui.selected_tower.is_empty() and ui.has_method("handle_key_sell"):
+				ui.handle_key_sell()
 		KEY_R:
 			if game.state == "won" or game.state == "lost":
 				ui.request_restart()

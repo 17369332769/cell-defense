@@ -50,6 +50,23 @@ var _pulse_col: Color = Color(0.35, 0.85, 0.95)
 var _won_t: float = 0.0
 var _fx_seq: int = 0
 
+# v4：Boss 转阶段演出 / 召唤前摇预警 / 路线预览统计
+var _telegraphs: Array = []        # 召唤落地前摇标记 {pos, r, t, dur, col}
+var _boss_fx_t: float = 0.0        # 全屏压暗 + 扭曲余时
+var _boss_fx_dur: float = 0.5
+var _boss_fx_kind: String = ""
+var _boss_fx_pos: Vector2 = Vector2.ZERO
+var _boss_fx_col: Color = Color(1.0, 0.42, 0.28)
+var _warp_t: float = 0.0
+var _warp_dur: float = 0.5
+var _warp_pos: Vector2 = Vector2.ZERO
+var _warp_col: Color = Color(1.0, 0.42, 0.28)
+var _preview_stats: Dictionary = {}
+var _preview_valid: bool = false
+var _preview_route: Array = []
+
+const AURA_BREATH_SPEED := 2.6
+
 
 func _ready() -> void:
 	_ensure_init()
@@ -246,6 +263,15 @@ func _process(delta: float) -> void:
 		if rt >= float(rg["dur"]):
 			_rings.remove_at(i)
 
+	# 召唤前摇预警圈 / Boss 转阶段计时
+	for i in range(_telegraphs.size() - 1, -1, -1):
+		var tg: Dictionary = _telegraphs[i]
+		var tt: float = float(tg["t"]) + dt
+		if tt >= float(tg["dur"]):
+			_telegraphs.remove_at(i)
+			continue
+		tg["t"] = tt
+
 	# 飘字
 	for i in range(_floaters.size() - 1, -1, -1):
 		var f: Dictionary = _floaters[i]
@@ -285,6 +311,10 @@ func _process(delta: float) -> void:
 		_pulse_t = maxf(0.0, _pulse_t - dt)
 	if _won_t > 0.0:
 		_won_t = maxf(0.0, _won_t - dt)
+	if _boss_fx_t > 0.0:
+		_boss_fx_t = maxf(0.0, _boss_fx_t - dt)
+	if _warp_t > 0.0:
+		_warp_t = maxf(0.0, _warp_t - dt)
 	queue_redraw()
 
 
@@ -332,7 +362,7 @@ func on_event(kind: String, data: Dictionary) -> void:
 			var big: bool = amount >= 40.0
 			var c: Color = col.lerp(Color(1.0, 1.0, 1.0), 0.35)
 			_add_floater(pos + Vector2(randf_range(-7.0, 7.0), -6.0), txt, c, 22 if big else 16, 0.62, -36.0, randf_range(-10.0, 10.0))
-			_spawn_burst(pos, c, 2, 30.0, 90.0, 1.0, 2.2, 0.12, 0.24, true, 0.0, 2.0)
+			_hit_feedback(pos, c)
 		"kill":
 			_event_kill(data)
 		"leak":
@@ -532,6 +562,62 @@ func _event_shot(data: Dictionary) -> void:
 	_spawn_burst(from, muzzle_col.lightened(0.25), 2, 30.0, 90.0, 1.0, 2.2, 0.12, 0.22, false, 0.0, 2.0)
 
 
+func _nearest_enemy_kind(pos: Vector2) -> String:
+	if game == null:
+		return ""
+	var en = game.get("enemies")
+	if not (en is Array):
+		return ""
+	var best_d: float = 900.0
+	var best_kind: String = ""
+	for e in en:
+		if not (e is Dictionary):
+			continue
+		var ep = e.get("pos", null)
+		if not (ep is Vector2):
+			continue
+		var d: float = pos.distance_squared_to(ep)
+		var rr: float = float(e.get("radius", 12.0)) + 14.0
+		if d <= rr * rr and d < best_d:
+			best_d = d
+			best_kind = str(e.get("kind", ""))
+	return best_kind
+
+
+func _debris_shape_for_kind(kind_name: String) -> String:
+	match kind_name:
+		"virus", "shield", "phage", "boss":
+			return "shard"
+		"bacteria", "splitter":
+			return "glob"
+		"spore", "aerosol":
+			return "dust"
+		"sprinter":
+			return "drop"
+		_:
+			return ""
+
+
+# 受击残影：按材料喷 2-3 颗与击杀同材质的碎屑（轻量，避免每击都放通用爆炸）
+func _hit_feedback(pos: Vector2, c: Color) -> void:
+	var kind_name: String = _nearest_enemy_kind(pos)
+	match kind_name:
+		"virus", "phage":
+			_spawn_burst(pos, c, 3, 40.0, 120.0, 1.4, 2.4, 0.14, 0.28, false, 30.0, 2.0, "shard")
+		"shield":
+			_spawn_burst(pos, Color(0.74, 0.95, 1.0, c.a), 3, 45.0, 130.0, 1.6, 2.6, 0.16, 0.30, false, 24.0, 2.0, "shard")
+		"bacteria", "splitter":
+			_spawn_burst(pos, c, 3, 30.0, 95.0, 1.6, 2.8, 0.18, 0.34, false, 90.0, 2.2, "glob")
+		"spore", "aerosol":
+			_spawn_burst(pos, c, 3, 18.0, 65.0, 1.6, 2.8, 0.24, 0.42, false, -12.0, 1.6, "dust")
+		"sprinter":
+			_spawn_burst(pos, c, 2, 50.0, 140.0, 1.2, 2.2, 0.12, 0.24, true, 0.0, 2.2)
+		"boss":
+			_spawn_burst(pos, c, 3, 50.0, 150.0, 1.8, 3.0, 0.16, 0.32, false, 20.0, 1.8, "shard")
+		_:
+			_spawn_burst(pos, c, 2, 30.0, 90.0, 1.0, 2.2, 0.12, 0.24, true, 0.0, 2.0)
+
+
 func _event_kill(data: Dictionary) -> void:
 	var pos: Vector2 = data.get("pos", Vector2.ZERO)
 	var kind_name: String = str(data.get("kind", "virus"))
@@ -548,31 +634,85 @@ func _event_kill(data: Dictionary) -> void:
 	var is_boss: bool = kind_name == "boss" or bool(def.get("is_boss", false))
 	var rad: float = float(def.get("radius", 12.0))
 	if is_boss:
-		# 首领击破：大型多环爆炸 + 金红碎片 + 强震屏 + 大字
+		# 首领击破：大型多环爆炸 + 晶体碎片 + 火屑 + 强震屏 + 大字
 		_add_shake(9.0, 0.42)
 		_add_ring(pos, 10.0, 64.0, col, 0.50, 6.0, "ring")
 		_add_ring(pos, 14.0, 104.0, col, 0.68, 5.0, "ring")
 		_add_ring(pos, 8.0, 84.0, accent, 0.52, 3.6, "ring")
 		_add_ring(pos, 6.0, 56.0, Color(1.0, 0.92, 0.65), 0.36, 4.0, "fill")
-		_spawn_burst(pos, col, 34, 80.0, 300.0, 2.2, 5.6, 0.40, 0.95, true, 40.0, 1.8)
-		_spawn_burst(pos, accent, 22, 60.0, 230.0, 2.0, 5.0, 0.45, 1.05, false, 30.0, 1.6)
-		_spawn_burst(pos, Color(1.0, 0.95, 0.80), 12, 50.0, 190.0, 1.8, 3.4, 0.25, 0.55, true, 0.0, 2.0)
+		_spawn_burst(pos, col, 16, 70.0, 260.0, 2.0, 5.0, 0.45, 1.0, true, 40.0, 1.8)
+		_spawn_burst(pos, accent, 18, 60.0, 230.0, 2.0, 4.4, 0.50, 1.10, false, 30.0, 1.6, "shard")
+		_spawn_burst(pos, Color(1.0, 0.70, 0.34), 14, 40.0, 180.0, 1.6, 3.4, 0.35, 0.75, false, -30.0, 1.4, "dust")
+		_spawn_burst(pos, Color(1.0, 0.95, 0.80), 10, 50.0, 190.0, 1.8, 3.4, 0.25, 0.55, true, 0.0, 2.0)
 		_add_floater(pos + Vector2(0.0, -26.0), "首领击破  +%d 金" % reward, PALETTE.gold, 24, 1.5, -30.0, 0.0)
-	else:
-		_spawn_burst(pos, col, 14, 45.0, 185.0, 1.6, 4.0, 0.28, 0.60, true, 40.0, 2.0)
-		_spawn_burst(pos, accent, 7, 30.0, 130.0, 1.2, 3.0, 0.22, 0.50, false, 30.0, 2.0)
-		_add_ring(pos, 6.0, rad * 2.5, col, 0.32, 3.0, "ring")
-		_add_ring(pos, 3.0, rad * 1.6, accent, 0.24, 2.0, "fill")
-		if kind_name == "splitter":
+		return
+
+	match kind_name:
+		"virus":
+			# 病毒：尖刺碎片炸开 + 少量拖尾
+			_spawn_burst(pos, accent, 10, 60.0, 210.0, 1.8, 3.4, 0.28, 0.58, false, 60.0, 1.9, "shard")
+			_spawn_burst(pos, col, 6, 45.0, 170.0, 1.4, 2.8, 0.24, 0.48, true, 30.0, 2.0)
+			_add_ring(pos, 6.0, rad * 2.3, col, 0.28, 2.6, "ring")
+		"bacteria":
+			# 细菌：黏液滴四溅（较重、带下坠）
+			_spawn_burst(pos, col, 11, 40.0, 150.0, 1.8, 3.8, 0.32, 0.62, false, 150.0, 2.2, "glob")
+			_spawn_burst(pos, accent, 5, 30.0, 110.0, 1.4, 2.6, 0.26, 0.50, false, 120.0, 2.0, "drop")
+			_add_ring(pos, 6.0, rad * 2.0, col, 0.26, 2.4, "split")
+		"spore":
+			# 孢子：轻粉尘雾团，缓慢扩散
+			_spawn_burst(pos, col.lightened(0.15), 12, 14.0, 70.0, 2.4, 4.2, 0.40, 0.85, false, -16.0, 1.4, "dust")
+			_spawn_burst(pos, accent, 6, 10.0, 50.0, 1.6, 3.0, 0.35, 0.70, false, -22.0, 1.2, "dust")
+			_add_ring(pos, 4.0, rad * 1.9, accent, 0.26, 1.8, "ring")
+		"sprinter":
+			# 冲刺体：向前拉长的液滴 + 速度拖尾
+			_spawn_burst(pos, col, 9, 70.0, 220.0, 1.6, 3.0, 0.18, 0.36, true, 0.0, 2.4)
+			_spawn_burst(pos, accent, 5, 40.0, 130.0, 1.4, 2.4, 0.20, 0.38, false, 60.0, 2.0, "drop")
+			_add_ring(pos, 5.0, rad * 2.1, col, 0.24, 2.2, "ring")
+		"shield":
+			# 护盾：玻璃六边形碎片（青白晶体）
+			_spawn_burst(pos, Color(0.72, 0.95, 1.0), 13, 70.0, 230.0, 1.8, 3.6, 0.34, 0.68, false, 70.0, 1.8, "shard")
+			_spawn_burst(pos, Color(0.92, 0.99, 1.0), 5, 40.0, 140.0, 1.4, 2.4, 0.22, 0.42, true, 20.0, 2.0)
+			_add_ring(pos, 6.0, 34.0, Color(0.45, 0.88, 1.0), 0.32, 3.0, "shield")
+		"splitter":
+			# 分裂菌：浓稠浆液团 + 分裂双环
+			_spawn_burst(pos, col, 12, 35.0, 140.0, 2.0, 4.0, 0.34, 0.68, false, 110.0, 2.0, "glob")
+			_spawn_burst(pos, accent, 6, 25.0, 100.0, 1.4, 2.8, 0.28, 0.52, false, 80.0, 2.0, "drop")
 			_add_ring(pos + Vector2(-7.0, -1.5), 4.0, 26.0, col, 0.38, 2.6, "split")
 			_add_ring(pos + Vector2(7.0, 1.5), 4.0, 24.0, accent, 0.34, 2.2, "split")
-		elif kind_name == "shield":
-			_add_ring(pos, 6.0, 32.0, Color(0.45, 0.88, 1.0), 0.32, 3.0, "shield")
-		elif kind_name == "aerosol":
-			_add_ring(pos, 4.0, 22.0, col, 0.26, 2.0, "ring")
-		elif kind_name == "phage":
+		"aerosol":
+			# 气溶胶：水雾粉尘 + 小液滴
+			_spawn_burst(pos, col.lightened(0.2), 10, 18.0, 85.0, 2.2, 4.0, 0.36, 0.75, false, -24.0, 1.3, "dust")
+			_spawn_burst(pos, accent, 4, 35.0, 110.0, 1.4, 2.6, 0.26, 0.48, false, 50.0, 1.8, "drop")
+			_add_ring(pos, 4.0, rad * 2.0, col, 0.26, 2.0, "ring")
+		"phage":
+			# 噬菌体：晶体晶壳碎片 + 少量尾丝感拖尾
+			_spawn_burst(pos, accent, 9, 60.0, 200.0, 1.8, 3.4, 0.28, 0.56, false, 40.0, 1.8, "shard")
+			_spawn_burst(pos, col, 5, 40.0, 150.0, 1.4, 2.6, 0.20, 0.40, true, 10.0, 2.0)
 			_add_ring(pos, 5.0, 28.0, col, 0.30, 2.4, "ring")
-		_add_floater(pos + Vector2(0.0, -14.0), "+%d" % reward, PALETTE.gold, 15, 0.75, -34.0, 0.0)
+		_:
+			# 未知/兜底：轻量碎屑（不再用大通用爆炸）
+			_spawn_burst(pos, col, 8, 45.0, 160.0, 1.6, 3.2, 0.26, 0.52, false, 40.0, 2.0, _debris_shape_for_kind(kind_name))
+			_spawn_burst(pos, accent, 4, 30.0, 110.0, 1.2, 2.4, 0.22, 0.42, false, 20.0, 2.0)
+			_add_ring(pos, 5.0, rad * 2.0, col, 0.28, 2.4, "ring")
+	_add_floater(pos + Vector2(0.0, -14.0), "+%d" % reward, PALETTE.gold, 15, 0.75, -34.0, 0.0)
+
+
+func _add_telegraph(pos: Vector2, radius: float, dur: float, col: Color) -> void:
+	if _telegraphs.size() >= 16:
+		_telegraphs.pop_front()
+	_telegraphs.append({"pos": pos, "r": maxf(radius, 10.0), "t": 0.0, "dur": maxf(dur, 0.2), "col": col})
+
+
+func _start_boss_fx(kind: String, pos: Vector2, col: Color, dim_dur: float, warp_dur: float) -> void:
+	_boss_fx_kind = kind
+	_boss_fx_pos = pos
+	_boss_fx_col = col
+	_boss_fx_dur = maxf(dim_dur, 0.05)
+	_boss_fx_t = _boss_fx_dur
+	_warp_dur = maxf(warp_dur, 0.05)
+	_warp_t = _warp_dur
+	_warp_pos = pos
+	_warp_col = col
 
 
 func _event_boss_skill(data: Dictionary) -> void:
@@ -582,19 +722,29 @@ func _event_boss_skill(data: Dictionary) -> void:
 		pos = _exit_center(_get_map())
 	match skill:
 		"summon":
-			_add_ring(pos, 10.0, 76.0, Color(1.0, 0.44, 0.24), 0.62, 5.0, "ring")
+			# 打召唤：全屏轻压暗 + 落点前摇预警圈（0.65 秒）+ 能量聚拢
+			var scol := Color(1.0, 0.52, 0.26)
+			_start_boss_fx("summon", pos, scol, 0.42, 0.50)
+			_add_telegraph(pos, 64.0, 0.65, scol)
+			for k in range(3):
+				var ang: float = _time * 0.6 + float(k) * TAU / 3.0
+				_add_telegraph(pos + Vector2(cos(ang), sin(ang)) * 48.0, 17.0, 0.65, Color(1.0, 0.78, 0.42))
+			_add_ring(pos, 10.0, 76.0, scol, 0.62, 5.0, "ring")
 			_add_ring(pos, 6.0, 52.0, Color(1.0, 0.76, 0.36), 0.46, 3.2, "ring")
-			_add_ring(pos, 4.0, 34.0, Color(1.0, 0.86, 0.55), 0.30, 3.0, "fill")
-			_spawn_burst(pos, Color(1.0, 0.50, 0.25), 22, 50.0, 200.0, 2.0, 4.4, 0.35, 0.75, true, 30.0, 1.8)
-			_spawn_burst(pos, Color(1.0, 0.85, 0.45), 10, 30.0, 120.0, 1.6, 3.2, 0.30, 0.65, false, 10.0, 1.6)
+			_spawn_burst(pos, scol, 14, 40.0, 160.0, 1.8, 3.8, 0.32, 0.68, true, 30.0, 1.8)
+			_spawn_burst(pos, Color(1.0, 0.85, 0.45), 7, 25.0, 100.0, 1.5, 2.8, 0.28, 0.58, false, 10.0, 1.6, "shard")
 		"enrage":
-			_add_ring(pos, 14.0, 126.0, Color(1.0, 0.24, 0.22), 0.58, 6.5, "ring")
+			var ecol := Color(1.0, 0.28, 0.24)
+			# 狂暴：更强全屏压暗/暗角脉冲 + 扭曲冲击波 + 残影感
+			_start_boss_fx("enrage", pos, ecol, 0.55, 0.62)
+			_add_ring(pos, 14.0, 126.0, ecol, 0.58, 6.5, "ring")
 			_add_ring(pos, 8.0, 80.0, Color(1.0, 0.52, 0.26), 0.44, 3.8, "ring")
 			_add_ring(pos, 6.0, 56.0, Color(1.0, 0.82, 0.45), 0.32, 3.4, "fill")
+			_add_ring(pos, 22.0, 170.0, ecol, 0.62, 3.0, "warp")
 			_add_shake(7.5, 0.34)
 			_alarm_t = maxf(_alarm_t, 0.65)
-			_spawn_burst(pos, Color(1.0, 0.32, 0.24), 28, 60.0, 250.0, 2.0, 4.8, 0.30, 0.68, true, 40.0, 1.8)
-			_spawn_burst(pos, Color(1.0, 0.62, 0.30), 12, 30.0, 140.0, 1.6, 3.2, 0.30, 0.62, false, 20.0, 1.8)
+			_spawn_burst(pos, ecol, 18, 60.0, 240.0, 2.0, 4.6, 0.30, 0.68, true, 40.0, 1.8)
+			_spawn_burst(pos, Color(1.0, 0.62, 0.30), 9, 30.0, 140.0, 1.6, 3.2, 0.30, 0.62, false, 20.0, 1.8, "shard")
 		_:
 			pass
 
@@ -615,6 +765,13 @@ func _reset_fx() -> void:
 	_pulse_t = 0.0
 	_won_t = 0.0
 	_fx_seq = 0
+	_telegraphs.clear()
+	_boss_fx_t = 0.0
+	_boss_fx_kind = ""
+	_warp_t = 0.0
+	_preview_stats = {}
+	_preview_valid = false
+	_preview_route.clear()
 
 
 func _add_shake(amp: float, dur: float) -> void:
@@ -643,7 +800,7 @@ func _add_floater(pos: Vector2, text: String, col: Color, size: int = 16, dur: f
 	})
 
 
-func _spawn_burst(pos: Vector2, col: Color, count: int, spd_min: float, spd_max: float, size_min: float, size_max: float, life_min: float, life_max: float, streak: bool = false, gravity: float = 0.0, damp: float = 2.0) -> void:
+func _spawn_burst(pos: Vector2, col: Color, count: int, spd_min: float, spd_max: float, size_min: float, size_max: float, life_min: float, life_max: float, streak: bool = false, gravity: float = 0.0, damp: float = 2.0, shape: String = "") -> void:
 	if col.a <= 0.0:
 		col.a = 1.0
 	for _i in range(count):
@@ -657,7 +814,7 @@ func _spawn_burst(pos: Vector2, col: Color, count: int, spd_min: float, spd_max:
 			"v": Vector2(cos(ang), sin(ang)) * spd,
 			"life": lf, "max": lf,
 			"size": randf_range(size_min, size_max),
-			"col": col, "grav": gravity, "damp": damp, "streak": streak,
+			"col": col, "grav": gravity, "damp": damp, "streak": streak, "shape": shape,
 		})
 
 
@@ -760,6 +917,7 @@ func _draw() -> void:
 	_draw_blocked(map, str(theme.get("rock", "agar")), accent)
 	_draw_route(accent)
 	_draw_zones()
+	_draw_telegraphs()
 	_draw_entry(map)
 	_draw_organ(map)
 	_draw_towers(state)
@@ -1198,6 +1356,61 @@ func _draw_route(accent: Color) -> void:
 		var ac := Color(line_col.r, line_col.g, line_col.b, 0.46)
 		draw_line(p - dir * 3.5 + perp * 5.5, tip, ac, 2.2, true)
 		draw_line(p - dir * 3.5 - perp * 5.5, tip, ac, 2.2, true)
+	# v4：路线金币加成淡化标注（仅战斗中，轻量不挡路线）
+	if game != null:
+		var gb = game.get("route_gold_bonus")
+		var st = game.get("state")
+		if gb != null and str(st) == "fighting" and float(gb) > 0.004:
+			var bonus: float = clampf(float(gb), 0.0, Data.ROUTE_BONUS_MAX)
+			var gcol := Color(1.0, 0.84, 0.40)
+			draw_polyline(pts, Color(gcol.r, gcol.g, gcol.b, 0.035 + 0.045 * bonus / maxf(Data.ROUTE_BONUS_MAX, 0.001)), 13.0, true)
+			if _font != null:
+				var rl = game.get("route_length")
+				var txt: String = "金币 +%d%%" % int(round(bonus * 100.0))
+				if rl != null and float(rl) > 0.0:
+					txt = "路线 %.0f 格 · %s" % [float(rl), txt]
+				var fs: int = 12
+				var tw: float = _font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+				var mid_i: int = clampi(n / 2, 0, n - 1)
+				var lp: Vector2 = pts[mid_i] + Vector2(-tw * 0.5, -16.0)
+				lp.x = clampf(lp.x, 8.0, VIEW_W - tw - 8.0)
+				lp.y = clampf(lp.y, Data.FIELD_TOP + 14.0, Data.FIELD_BOTTOM - 8.0)
+				draw_string(_font, lp + Vector2(1.2, 1.4), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.0, 0.01, 0.03, 0.45))
+				draw_string(_font, lp, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(gcol.r, gcol.g, gcol.b, 0.42))
+
+
+func _draw_telegraphs() -> void:
+	if _telegraphs.is_empty():
+		return
+	for tg in _telegraphs:
+		var pos: Vector2 = tg["pos"]
+		var rad: float = float(tg["r"])
+		var dur: float = maxf(float(tg["dur"]), 0.05)
+		var k: float = clampf(float(tg["t"]) / dur, 0.0, 1.0)
+		var col: Color = tg["col"]
+		var pulse: float = 0.55 + 0.45 * sin(k * TAU * 2.0)
+		# 地盘预警范围（暗底 + 低透明度填充 + 脉动外圈）
+		draw_circle(pos, rad, Color(0.03, 0.01, 0.01, 0.22 + 0.14 * k))
+		draw_circle(pos, rad, Color(col.r, col.g, col.b, 0.08 + 0.12 * k))
+		draw_arc(pos, rad, 0.0, TAU, 40, Color(col.r, col.g, col.b, 0.66 + 0.32 * pulse), 3.2, true)
+		draw_arc(pos, rad - 3.0, 0.0, TAU, 36, Color(1.0, 0.90, 0.68, 0.28 * pulse), 1.4, true)
+		# 收缩的落点瞄准环（越接近落地越小越亮）
+		var in_r: float = rad * (1.0 - 0.74 * k)
+		draw_arc(pos, maxf(in_r, 5.0), 0.0, TAU, 28, Color(1.0, 0.92, 0.72, 0.40 + 0.55 * k), 2.4, true)
+		# 四向刻度准星
+		for i in range(4):
+			var a: float = float(i) * PI * 0.5 + PI * 0.25
+			var dv := Vector2(cos(a), sin(a))
+			draw_line(pos + dv * rad * 0.72, pos + dv * rad * 1.14, Color(col.r, col.g, col.b, 0.86), 2.6, true)
+		# 落点中心符（十字 + 圆点，前摇越满越亮）
+		var cs: float = 5.0 + 3.0 * k
+		draw_line(pos + Vector2(-cs, 0.0), pos + Vector2(cs, 0.0), Color(1.0, 0.92, 0.72, 0.92), 2.6, true)
+		draw_line(pos + Vector2(0.0, -cs), pos + Vector2(0.0, cs), Color(1.0, 0.92, 0.72, 0.92), 2.6, true)
+		draw_circle(pos, 2.4 + 2.0 * k, Color(1.0, 0.90, 0.62, 0.92))
+		# 旋转符文刻点（4 个沿内环）
+		for i in range(4):
+			var ra: float = _time * 1.4 + float(i) * PI * 0.5
+			draw_circle(pos + Vector2(cos(ra), sin(ra)) * rad * 0.62, 2.2, Color(1.0, 0.82, 0.52, 0.72))
 
 
 func _draw_zones() -> void:
@@ -1403,10 +1616,19 @@ func _tower_buffed(t: Dictionary) -> bool:
 	return false
 
 
+func _tower_in_aura(t: Dictionary, _fallback_geometry: bool) -> bool:
+	if game != null and game.has_method("tower_effective_stats"):
+		var st = game.tower_effective_stats(t)
+		if st is Dictionary and st.has("buffed"):
+			return bool(st.get("buffed", false))
+	return true
+
+
 func _draw_auras(infos: Array) -> Dictionary:
 	# 树突细胞光环 + 到范围内非光环塔的增益连线；返回 {塔id: 增益色}
 	var buff_map: Dictionary = {}
 	var total_links: int = 0
+	var breath: float = 0.5 + 0.5 * sin(_time * AURA_BREATH_SPEED)
 	# 选中的光环塔优先处理（保证它的连线不会被别的光环挤掉）
 	var order: Array = []
 	for info in infos:
@@ -1425,9 +1647,9 @@ func _draw_auras(infos: Array) -> Dictionary:
 		var acol: Color = Color(0.42, 0.95, 0.66) if branch == "haste" else Color(1.0, 0.84, 0.40)
 		if branch == "":
 			acol = Color(1.0, 0.88, 0.55)
-		# 光环填充 + 柔光边
-		draw_circle(pos, rng, _with_a(acol, 0.075 if hot else 0.048))
-		draw_arc(pos, rng, 0.0, TAU, 60, _with_a(acol, 0.18 if hot else 0.10), 9.0, true)
+		# 光环填充 + 柔光边（随呼吸节奏起伏）
+		draw_circle(pos, rng, _with_a(acol, (0.060 + 0.030 * breath) if hot else (0.038 + 0.024 * breath)))
+		draw_arc(pos, rng, 0.0, TAU, 60, _with_a(acol, (0.14 + 0.10 * breath) if hot else (0.075 + 0.065 * breath)), 9.0, true)
 		# 虚线（选中/悬停）或细描边脉冲
 		var off: float = _time * (0.55 if branch == "haste" else -0.32)
 		if hot:
@@ -1437,35 +1659,40 @@ func _draw_auras(infos: Array) -> Dictionary:
 				var a0: float = off + float(i) * step
 				draw_arc(pos, rng, a0, a0 + step * 0.55, 4, _with_a(acol, 0.92), 2.2, true)
 		else:
-			draw_arc(pos, rng, 0.0, TAU, 56, _with_a(acol, 0.42), 1.9, true)
-			draw_arc(pos, rng, off, off + PI * 0.5, 14, _with_a(acol, 0.72), 2.4, true)
-			draw_arc(pos, rng, off + PI, off + PI * 1.5, 14, _with_a(acol, 0.72), 2.4, true)
-		# 扩散涟漪
+			draw_arc(pos, rng, 0.0, TAU, 56, _with_a(acol, 0.34 + 0.14 * breath), 1.9, true)
+			draw_arc(pos, rng, off, off + PI * 0.5, 14, _with_a(acol, 0.62 + 0.22 * breath), 2.4, true)
+			draw_arc(pos, rng, off + PI, off + PI * 1.5, 14, _with_a(acol, 0.62 + 0.22 * breath), 2.4, true)
+		# 扩散涟漪（与呼吸同步）
 		var ph: float = fposmod(_time * 0.55 + float(tid) * 0.17, 1.0)
-		draw_arc(pos, rng * (0.86 + 0.13 * ph), 0.0, TAU, 44, _with_a(acol, (1.0 - ph) * (0.30 if hot else 0.16)), 2.0, true)
+		draw_arc(pos, rng * (0.86 + 0.13 * ph), 0.0, TAU, 44, _with_a(acol, (1.0 - ph) * ((0.26 + 0.14 * breath) if hot else (0.12 + 0.10 * breath))), 2.0, true)
 		if branch == "empower":
-			draw_arc(pos, rng * 0.96, _time * 0.4, _time * 0.4 + PI * 0.7, 18, _with_a(Color(1.0, 0.92, 0.60), 0.40 if hot else 0.22), 2.4, true)
-		# 连线到范围内最近的 12 座非光环塔
+			draw_arc(pos, rng * 0.96, _time * 0.4, _time * 0.4 + PI * 0.7, 18, _with_a(Color(1.0, 0.92, 0.60), (0.30 + 0.18 * breath) if hot else (0.16 + 0.14 * breath)), 2.4, true)
+		# 连线到范围内最近的 12 座非光环塔（仅在光环生效的呼吸峰值明显）
 		var cand: Array = []
 		for other in infos:
 			if other["aura"]:
 				continue
+			if not _tower_in_aura(other["t"], true):
+				# 若 game 没有明确标记，则退回几何距离判断（已在范围内）
+				if game != null and game.has_method("tower_effective_stats"):
+					continue
 			var d: float = pos.distance_squared_to(other["pos"])
 			if d <= (rng + 1.0) * (rng + 1.0) and d > 1.0:
 				cand.append({"d": d, "info": other})
 		cand.sort_custom(func(a, b): return float(a["d"]) < float(b["d"]))
 		var linked: int = 0
+		var link_a: float = (0.24 + 0.24 * breath) if hot else (0.08 + 0.14 * breath)
 		for c in cand:
 			if linked >= 12 or total_links >= 26:
 				break
 			var oi: Dictionary = c["info"]
 			var opos: Vector2 = oi["pos"]
 			var oid: int = int(oi["id"])
-			draw_line(pos, opos, _with_a(acol, 0.30 if hot else 0.16), 2.4 if hot else 1.6, true)
+			draw_line(pos, opos, _with_a(acol, link_a), 2.4 if hot else 1.6, true)
 			var dots: int = 3 if hot else 1
 			for k in range(dots):
 				var f: float = fposmod(_time * 0.7 + float(k) / float(dots) + float(linked) * 0.19, 1.0)
-				draw_circle(pos.lerp(opos, f), 3.0 if hot else 2.2, _with_a(acol.lightened(0.25), 0.92 if hot else 0.66))
+				draw_circle(pos.lerp(opos, f), 3.0 if hot else 2.2, _with_a(acol.lightened(0.25), (0.55 + 0.40 * breath) if hot else (0.35 + 0.45 * breath)))
 			if not buff_map.has(oid):
 				buff_map[oid] = acol
 			linked += 1
@@ -1534,6 +1761,13 @@ func _draw_towers(state: String) -> void:
 		})
 	# ① 树突细胞光环与增益连线（所有塔之下）
 	var buff_map: Dictionary = _draw_auras(infos)
+	# 记录每座被增益塔的光环色，供塔身亮度联动
+	for info in infos:
+		if info["aura"]:
+			continue
+		var bid_t: int = int(info["id"])
+		if buff_map.has(bid_t):
+			info["buff_col"] = buff_map[bid_t]
 	# ② 选中塔射程圈（非光环塔；光环塔由高亮光环表示）
 	for info in infos:
 		if info["is_sel"] and not info["aura"]:
@@ -1541,7 +1775,8 @@ func _draw_towers(state: String) -> void:
 	# ③ 塔本体
 	for info in infos:
 		_draw_one_tower(info)
-	# ④ 被增益标记：头顶上箭头 + 底座光环
+	# ④ 被增益标记：头顶上箭头 + 底座光环（亮度随光环呼吸联动）
+	var breath: float = 0.5 + 0.5 * sin(_time * AURA_BREATH_SPEED)
 	for info in infos:
 		if info["aura"]:
 			continue
@@ -1556,8 +1791,8 @@ func _draw_towers(state: String) -> void:
 			Vector2(pos2.x - 5.2, by + 1.0),
 			Vector2(pos2.x + 5.2, by + 1.0),
 		])
-		draw_colored_polygon(arrow, _with_a(bcol, 0.95))
-		draw_rect(Rect2(pos2.x - 1.6, by + 1.5, 3.2, 4.4), _with_a(bcol, 0.88))
+		draw_colored_polygon(arrow, _with_a(bcol, 0.58 + 0.36 * breath))
+		draw_rect(Rect2(pos2.x - 1.6, by + 1.5, 3.2, 4.4), _with_a(bcol, 0.50 + 0.38 * breath))
 
 
 func _draw_range(center: Vector2, radius: float, col: Color, fill_alpha: float, dash: bool) -> void:
@@ -1592,10 +1827,22 @@ func _draw_one_tower(info: Dictionary) -> void:
 	var tid: int = int(t.get("id", 0))
 	var phase: float = _time * 1.7 + float(tid) * 0.93
 	var lv_scale: float = 1.0 + 0.055 * float(level - 1)
-	var sc: float = lv_scale * (1.0 + 0.035 * sin(phase) + 0.14 * fire)
+	var breath: float = 0.5 + 0.5 * sin(_time * AURA_BREATH_SPEED)
+	var buffed: bool = info.has("buff_col")
+	var buff_col: Color = info.get("buff_col", Color(1.0, 0.84, 0.40))
+	if buffed:
+		# 被光环强化：塔身总体提亮 + 轻微放大，随光环呼吸起伏
+		var bk: float = 0.10 + 0.20 * breath
+		base_col = base_col.lerp(buff_col.lightened(0.55), bk)
+		accent = accent.lerp(Color(1.0, 1.0, 1.0), 0.05 + 0.15 * breath)
+	var sc: float = lv_scale * (1.0 + 0.035 * sin(phase) + 0.14 * fire + (0.035 * breath if buffed else 0.0))
 
 	# 底座阴影
 	draw_circle(pos + Vector2(1.5, 4.5), 19.0, Color(0.0, 0.02, 0.04, 0.30))
+	# 被增益发光光晕（呼吸节律）
+	if buffed:
+		draw_circle(pos, 23.0 + 3.0 * breath, _with_a(buff_col, 0.07 + 0.13 * breath))
+		draw_arc(pos, 24.5 + 1.6 * breath, 0.0, TAU, 28, _with_a(buff_col, 0.26 + 0.36 * breath), 2.0, true)
 
 	# 升级上升光环
 	var mem: Dictionary = _tower_mem.get(tid, {})
@@ -2368,6 +2615,14 @@ func _draw_one_enemy(e: Dictionary) -> void:
 			draw_circle(bpt.lerp(tpt, 0.55), 2.4, Color(1.0, 0.86, 0.38, 0.94 * bna))
 			draw_circle(tpt, 1.7, Color(1.0, 0.90, 0.52, 0.88 * bna))
 
+	# v4：变异标记（徽记 + 外环）与狂化怒气脉冲/残影（画在血条之下，不遮挡血条）
+	var mkey: String = str(e.get("mutation", ""))
+	var frenzy_on: bool = bool(e.get("frenzy", false))
+	if mkey != "" and Data.MUTATIONS.has(mkey):
+		_draw_mutation_mark(draw_pos, ar, mkey, t, alpha, is_boss)
+	if frenzy_on:
+		_draw_frenzy_fx(draw_pos, ar, t, alpha, dir, is_boss)
+
 	# 头顶血条 + 护盾条
 	_draw_bars(pos, radius, clampf(hp / max_hp, 0.0, 1.0), shield_ratio, shield_max > 0.0, is_boss, alpha)
 
@@ -2379,6 +2634,111 @@ func _draw_one_enemy(e: Dictionary) -> void:
 		var ty: float = pos.y - radius - 37.0
 		draw_string(_font, Vector2(pos.x - tw * 0.5 + 1.2, ty + 1.4), label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.0, 0.0, 0.0, 0.75 * alpha))
 		draw_string(_font, Vector2(pos.x - tw * 0.5, ty), label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(1.0, 0.86, 0.52, alpha))
+
+
+# v4：变异敌人外环 + 右下/右上角小徽记（固定可读尺寸，小体型如孢子 r=8.5 也清晰；Boss 徽记不碰血条）
+func _draw_mutation_mark(pos: Vector2, ar: float, key: String, t: float, alpha: float, is_boss: bool) -> void:
+	var md = Data.MUTATIONS.get(key, null)
+	if not (md is Dictionary):
+		return
+	var mc = md.get("color", Color(0.8, 0.9, 1.0))
+	if not (mc is Color):
+		mc = Color(0.8, 0.9, 1.0)
+	var icon: String = str(md.get("icon", "armor"))
+	var pulse: float = 0.5 + 0.5 * sin(t * 3.2)
+	# 外环：两段相向旋转的彩色弧（比状态环更靠近身体，不遮血条）
+	var ring_r: float = ar + 2.2 if not is_boss else ar * 1.20
+	var ring_a: float = (0.52 + 0.28 * pulse) * alpha
+	draw_arc(pos, ring_r, t * 0.9, t * 0.9 + PI * 0.60, 10, Color(mc.r, mc.g, mc.b, ring_a), 1.9, true)
+	draw_arc(pos, ring_r, t * 0.9 + PI, t * 0.9 + PI * 1.60, 10, Color(mc.r, mc.g, mc.b, ring_a), 1.9, true)
+	# 徽记位置：右上偏角（Boss 紧贴外壳上缘，血条在更上方）
+	var off_v: Vector2
+	var br: float
+	if is_boss:
+		off_v = Vector2(ar * 0.70, -ar * 0.72)
+		br = 7.6
+	else:
+		var o: float = ar * 0.74 + 1.5
+		off_v = Vector2(o, -o)
+		br = 5.8
+	var bp: Vector2 = pos + off_v
+	draw_circle(bp, br + 1.8, Color(0.015, 0.03, 0.055, 0.90 * alpha))
+	draw_arc(bp, br + 1.0, 0.0, TAU, 18, Color(mc.r, mc.g, mc.b, 0.96 * alpha), 1.8, true)
+	# 图标（按 Data.MUTATIONS[key].icon 区分造型；尺寸以 br 为基准）
+	var ic: Color = Color(mc.r, mc.g, mc.b, alpha)
+	var hl: Color = Color(1.0, 1.0, 1.0, 0.85 * alpha)
+	match icon:
+		"armor":
+			# 甲壳：六边形盾片 + 中脊
+			var hp := PackedVector2Array()
+			for i in range(6):
+				var a: float = float(i) * TAU / 6.0 - PI * 0.5
+				hp.append(bp + Vector2(cos(a), sin(a)) * br * 0.66)
+			draw_colored_polygon(hp, Color(mc.r * 0.55, mc.g * 0.55, mc.b * 0.60, alpha * 0.95))
+			var loop := hp.duplicate()
+			loop.append(hp[0])
+			draw_polyline(loop, ic, 1.7, true)
+			draw_line(bp + Vector2(0.0, -br * 0.52), bp + Vector2(0.0, br * 0.52), hl, 1.4, true)
+		"insulated":
+			# 隔热膜：小方框 + 内层波浪波浪线（热障）
+			var q: float = br * 0.56
+			draw_rect(Rect2(bp.x - q, bp.y - q, q * 2.0, q * 2.0), ic, false, 1.7)
+			var wv := PackedVector2Array()
+			for i in range(5):
+				var f: float = float(i) / 4.0
+				wv.append(bp + Vector2(-q * 0.82 + f * q * 1.64, sin(f * TAU) * br * 0.20))
+			draw_polyline(wv, ic, 1.6, true)
+		"swift":
+			# 迅捷：双箭头 >>
+			for k in range(2):
+				var ox: float = -br * 0.36 + float(k) * br * 0.42
+				draw_polyline(PackedVector2Array([
+					bp + Vector2(ox - br * 0.20, -br * 0.46),
+					bp + Vector2(ox + br * 0.22, 0.0),
+					bp + Vector2(ox - br * 0.20, br * 0.46),
+				]), ic, 2.0, true)
+		"frenzy":
+			# 狂化：闪电折线
+			draw_polyline(PackedVector2Array([
+				bp + Vector2(br * 0.20, -br * 0.66),
+				bp + Vector2(-br * 0.34, br * 0.04),
+				bp + Vector2(br * 0.06, br * 0.04),
+				bp + Vector2(-br * 0.20, br * 0.68),
+			]), ic, 2.0, true)
+		"regen":
+			# 再生：十字 + 角点小点
+			var l: float = br * 0.50
+			draw_line(bp + Vector2(-l, 0.0), bp + Vector2(l, 0.0), ic, 2.3, true)
+			draw_line(bp + Vector2(0.0, -l), bp + Vector2(0.0, l), ic, 2.3, true)
+			draw_circle(bp + Vector2(br * 0.42, -br * 0.42), 1.3, hl)
+		"split":
+			# 增殖：分裂双球（中间留缝）
+			draw_circle(bp + Vector2(-br * 0.34, 0.0), br * 0.34, ic)
+			draw_circle(bp + Vector2(br * 0.34, 0.0), br * 0.34, ic)
+			draw_line(bp + Vector2(0.0, -br * 0.50), bp + Vector2(0.0, br * 0.50), Color(0.015, 0.03, 0.055, 0.9 * alpha), 1.5, true)
+		_:
+			draw_circle(bp, br * 0.42, ic)
+
+
+# v4：狂化（frenzy）红色怒气脉冲 + 残影
+func _draw_frenzy_fx(pos: Vector2, ar: float, t: float, alpha: float, dir: Vector2, is_boss: bool) -> void:
+	var fp: float = 0.5 + 0.5 * sin(t * 11.0)
+	var red := Color(1.0, 0.24, 0.28)
+	# 怒气脉冲光团
+	draw_circle(pos, ar * 1.45 + 3.2 * fp, Color(red.r, red.g, red.b, (0.10 + 0.11 * fp) * alpha))
+	# 残影：沿行进反方向拖出 2 层半透明红环
+	var back: Vector2 = -dir if dir.length_squared() > 0.01 else Vector2.LEFT
+	for k in range(2):
+		var gp: Vector2 = pos + back * (ar * (0.48 + 0.34 * float(k)) + 2.5 * fp)
+		draw_arc(gp, ar * (0.94 - 0.16 * float(k)), 0.0, TAU, 16, Color(red.r, red.g, red.b, (0.38 - 0.15 * float(k)) * alpha), 2.0, true)
+	# 上升怒气火星（3 颗）
+	var n: int = 3 if not is_boss else 4
+	for i in range(n):
+		var ph: float = fposmod(t * 1.9 + float(i) * 0.37, 1.0)
+		var ang: float = -PI * 0.5 + (float(i) - float(n - 1) * 0.5) * 0.62 + sin(t * 5.0 + float(i)) * 0.22
+		var rr: float = ar * (0.92 + 0.35 * ph)
+		var sp: Vector2 = pos + Vector2(cos(ang), sin(ang)) * rr
+		draw_circle(sp, (2.4 - 1.2 * ph) * (1.0 + (0.3 if is_boss else 0.0)), Color(1.0, 0.55, 0.38, (1.0 - ph * 0.7) * 0.88 * alpha))
 
 
 func _enemy_virus_body(r: float, col: Color, accent: Color, t: float, alpha: float) -> void:
@@ -2715,6 +3075,12 @@ func _draw_rings() -> void:
 				draw_arc(pos, rad * 0.7, 0.0, TAU, 16, Color(1.0, 1.0, 0.9, a * 0.5), maxf(1.0, w * 0.5), true)
 			"fill":
 				draw_circle(pos, rad, Color(c.r, c.g, c.b, a * 0.30))
+			"warp":
+				# 扭曲冲击波：多道错位偏心弧 + 细环，制造短暂视觉变形感
+				var wob: float = sin(k * PI)
+				draw_arc(pos, rad, 0.0, TAU, 40, Color(c.r, c.g, c.b, a * 0.42), maxf(1.2, w * (1.0 - 0.5 * k)), true)
+				draw_arc(pos + Vector2(3.0 * wob, -2.0 * wob), rad * 0.92, 0.0, TAU, 36, Color(c.r, c.g, c.b, a * 0.30), maxf(1.0, w * 0.8), true)
+				draw_arc(pos - Vector2(3.0 * wob, -2.0 * wob), rad * 1.06, 0.0, TAU, 36, Color(1.0, 0.82, 0.62, a * 0.26), maxf(1.0, w * 0.7), true)
 			_:
 				draw_arc(pos, rad, 0.0, TAU, 32, Color(c.r, c.g, c.b, a), maxf(1.0, w * (1.0 - 0.55 * k) + 0.4), true)
 
@@ -2958,7 +3324,50 @@ func _draw_particles() -> void:
 		var a: float = clampf(k * 1.35, 0.0, 1.0)
 		var pp: Vector2 = p["p"]
 		var sz: float = float(p["size"])
-		if bool(p["streak"]):
+		var shape: String = str(p.get("shape", ""))
+		if shape != "":
+			match shape:
+				"shard":
+					# 晶体/玻璃碎片：沿速度方向的细长菱形
+					var v: Vector2 = p["v"]
+					var d: Vector2 = v.normalized() if v.length_squared() > 0.01 else Vector2.RIGHT
+					var nrm := Vector2(-d.y, d.x)
+					var sl: float = maxf(1.4, sz * (0.55 + 0.75 * k))
+					var sw: float = maxf(0.8, sz * 0.42 * (0.35 + 0.65 * k))
+					var tip: Vector2 = pp + d * sl
+					var tail: Vector2 = pp - d * sl * 0.55
+					draw_colored_polygon(PackedVector2Array([tip, pp + nrm * sw, tail, pp - nrm * sw]), Color(c.r, c.g, c.b, a))
+					draw_line(pp - d * sl * 0.2, tip, Color(1.0, 1.0, 1.0, a * 0.55), 1.0, true)
+				"drop":
+					# 液滴：圆头 + 速度拖尾 + 高光
+					var v2: Vector2 = p["v"]
+					var rr: float = maxf(0.6, sz * (0.42 + 0.58 * k))
+					if v2.length_squared() > 1.0:
+						draw_line(pp, pp - v2 * 0.045, Color(c.r, c.g, c.b, a * 0.50), maxf(0.8, rr * 0.9), true)
+					draw_circle(pp, rr, Color(c.r, c.g, c.b, a))
+					draw_circle(pp + Vector2(-rr * 0.28, -rr * 0.30), rr * 0.30, Color(1.0, 1.0, 1.0, a * 0.55))
+				"dust":
+					# 孢子/雾气粉尘：随时间膨胀变淡的双层软团
+					var grow: float = 1.0 + (1.0 - k) * 0.85
+					draw_circle(pp, maxf(0.8, sz * grow), Color(c.r, c.g, c.b, a * 0.58))
+					draw_circle(pp, maxf(0.4, sz * grow * 0.46), Color(c.r, c.g, c.b, a * 0.55))
+				"glob":
+					# 黏液团：深色外膜 + 亮面高光
+					var gr: float = maxf(0.7, sz * (0.40 + 0.60 * k))
+					draw_circle(pp, gr * 1.24, Color(c.r * 0.42, c.g * 0.42, c.b * 0.42, a * 0.88))
+					draw_circle(pp, gr, Color(c.r, c.g, c.b, a))
+					draw_circle(pp + Vector2(-gr * 0.30, -gr * 0.32), gr * 0.32, Color(1.0, 1.0, 0.92, a * 0.60))
+				"feather":
+					# 羽状轻片：细轴 + 侧羽
+					var v3: Vector2 = p["v"]
+					var d3: Vector2 = v3.normalized() if v3.length_squared() > 0.01 else Vector2.UP
+					var n3 := Vector2(-d3.y, d3.x)
+					var fl: float = maxf(1.5, sz * (0.75 + 0.55 * k))
+					draw_line(pp - d3 * fl, pp + d3 * fl, Color(c.r, c.g, c.b, a * 0.85), maxf(0.8, sz * 0.42), true)
+					draw_line(pp, pp + n3 * fl * 0.75 - d3 * fl * 0.25, Color(c.r, c.g, c.b, a * 0.62), maxf(0.6, sz * 0.30), true)
+				_:
+					draw_circle(pp, maxf(0.5, sz * (0.35 + 0.65 * k)), Color(c.r, c.g, c.b, a))
+		elif bool(p.get("streak", false)):
 			var v: Vector2 = p["v"]
 			draw_line(pp, pp - v * 0.05, Color(c.r, c.g, c.b, a), maxf(1.0, sz * (0.35 + 0.65 * k)), true)
 		else:
@@ -3004,38 +3413,277 @@ func _reason_text(reason: String) -> String:
 			return "不可放置"
 
 
-func _draw_preview(state: String) -> void:
-	if not hover_enabled:
+# 预览统计 → 一行变化文字（例：路线 +3.2 格 · 击杀金币 +8% / 路线 -2 格 · 金币加成 -5% / 路线将堵死）
+func _format_preview_stats(stats: Dictionary) -> String:
+	if stats.is_empty():
+		return ""
+	if not bool(stats.get("valid", false)):
+		return "路线将堵死"
+	var dl: float = float(stats.get("delta_length", 0.0))
+	var db: float = float(stats.get("delta_bonus", 0.0))
+	var dl_txt: String
+	if absf(dl) < 0.05:
+		dl_txt = "路线不变"
+	else:
+		var r: float = round(dl)
+		if absf(dl - r) < 0.05:
+			dl_txt = "路线 %+d 格" % int(r)
+		else:
+			dl_txt = "路线 %+.1f 格" % dl
+	var db_pp: int = int(round(db * 100.0))
+	var seg2: String = ""
+	if db_pp > 0:
+		seg2 = "击杀金币 +%d%%" % db_pp
+	elif db_pp < 0:
+		seg2 = "金币加成 %d%%" % db_pp
+	if seg2 == "":
+		return dl_txt
+	return dl_txt + " · " + seg2
+
+
+func _preview_stats_color(stats: Dictionary) -> Color:
+	if not bool(stats.get("valid", false)):
+		return Color(1.0, 0.36, 0.40)
+	var dl: float = float(stats.get("delta_length", 0.0))
+	var db: float = float(stats.get("delta_bonus", 0.0))
+	if dl > 0.05:
+		# 路线变长（收益升）：绿，附带金币收益时偏金
+		return Color(0.52, 0.95, 0.58).lerp(Color(1.0, 0.85, 0.40), 0.28 if db > 0.005 else 0.0)
+	if dl < -0.05:
+		# 路线变短（收益降）：红
+		return Color(1.0, 0.42, 0.44)
+	if db > 0.005:
+		return Color(0.80, 0.95, 0.55)
+	if db < -0.005:
+		return Color(1.0, 0.45, 0.46)
+	return Color(0.55, 0.88, 0.98)
+
+
+func _pq_push(heap: Array, item: Vector2) -> void:
+	heap.append(item)
+	var i: int = heap.size() - 1
+	while i > 0:
+		var p: int = (i - 1) >> 1
+		if heap[p].x <= item.x:
+			break
+		heap[i] = heap[p]
+		i = p
+	heap[i] = item
+
+
+func _pq_pop(heap: Array) -> Vector2:
+	var top: Vector2 = heap[0]
+	var last: Vector2 = heap.pop_back()
+	if heap.is_empty():
+		return top
+	var n: int = heap.size()
+	var i: int = 0
+	while true:
+		var l: int = i * 2 + 1
+		if l >= n:
+			break
+		var r: int = l + 1
+		var s: int = l
+		if r < n and heap[r].x < heap[l].x:
+			s = r
+		if heap[s].x >= last.x:
+			break
+		heap[i] = heap[s]
+		i = s
+	heap[i] = last
+	return top
+
+
+# 假设在 place_cell 放塔（remove=false）/ 拆塔（remove=true）后的新最短路（格序列）；
+# 规则与 game._compute_flow 一致：8 向、对角不切墙角。仅预览时每帧调用一次（286 格）。
+func _preview_route_path(place_cell: Vector2i, remove: bool) -> Array:
+	if game == null:
+		return []
+	var map: Dictionary = _get_map()
+	var cols: int = Data.GRID_COLS
+	var rows: int = Data.GRID_ROWS
+	var n: int = cols * rows
+	var entry_v = map.get("entry", null)
+	var exit_v = map.get("exit", null)
+	if not (entry_v is Vector2i) or not (exit_v is Vector2i):
+		return []
+	var entry_c: Vector2i = entry_v
+	var exit_c: Vector2i = exit_v
+	if not Data.cell_in_bounds(entry_c) or not Data.cell_in_bounds(exit_c):
+		return []
+	var walls := PackedByteArray()
+	walls.resize(n)
+	walls.fill(0)
+	var blocked = map.get("blocked", [])
+	if blocked is Array:
+		for bc in blocked:
+			if bc is Vector2i and Data.cell_in_bounds(bc):
+				walls[bc.y * cols + bc.x] = 1
+	var towers = game.get("towers")
+	if towers is Array:
+		for tw in towers:
+			if tw is Dictionary:
+				var tc = tw.get("cell", null)
+				if tc is Vector2i and Data.cell_in_bounds(tc):
+					walls[tc.y * cols + tc.x] = 1
+	if Data.cell_in_bounds(place_cell):
+		walls[place_cell.y * cols + place_cell.x] = 0 if remove else 1
+	walls[entry_c.y * cols + entry_c.x] = 0
+	walls[exit_c.y * cols + exit_c.x] = 0
+	var dist := PackedFloat32Array()
+	dist.resize(n)
+	dist.fill(INF)
+	var prev := PackedInt32Array()
+	prev.resize(n)
+	prev.fill(-1)
+	var e_idx: int = entry_c.y * cols + entry_c.x
+	var x_idx: int = exit_c.y * cols + exit_c.x
+	dist[e_idx] = 0.0
+	var heap: Array = [Vector2(0.0, float(e_idx))]
+	var diag: float = float(Data.DIAG_COST)
+	while not heap.is_empty():
+		var top: Vector2 = _pq_pop(heap)
+		var d: float = top.x
+		var idx: int = int(top.y)
+		if d > dist[idx]:
+			continue
+		if idx == x_idx:
+			break
+		var c: int = idx % cols
+		var r: int = int(float(idx) / float(cols))
+		for dy in range(-1, 2):
+			for dx in range(-1, 2):
+				if dx == 0 and dy == 0:
+					continue
+				var nc: int = c + dx
+				var nr: int = r + dy
+				if nc < 0 or nc >= cols or nr < 0 or nr >= rows:
+					continue
+				var nidx: int = nr * cols + nc
+				if walls[nidx] != 0:
+					continue
+				var step: float = 1.0
+				if dx != 0 and dy != 0:
+					if walls[r * cols + nc] != 0 or walls[nr * cols + c] != 0:
+						continue
+					step = diag
+				var nd: float = d + step
+				if nd < dist[nidx]:
+					dist[nidx] = nd
+					prev[nidx] = idx
+					_pq_push(heap, Vector2(nd, float(nidx)))
+	if prev[x_idx] < 0:
+		return []
+	var out: Array = []
+	var cur: int = x_idx
+	var guard: int = 0
+	while cur >= 0 and guard < n + 2:
+		out.push_front(Vector2i(cur % cols, int(float(cur) / float(cols))))
+		if cur == e_idx:
+			break
+		cur = prev[cur]
+		guard += 1
+	if out.is_empty() or out[0] != entry_c:
+		return []
+	return out
+
+
+func _draw_preview_route(cells: Array, col: Color) -> void:
+	if cells.size() < 2:
 		return
+	var pts := PackedVector2Array()
+	for c in cells:
+		if c is Vector2i and Data.cell_in_bounds(c):
+			pts.append(Data.cell_center(c))
+	if pts.size() < 2:
+		return
+	draw_polyline(pts, _with_a(col, 0.13), 10.0, true)
+	for i in range(pts.size() - 1):
+		draw_dashed_line(pts[i], pts[i + 1], _with_a(col, 0.90), 2.6, 7.0, true, true)
+	for i in range(pts.size()):
+		var end_pt: bool = (i == 0 or i == pts.size() - 1)
+		draw_circle(pts[i], 4.0 if end_pt else 2.3, _with_a(col, 0.92))
+	draw_arc(pts[pts.size() - 1], 8.5, 0.0, TAU, 18, _with_a(col, 0.88), 2.0, true)
+
+
+func _draw_preview(state: String) -> void:
 	if state != "ready" and state != "fighting":
 		return
-	if bool(game.paused):
+	if game == null or bool(game.get("paused")):
 		return
-	if selected_tower is Dictionary and not selected_tower.is_empty():
-		return
-	if not Data.TOWERS.has(build_type):
-		return
-	var td: Dictionary = Data.TOWERS[build_type]
+	var td: Dictionary = Data.TOWERS.get(build_type, {})
 	var snap: Vector2 = mouse_pos
 	if game.has_method("get_snap_pos"):
 		snap = game.get_snap_pos(mouse_pos)
 	var cell: Vector2i = Data.pos_to_cell(snap)
 	if not Data.cell_in_bounds(cell):
 		return
-	var reason: String = ""
-	if game.has_method("place_block_reason"):
-		reason = str(game.place_block_reason(snap, build_type))
+	var sel_active: bool = selected_tower is Dictionary and not selected_tower.is_empty()
+	var removing: bool = false
+	if sel_active:
+		# 选中塔后鼠标移到该塔所在格：显示拆塔路线预览（remove=true）
+		var sel_id: int = int(selected_tower.get("id", -1))
+		var found_t: Dictionary = {}
+		var towers_v = game.get("towers")
+		if towers_v is Array:
+			for tw in towers_v:
+				if not (tw is Dictionary):
+					continue
+				var tc = tw.get("cell", null)
+				var same_cell: bool = false
+				if tc is Vector2i:
+					same_cell = (tc == cell)
+				else:
+					same_cell = (Data.pos_to_cell(tw.get("pos", Vector2.ZERO)) == cell)
+				if same_cell and int(tw.get("id", -1)) == sel_id:
+					found_t = tw
+					break
+		if found_t.is_empty():
+			return
+		removing = true
 	else:
-		reason = "" if int(game.gold) >= int(td.cost) else "gold"
-	var ok: bool = reason == ""
-	var col: Color = td.color
-	var accent: Color = td.accent
-	if reason == "gold":
-		col = Color(1.0, 0.72, 0.26)
-		accent = Color(1.0, 0.90, 0.62)
-	elif not ok:
-		col = Color(1.0, 0.36, 0.40)
-		accent = Color(1.0, 0.75, 0.75)
+		if not hover_enabled:
+			return
+		if td.is_empty():
+			return
+	var reason: String = ""
+	var ok: bool = true
+	if not removing:
+		if game.has_method("place_block_reason"):
+			reason = str(game.place_block_reason(snap, build_type))
+		else:
+			reason = "" if int(game.get("gold", 0)) >= int(td.get("cost", 0)) else "gold"
+		ok = reason == ""
+	var can_route: bool = removing or reason == "" or reason == "gold" or reason == "path"
+	var stats: Dictionary = {}
+	var has_stats: bool = false
+	if can_route and game.has_method("preview_route_stats"):
+		var st = game.preview_route_stats(cell, removing)
+		if st is Dictionary:
+			stats = st
+			has_stats = true
+	elif can_route and reason == "path":
+		stats = {"valid": false, "length": 0.0, "ratio": 0.0, "bonus": 0.0, "delta_length": 0.0, "delta_bonus": 0.0}
+		has_stats = true
+	_preview_stats = stats
+	var route_valid: bool = bool(stats.get("valid", false)) if has_stats else true
+	var rcol: Color = _preview_stats_color(stats) if has_stats else Color(0.55, 0.88, 0.98)
+
+	var col: Color = td.get("color", Color(0.4, 0.85, 1.0))
+	var accent: Color = td.get("accent", Color(0.85, 0.96, 1.0))
+	if not removing:
+		if reason == "gold":
+			col = Color(1.0, 0.72, 0.26)
+			accent = Color(1.0, 0.90, 0.62)
+		elif not ok:
+			col = Color(1.0, 0.36, 0.40)
+			accent = Color(1.0, 0.75, 0.75)
+		if has_stats:
+			col = col.lerp(rcol, 0.38)
+			accent = accent.lerp(rcol.lightened(0.35), 0.38)
+	else:
+		col = rcol
+		accent = rcol.lightened(0.35)
 
 	var ctr: Vector2 = Data.cell_center(cell)
 	var cr: Rect2 = Data.cell_rect(cell)
@@ -3052,45 +3700,90 @@ func _draw_preview(state: String) -> void:
 			draw_line(cp, cp - Vector2(sx * corner, 0.0), _with_a(col, 0.95), 2.4, true)
 			draw_line(cp, cp - Vector2(0.0, sy * corner), _with_a(col, 0.95), 2.4, true)
 
-	# 射程圈
-	_draw_range(ctr, float(td.get("range", 100.0)), col, 0.06 if ok else 0.045, true)
+	# 预览路线：假设放塔/拆塔后的新最短路（颜色区分变长绿金 / 变短红 / 堵死红）
+	var path_cells: Array = []
+	if can_route and route_valid:
+		path_cells = _preview_route_path(cell, removing)
+	_preview_route = path_cells
+	if path_cells.size() >= 2:
+		_draw_preview_route(path_cells, rcol)
+	elif has_stats and not route_valid:
+		# 堵死：格上画红色禁行叉
+		var xs: float = 10.0
+		draw_line(ctr + Vector2(-xs, -xs), ctr + Vector2(xs, xs), Color(1.0, 0.36, 0.40, 0.95), 3.2, true)
+		draw_line(ctr + Vector2(xs, -xs), ctr + Vector2(-xs, xs), Color(1.0, 0.36, 0.40, 0.95), 3.2, true)
 
-	# 塔幽灵
-	var bob: float = 1.0 + 0.03 * sin(_time * 5.0)
-	var ghost_aim: float = -PI * 0.5 + 0.28 * sin(_time * 2.0)
-	draw_set_transform(ctr - _shake, 0.0, Vector2(bob, bob))
-	_draw_tower_body(build_type, "", 1, ghost_aim, col, accent, 0.0, _time * 1.7, 0.68)
-	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
-
-	# 状态徽标 / 原因标签
-	var bx: float = clampf(ctr.x, 44.0, VIEW_W - 44.0)
-	var by: float = cr.position.y - 10.0
-	if by < Data.FIELD_TOP + 16.0:
-		by = cr.end.y + 16.0
-	by = clampf(by, Data.FIELD_TOP + 16.0, Data.FIELD_BOTTOM - 14.0)
-	var bp := Vector2(bx, by)
-	if ok:
-		draw_circle(bp, 10.0, Color(0.02, 0.05, 0.08, 0.85))
-		draw_arc(bp, 10.0, 0.0, TAU, 20, _with_a(PALETTE.good, 0.95), 2.0, true)
-		var ck := PackedVector2Array([bp + Vector2(-4.5, 0.0), bp + Vector2(-1.0, 3.8), bp + Vector2(5.0, -4.0)])
-		draw_polyline(ck, PALETTE.good, 2.4, true)
-	else:
-		var msg: String = _reason_text(reason)
-		var fs: int = 13
-		var tw: float = 0.0 if _font == null else _font.get_string_size(msg, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
-		var pill := Rect2(bp.x - tw * 0.5 - 9.0, bp.y - 11.0, tw + 18.0, 22.0)
-		if _pill_box != null:
-			_pill_box.bg_color = Color(0.03, 0.04, 0.07, 0.88)
-			if reason == "gold":
-				_pill_box.border_color = Color(1.0, 0.74, 0.30, 0.75)
-			else:
-				_pill_box.border_color = Color(1.0, 0.42, 0.46, 0.75)
-			draw_style_box(_pill_box, pill)
+	var reason_pill_y: float = -9999.0
+	if not removing:
+		# 射程圈
+		_draw_range(ctr, float(td.get("range", 100.0)), col, 0.06 if ok else 0.045, true)
+		# 塔幽灵
+		var bob: float = 1.0 + 0.03 * sin(_time * 5.0)
+		var ghost_aim: float = -PI * 0.5 + 0.28 * sin(_time * 2.0)
+		draw_set_transform(ctr - _shake, 0.0, Vector2(bob, bob))
+		_draw_tower_body(build_type, "", 1, ghost_aim, col, accent, 0.0, _time * 1.7, 0.68)
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+		# 状态徽标 / 原因标签
+		var bx: float = clampf(ctr.x, 44.0, VIEW_W - 44.0)
+		var by: float = cr.position.y - 10.0
+		if by < Data.FIELD_TOP + 16.0:
+			by = cr.end.y + 16.0
+		by = clampf(by, Data.FIELD_TOP + 16.0, Data.FIELD_BOTTOM - 14.0)
+		var bp := Vector2(bx, by)
+		var badge_ok: bool = ok and (not has_stats or route_valid)
+		if badge_ok:
+			draw_circle(bp, 10.0, Color(0.02, 0.05, 0.08, 0.85))
+			draw_arc(bp, 10.0, 0.0, TAU, 20, _with_a(PALETTE.good, 0.95), 2.0, true)
+			var ck := PackedVector2Array([bp + Vector2(-4.5, 0.0), bp + Vector2(-1.0, 3.8), bp + Vector2(5.0, -4.0)])
+			draw_polyline(ck, PALETTE.good, 2.4, true)
+		elif has_stats and not route_valid:
+			# 路线堵死：由下方路线统计文字统一提示，不再重复原因标签
+			reason_pill_y = bp.y
+			draw_circle(bp, 10.0, Color(0.05, 0.02, 0.03, 0.88))
+			draw_arc(bp, 10.0, 0.0, TAU, 20, _with_a(PALETTE.danger, 0.95), 2.0, true)
+			draw_line(bp + Vector2(-3.8, -3.8), bp + Vector2(3.8, 3.8), PALETTE.danger, 2.4, true)
+			draw_line(bp + Vector2(3.8, -3.8), bp + Vector2(-3.8, 3.8), PALETTE.danger, 2.4, true)
 		else:
-			draw_rect(pill, Color(0.03, 0.04, 0.07, 0.88))
-		if _font != null:
-			var tc: Color = Color(1.0, 0.84, 0.55) if reason == "gold" else Color(1.0, 0.68, 0.70)
-			draw_string(_font, Vector2(bp.x - tw * 0.5, bp.y + 4.5), msg, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, tc)
+			reason_pill_y = bp.y
+			var msg: String = _reason_text(reason)
+			var fs: int = 13
+			var tw: float = 0.0 if _font == null else _font.get_string_size(msg, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+			var pill := Rect2(bp.x - tw * 0.5 - 9.0, bp.y - 11.0, tw + 18.0, 22.0)
+			if _pill_box != null:
+				_pill_box.bg_color = Color(0.03, 0.04, 0.07, 0.88)
+				if reason == "gold":
+					_pill_box.border_color = Color(1.0, 0.74, 0.30, 0.75)
+				else:
+					_pill_box.border_color = Color(1.0, 0.42, 0.46, 0.75)
+				draw_style_box(_pill_box, pill)
+			else:
+				draw_rect(pill, Color(0.03, 0.04, 0.07, 0.88))
+			if _font != null:
+				var tc: Color = Color(1.0, 0.84, 0.55) if reason == "gold" else Color(1.0, 0.68, 0.70)
+				draw_string(_font, Vector2(bp.x - tw * 0.5, bp.y + 4.5), msg, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, tc)
+
+	# 鼠标附近一行路线变化文字（不越界、不挡顶部 HUD / 底部建造栏）
+	if has_stats and _font != null:
+		var txt: String = _format_preview_stats(stats)
+		if txt != "":
+			var fs2: int = 13
+			var tw2: float = _font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs2).x
+			var tcol: Color = rcol.lightened(0.30)
+			var lx: float = clampf(mouse_pos.x - tw2 * 0.5, tw2 * 0.5 + 12.0, VIEW_W - tw2 * 0.5 - 12.0)
+			var ly: float = clampf(mouse_pos.y + 40.0, Data.FIELD_TOP + 20.0, Data.FIELD_BOTTOM - 18.0)
+			# 与原因标签错开
+			if absf(ly - reason_pill_y) < 34.0:
+				ly = reason_pill_y + 34.0 if reason_pill_y < ctr.y else reason_pill_y - 34.0
+			ly = clampf(ly, Data.FIELD_TOP + 20.0, Data.FIELD_BOTTOM - 18.0)
+			var pill2 := Rect2(lx - tw2 * 0.5 - 10.0, ly - 13.0, tw2 + 20.0, 26.0)
+			if _pill_box != null:
+				_pill_box.bg_color = Color(0.03, 0.04, 0.07, 0.90)
+				_pill_box.border_color = Color(rcol.r, rcol.g, rcol.b, 0.80)
+				draw_style_box(_pill_box, pill2)
+			else:
+				draw_rect(pill2, Color(0.03, 0.04, 0.07, 0.90))
+			draw_string(_font, Vector2(lx - tw2 * 0.5 + 1.2, ly + 5.9), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs2, Color(0.0, 0.01, 0.03, 0.65))
+			draw_string(_font, Vector2(lx - tw2 * 0.5, ly + 4.6), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs2, tcol)
 
 
 # ══════════════════════════════════════════════════════════
@@ -3129,6 +3822,54 @@ func _draw_vignette() -> void:
 
 func _draw_overlays(state: String) -> void:
 	_draw_vignette()
+
+	# v4：Boss 转阶段演出 —— 短暂全屏压暗 + 暗角脉冲 + 缓慢扭曲弧线（纯视觉，不改游戏速度）
+	if _boss_fx_t > 0.0:
+		var dk: float = clampf(_boss_fx_t / maxf(_boss_fx_dur, 0.05), 0.0, 1.0)
+		var prog: float = 1.0 - dk
+		var env: float = pow(dk, 0.62) * (0.86 + 0.14 * sin(prog * PI * 4.0))
+		var bc: Color = _boss_fx_col
+		var dim_col := Color(0.012 + 0.05 * bc.r, 0.014 + 0.02 * bc.g, 0.028 + 0.02 * bc.b, 0.42 * env)
+		draw_rect(Rect2(0.0, 0.0, VIEW_W, VIEW_H), dim_col)
+		# 暗角脉冲（由外向内 6 圈渐隐）
+		var vn: int = 6
+		for i in range(vn):
+			var f: float = 1.0 - float(i) / float(vn)
+			var va: float = 0.46 * env * f * f
+			if va <= 0.002:
+				continue
+			var bw: float = 36.0 + float(i) * 22.0
+			var vcol := Color(0.02, 0.01, 0.03, va)
+			draw_rect(Rect2(0.0, 0.0, VIEW_W, bw), vcol)
+			draw_rect(Rect2(0.0, VIEW_H - bw, VIEW_W, bw), vcol)
+			draw_rect(Rect2(0.0, bw, bw, VIEW_H - bw * 2.0), vcol)
+			draw_rect(Rect2(VIEW_W - bw, bw, bw, VIEW_H - bw * 2.0), vcol)
+		# 边缘色光脉冲（召唤偏暖橙，狂暴偏红）
+		_draw_border_glow(bc, 0.40 * env)
+		if _boss_fx_kind == "summon" and _font != null:
+			var stxt: String = "首领召唤"
+			var sfs: int = 15
+			var stw: float = _font.get_string_size(stxt, HORIZONTAL_ALIGNMENT_LEFT, -1, sfs).x
+			draw_string(_font, Vector2(VIEW_W * 0.5 - stw * 0.5, Data.FIELD_TOP + 36.0), stxt, HORIZONTAL_ALIGNMENT_LEFT, -1, sfs, Color(1.0, 0.78, 0.48, 0.82 * env))
+
+	if _warp_t > 0.0 and not _warp_pos.is_equal_approx(Vector2.ZERO):
+		var wk: float = clampf(_warp_t / maxf(_warp_dur, 0.05), 0.0, 1.0)
+		var wenv: float = pow(wk, 1.25)
+		var wcol: Color = _warp_col
+		var wp: float = 1.0 - wk
+		# 围绕 Boss 缓慢扩散的偏心弧环（空间扭曲 / 凝滞感）
+		for i in range(3):
+			var rr: float = 44.0 + float(i) * 32.0 + 30.0 * (1.0 - wk * wk)
+			var off: float = wp * 0.55 + float(i) * 0.85
+			draw_arc(_warp_pos, rr, off, off + PI * 0.82, 20, Color(wcol.r, wcol.g, wcol.b, 0.40 * wenv), 2.6, true)
+			draw_arc(_warp_pos + Vector2(2.5 * wk, -1.8 * wk), rr * 0.93, off + PI, off + PI * 1.68, 20, Color(1.0, 0.88, 0.72, 0.26 * wenv), 1.8, true)
+		# 缓慢漂移的放射速度线（拉长画面时间感，无游戏性影响）
+		for i in range(16):
+			var ang: float = float(i) * TAU / 16.0 + 0.19
+			var dv := Vector2(cos(ang), sin(ang))
+			var r0: float = 200.0 + 70.0 * fposmod(float(i) * 0.37 + wp * 0.30, 1.0)
+			var r1: float = r0 + 62.0 + 28.0 * sin(float(i) * 1.7)
+			draw_line(_warp_pos + dv * r0, _warp_pos + dv * r1, Color(wcol.r, wcol.g, wcol.b, 0.16 * wenv), 1.6, true)
 
 	if _pulse_t > 0.0:
 		var k: float = clampf(_pulse_t / 0.55, 0.0, 1.0)

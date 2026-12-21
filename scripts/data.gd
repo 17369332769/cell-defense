@@ -600,10 +600,20 @@ const WAVES := [
 ]
 
 # 取第 wave_number 波（1 基）的波次定义：1..12 用 WAVES；之后为无尽模式程序生成（循环 12 波模板并递增血量/节奏，每 4 波追加首领）。
+# v4：返回值额外包含 "mutation"（变异 key，""=无）与 "mutation_info"（变异表条目，无则 {}）。
+# 注意：每次返回新字典（不要直接与 Data.WAVES[i] 做整字典 == 比较，应比较 hp_scale/groups 等字段）。
 static func wave_def(wave_number: int) -> Dictionary:
+	var w: Dictionary = _wave_base(wave_number)
+	var mkey: String = _pick_mutation(wave_number, w)
+	w["mutation"] = mkey
+	w["mutation_info"] = MUTATIONS[mkey] if mkey != "" else {}
+	return w
+
+# 不含变异字段的原始波次定义（内部与测试用）。
+static func _wave_base(wave_number: int) -> Dictionary:
 	var n: int = WAVES.size()
 	if wave_number <= n:
-		return WAVES[clampi(wave_number - 1, 0, n - 1)]
+		return (WAVES[clampi(wave_number - 1, 0, n - 1)] as Dictionary).duplicate(true)
 	var template: Dictionary = WAVES[(wave_number - 1) % n]
 	var extra: int = wave_number - n
 	var groups: Array = []
@@ -622,6 +632,132 @@ static func wave_def(wave_number: int) -> Dictionary:
 		"hp_scale": float(template.get("hp_scale", 1.0)) * pow(1.16, float(extra)),
 		"groups": groups,
 	}
+
+# 第 wave_number 波的变异 key（""=无变异）。纯函数：只看波次号与该波刷怪列表，方便测试复现。
+# 规则：wave < MUTATION_START_WAVE → ""；否则从 MUTATION_ORDER[(wave - START) % 6] 开始，
+# 按顺序向后找第一个“可用”变异（applies_to 为空 = 全体可用；否则该波刷怪列表须含对应 kind）。
+# 普通 12 波结果：1-2 无；3 甲壳硬化 / 4 隔热膜 / 5 迅捷 / 6 狂化 / 7 再生 / 8 增殖 /
+# 9 甲壳硬化 / 10 隔热膜 / 11 迅捷 / 12 狂化；无尽模式同规则循环（第 8、10 波外的增殖波自动顺延）。
+static func mutation_for_wave(wave_number: int) -> String:
+	if wave_number < 1:
+		return ""
+	return _pick_mutation(wave_number, _wave_base(wave_number))
+
+static func _pick_mutation(wave_number: int, wdef: Dictionary) -> String:
+	if wave_number < MUTATION_START_WAVE:
+		return ""
+	var kinds: Dictionary = {}
+	for g in wdef.get("groups", []):
+		kinds[str(g.get("kind", ""))] = true
+	var pool_n: int = MUTATION_ORDER.size()
+	var base_idx: int = (wave_number - MUTATION_START_WAVE) % pool_n
+	for off in range(pool_n):
+		var key: String = str(MUTATION_ORDER[(base_idx + off) % pool_n])
+		var ap: Array = MUTATIONS[key].get("applies_to", [])
+		if ap.is_empty():
+			return key
+		for k in ap:
+			if kinds.has(str(k)):
+				return key
+	return ""
+
+# 变异定义（未知/空 key 返回 {}）。
+static func mutation_def(key: String) -> Dictionary:
+	return MUTATIONS.get(key, {})
+
+# 该变异是否作用于 kind 这种敌人（applies_to 为空 = 全体）。
+static func mutation_applies(key: String, kind: String) -> bool:
+	if key == "" or not MUTATIONS.has(key):
+		return false
+	var ap: Array = MUTATIONS[key].get("applies_to", [])
+	return ap.is_empty() or ap.has(kind)
+
+# 绕行系数 → 击杀金币加成比例（0..ROUTE_BONUS_MAX）。所有模块统一用这个函数。
+static func route_gold_bonus_for_ratio(ratio: float) -> float:
+	return clampf((ratio - ROUTE_BONUS_MIN_RATIO) * ROUTE_BONUS_PER_RATIO, 0.0, ROUTE_BONUS_MAX)
+
+# ── v4：病原体变异 + 迷宫可见化 规则常数 ────────────────
+# 变异：第 MUTATION_START_WAVE 波起每波抽 1 个变异株（前两波教学不出）；详细表见 MUTATIONS。
+const MUTATION_START_WAVE := 3
+const MUTATION_SFX := "mutation"     # 有变异的波开始时的提示音（audio.gd 的 SFX 名）
+# 迷宫可见化：击杀金币加成 = clamp((绕行系数 - MIN_RATIO) * PER_RATIO, 0, MAX)
+# 绕行系数 = 当前地面最短路长度（格）/ 入口→出口直线距离（格）。
+const ROUTE_BONUS_MIN_RATIO := 1.10  # 绕行 <10% 不给加成
+const ROUTE_BONUS_PER_RATIO := 0.35  # 每多绕 1 倍直线距离 +35% 击杀金币
+const ROUTE_BONUS_MAX := 0.40        # 上限 +40%，防刷
+# 连击：两次击杀间隔 ≤ COMBO_WINDOW 秒算连击（统计最高连击 max_combo）
+const COMBO_WINDOW := 2.5
+
+# ── 病原体变异表（v4）─────────────────────────────────
+# 每条变异字段：
+#   key/name/icon/color/short/desc/counter —— 展示用（icon 是给渲染器/UI 画标记的 key；
+#       short 是预告条/状态栏的一句话短标签；desc 是完整效果；counter 是应对提示）。
+#   applies_to: Array[String] —— 空数组 = 本波所有敌人；否则只影响列出的敌人种类，
+#       且只有该波刷怪列表里出现这些种类时才会抽到（见 mutation_for_wave）。
+#   direct_taken_mult: 非持续伤害（塔的直接攻击）承伤倍率，默认 1.0
+#   dot_taken_mult: 持续伤害（毒/灼烧/腐蚀池）承伤倍率，默认 1.0
+#   speed_mult: 基础移速倍率，默认 1.0
+#   slow_mult: 减速效果（slow_factor）倍率，默认 1.0（0.5 = 减速减半）
+#   enrage_threshold / enrage_speed_mult: 血量比例 ≤ 阈值后移速额外 × 倍率（默认不启用）
+#   regen_pct / regen_delay: 每秒回复最大生命比例；受伤后 regen_delay 秒内暂停回血
+#   split_count / split_hp_ratio / split_speed_mult: 覆盖分裂菌的 split（数量/血量比例/子体移速倍率）
+const MUTATION_ORDER := ["armored", "insulated", "swift", "frenzy", "regen", "split_boost"]
+const MUTATIONS := {
+	"armored": {
+		"key": "armored", "name": "甲壳硬化", "icon": "armor",
+		"color": Color(0.72, 0.84, 1.0, 1.0),
+		"short": "直接伤害 -25%",
+		"desc": "甲壳硬化：直接攻击伤害 -25%，持续伤害不受影响",
+		"counter": "用腐蚀池、毒雾、烈焰等持续伤害绕过甲壳",
+		"applies_to": [],
+		"direct_taken_mult": 0.75,
+	},
+	"insulated": {
+		"key": "insulated", "name": "隔热膜", "icon": "insulated",
+		"color": Color(1.0, 0.68, 0.36, 1.0),
+		"short": "持续伤害 -60%",
+		"desc": "隔热膜：灼烧/毒/腐蚀池伤害 -60%，直接攻击不受影响",
+		"counter": "改用连发、激光、浆细胞、杀伤T细胞等直接伤害塔",
+		"applies_to": [],
+		"dot_taken_mult": 0.40,
+	},
+	"swift": {
+		"key": "swift", "name": "迅捷", "icon": "swift",
+		"color": Color(0.45, 1.0, 0.85, 1.0),
+		"short": "移速 +28% · 减速减半",
+		"desc": "迅捷：移速 +28%，受到的减速效果减半",
+		"counter": "靠迷宫绕路拉长路线，并堆高爆发输出",
+		"applies_to": [],
+		"speed_mult": 1.28, "slow_mult": 0.5,
+	},
+	"frenzy": {
+		"key": "frenzy", "name": "狂化", "icon": "frenzy",
+		"color": Color(1.0, 0.45, 0.48, 1.0),
+		"short": "残血移速 +45%",
+		"desc": "狂化：血量降到 50% 以下后移速 +45%",
+		"counter": "用杀伤T细胞「处决」或集中爆发在残血阶段速杀",
+		"applies_to": [],
+		"enrage_threshold": 0.5, "enrage_speed_mult": 1.45,
+	},
+	"regen": {
+		"key": "regen", "name": "再生", "icon": "regen",
+		"color": Color(0.55, 0.95, 0.50, 1.0),
+		"short": "每秒回血 1.5%",
+		"desc": "再生：每秒回复 1.5% 最大生命，受伤后 1.5 秒内不回血",
+		"counter": "保持持续火力覆盖，或用高爆发在回血前击杀",
+		"applies_to": [],
+		"regen_pct": 0.015, "regen_delay": 1.5,
+	},
+	"split_boost": {
+		"key": "split_boost", "name": "增殖", "icon": "split",
+		"color": Color(0.90, 0.62, 1.0, 1.0),
+		"short": "分裂 4 只 · 更快",
+		"desc": "增殖：分裂菌死亡后分裂出 4 只孢子，子体血量不变、移速 +15%",
+		"counter": "用 NK 细胞或浆细胞「扩散」范围清场",
+		"applies_to": ["splitter"],
+		"split_count": 4, "split_hp_ratio": 1.0, "split_speed_mult": 1.15,
+	},
+}
 
 # ── 配色（显微镜下的深海军蓝 + 生物荧光）──────────────
 const PALETTE := {
