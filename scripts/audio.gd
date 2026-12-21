@@ -9,11 +9,14 @@ extends Node
 ##   2. play("boss") / play("boss_kill") 触发音乐 ducking：0.15s 内平滑压低 7 dB，
 ##      保持约 1.4s 后 0.45s 平滑恢复（由 _process 驱动；静音期间冻结状态不破坏）。
 ##   3. hit 等高频重复音效在 play() 中做确定性音高轮换（0.94 / 1.0 / 1.06）。
+##
+## v5 改动：新增 4 个显微荧光 UI 交互音效（hover / select / panel_open / panel_close），
+##   合计 33 个音效；响度由 wav 目标表统一（hover -23 / panel_open·close -16 / select -15）。
 
 const AUDIO_DIR := "res://audio/"
 const MUSIC_NAME := "music"
 
-## 音效名全集（与 audio/<name>.wav 一一对应，共 29 个：v3 的 28 个 + v4 的 mutation）
+## 音效名全集（与 audio/<name>.wav 一一对应，共 33 个：v4 的 29 个 + v5 的 4 个 UI 交互音效）
 const SFX_NAMES: Array[String] = [
 	"shoot_neutrophil", "shoot_macrophage", "shoot_plasma", "shoot_killer",
 	"shoot_laser", "shoot_toxin", "shoot_weaken", "shoot_rail",
@@ -22,6 +25,7 @@ const SFX_NAMES: Array[String] = [
 	"wave_start", "wave_clear", "won", "lost", "click", "error", "boss",
 	"shield_break", "split", "boss_skill", "boss_kill",
 	"mutation",
+	"hover", "select", "panel_open", "panel_close",
 ]
 
 const POOL_SIZE := 12              # 同时可叠加的音效播放器数量
@@ -30,8 +34,9 @@ const SFX_BASE_DB := -6.0          # 音效基础音量
 const MUSIC_DB := -17.0            # 背景音乐音量（明显低于音效）
 
 ## 个体音量微调（dB）。wav 本身已按感知响度统一（见 tests/gen_audio.py 的 TARGET_RMS_DB）：
-##   塔射击 -16 / 击杀·战斗·UI -15 / 波次·全局·变异 -14 / Boss 三件套 -12.5 / hit -19 / click -20。
-## 这里只给 Boss 家族加一点层次，让它们在压低音乐时更突出；其余音效 trim 均为 0。
+##   塔射击 -16 / 击杀·战斗·UI·select -15 / panel_open·close -16 / 波次·全局·变异 -14 /
+##   Boss 三件套 -12.5 / hit -19 / click -20 / hover -23（明显轻于 click）。
+## 这里只给 Boss 家族加一点层次，让它们在压低音乐时更突出；其余音效（含 v5 UI 音效）trim 均为 0。
 const SFX_VOLUME_TRIM := {
 	"boss": 2.0,
 	"boss_kill": 3.0,
