@@ -1,0 +1,601 @@
+extends RefCounted
+## 细胞阵地 v5 —— 界面 / 视觉设计规范（方向 A · 显微荧光）
+## 深靛蓝 / 暗紫组织背景 + 荧光染色细胞 + 玻璃质感霓虹 HUD。
+## 用法：const UI := preload("res://scripts/ui_theme.gd")  或  Data.UI_THEME
+##       UI.C.cyan / UI.state_colors("hover", "primary") / UI.draw_panel(self, rect, {...})
+## 说明：本文件只提供「令牌 + 通用绘制函数 + 素材加载回退」，不含玩法逻辑；
+##       所有绘制函数都是 static，第一个参数 ci 传调用方（ui.gd / renderer.gd 的 self）。
+##       素材缺失（未生成 / 未被 Godot 导入）时 art_tex() 返回 null，调用方必须回退到现有程序化绘制。
+
+# ── 配色令牌 ─────────────────────────────────────────────
+const C := {
+	# 底与组织背景
+	"bg_deep": Color(0.03137, 0.04706, 0.10980, 1.0),      # #080C1C
+	"bg": Color(0.04706, 0.07059, 0.18824, 1.0),           # #0C1230
+	"bg_purple": Color(0.10196, 0.06275, 0.25098, 1.0),    # #1A1040 暗紫组织
+	"field": Color(0.03922, 0.06667, 0.17255, 1.0),        # #0A112C 战场底
+	# 玻璃面板
+	"glass": Color(0.05490, 0.08627, 0.20392, 0.82),       # rgba(14,22,52,0.82)
+	"glass_deep": Color(0.03922, 0.06275, 0.15686, 0.92),  # 更深的内嵌卡片底
+	"glass_light": Color(0.09412, 0.14118, 0.31373, 0.78), # 抬起的卡片/hover
+	"glass_hi": Color(1.0, 1.0, 1.0, 0.09),                # 顶部高光线
+	"glass_hi_strong": Color(1.0, 1.0, 1.0, 0.18),
+	# 描边
+	"border": Color(0.30980, 0.89020, 0.87843, 0.55),     # 青色描边 #4FE3E0
+	"border_soft": Color(0.30980, 0.89020, 0.87843, 0.22),
+	"border_strong": Color(0.30980, 0.89020, 0.87843, 0.92),
+	# 强调色
+	"cyan": Color(0.30980, 0.89020, 0.87843, 1.0),        # #4FE3E0 青
+	"mint": Color(0.23137, 0.90980, 0.69020, 1.0),        # #3BE8B0 薄荷绿
+	"gold": Color(1.0, 0.78431, 0.34118, 1.0),            # #FFC857 琥珀金
+	"pink": Color(1.0, 0.36078, 0.54118, 1.0),            # #FF5C8A 品红
+	"red": Color(1.0, 0.30196, 0.36863, 1.0),             # #FF4D5E 危险红
+	# 文字
+	"text": Color(0.91765, 0.94902, 1.0, 1.0),            # #EAF2FF
+	"text_sub": Color(0.62353, 0.69020, 0.81569, 1.0),    # #9FB0D0
+	"text_dim": Color(0.41961, 0.49804, 0.65098, 1.0),    # #6B7FA6
+	# 阴影/遮罩
+	"shadow": Color(0.0, 0.0, 0.0, 0.45),
+	"overlay": Color(0.01569, 0.02745, 0.07451, 0.72),    # 过场/弹窗压暗
+	"white": Color(1.0, 1.0, 1.0, 1.0),
+	"black": Color(0.0, 0.0, 0.0, 1.0),
+}
+
+# ── 字号层级（全部用内置 Noto Sans SC：res://fonts/NotoSansSC.otf）──
+const FONT_SIZE := {
+	"title": 50,       # 主标题（44–52，带发光）
+	"title_sm": 44,
+	"subtitle": 19,    # 副标题（18–20）
+	"panel_title": 22, # 面板标题（20–22）
+	"heading": 18,     # 卡片标题/按钮大字
+	"body": 16,        # 正文（15–16）
+	"body_sm": 15,
+	"small": 14,
+	"caption": 13,     # 说明/角标（12–13）
+	"micro": 12,
+	"hotkey": 11,
+}
+
+# ── 间距（4/8 网格）与圆角 ──────────────────────────────
+const SPACE := {"xs": 4, "sm": 8, "md": 12, "lg": 16, "xl": 20, "xxl": 24}
+const RADIUS := {"sm": 8, "md": 12, "lg": 16, "pill": 18}
+const ICON_BUTTON_SIZE := 36.0  # 图标按钮统一 36×36 圆角方块玻璃底
+const PANEL_BORDER_W := 1
+
+# ── 动效时序（秒） ───────────────────────────────────────
+const DUR_FAST := 0.12          # 图标/按钮按下
+const DUR_PANEL := 0.16         # 面板淡入/上滑 120–180ms
+const DUR_HOVER := 0.10
+const HOVER_LIFT := 1.5         # hover 轻微上浮像素
+const PRESS_SINK := 1.5         # pressed 下沉像素
+const HOVER_SCALE := 1.03       # hover 轻微放大
+const PANEL_SLIDE := 10.0       # 面板上滑像素
+
+const ART_ROOT := "res://assets/art/"
+const FONT_PATH := "res://fonts/NotoSansSC.otf"
+
+static var _font_cache: Font = null
+static var _art_cache: Dictionary = {}
+
+
+# ── 基础颜色工具 ─────────────────────────────────────────
+
+static func a(c: Color, alpha: float) -> Color:
+	return Color(c.r, c.g, c.b, c.a * alpha)
+
+
+## 数值变化着色：上升绿 / 下降红 / 不变次文字色（v5 分支对比用）
+static func delta_color(delta: float) -> Color:
+	if delta > 0.0001:
+		return C.mint
+	if delta < -0.0001:
+		return C.red
+	return C.text_sub
+
+
+## 生命/血量比例 → 颜色（高=薄荷绿 → 中=琥珀金 → 低=危险红）
+static func health_color(ratio: float) -> Color:
+	var r: float = clampf(ratio, 0.0, 1.0)
+	if r > 0.6:
+		return C.mint
+	if r > 0.3:
+		return C.gold
+	return C.red
+
+
+## 缓出曲线：给面板淡入/上滑用（t: 0..1）
+static func ease_out(t: float) -> float:
+	var x: float = clampf(t, 0.0, 1.0)
+	return 1.0 - (1.0 - x) * (1.0 - x)
+
+
+## 面板入场进度 0..1 → alpha（用于 120–180ms 淡入/上滑）
+static func appear_alpha(elapsed: float, dur: float = DUR_PANEL) -> float:
+	return ease_out(elapsed / maxf(dur, 0.001))
+
+
+## 面板入场进度 0..1 → 垂直偏移（从下往上滑入，返回正的像素偏移）
+static func appear_slide(elapsed: float, dur: float = DUR_PANEL, dist: float = PANEL_SLIDE) -> float:
+	return (1.0 - ease_out(elapsed / maxf(dur, 0.001))) * dist
+
+
+# ── 按钮状态 / 变体配色 ──────────────────────────────────
+## state: normal / hover / pressed / disabled / selected（selected 等同 hover 但描边更亮）
+## variant: default（玻璃）/ primary（薄荷绿主按钮）/ cyan / gold / danger / ghost / pink
+## 返回 {bg, border, border_w, text, glow, glow_size, shadow, shadow_size, lift, scale, alpha}
+static func state_colors(state: String, variant: String = "default") -> Dictionary:
+	var base: Color = C.glass_light
+	var border: Color = C.border_soft
+	var text: Color = C.text
+	var accent: Color = C.cyan
+	var glow: Color = Color(0, 0, 0, 0)
+	var glow_size: int = 0
+	var shadow: Color = Color(0, 0, 0, 0.35)
+	var shadow_size: int = 6
+	var lift: float = 0.0
+	var scale: float = 1.0
+	var alpha: float = 1.0
+	var bw: int = 1
+	match variant:
+		"primary":
+			accent = C.mint
+			base = Color(0.10980, 0.55294, 0.42745, 0.96)
+			border = Color(0.52, 1.0, 0.82, 0.88)
+			text = Color(0.97, 1.0, 0.99, 1.0)
+			glow = a(C.mint, 0.30)
+			glow_size = 14
+			bw = 2
+		"cyan":
+			accent = C.cyan
+		"gold":
+			accent = C.gold
+			base = Color(0.20392, 0.17255, 0.09412, 0.85)
+			border = a(C.gold, 0.55)
+		"danger":
+			accent = C.red
+			base = Color(0.23529, 0.09412, 0.13333, 0.85)
+			border = a(C.red, 0.55)
+		"pink":
+			accent = C.pink
+		"ghost":
+			accent = C.cyan
+			base = Color(0.05490, 0.08627, 0.20392, 0.45)
+			border = C.border_soft
+		_:
+			accent = C.cyan
+	match state:
+		"hover", "selected":
+			base = Color(clampf(base.r * 1.28 + 0.03, 0.0, 1.0), clampf(base.g * 1.28 + 0.03, 0.0, 1.0), clampf(base.b * 1.28 + 0.04, 0.0, 1.0), 0.94)
+			border = Color(accent.r, accent.g, accent.b, 0.95 if state == "hover" else 1.0)
+			glow = a(accent, 0.34 if state == "hover" else 0.46)
+			glow_size = 12 if state == "hover" else 16
+			lift = -HOVER_LIFT
+			scale = HOVER_SCALE if state == "hover" else 1.0
+			bw = 2 if variant == "primary" or state == "selected" else 1
+		"pressed":
+			base = Color(base.r * 0.72, base.g * 0.72, base.b * 0.74, 0.96)
+			border = a(accent, 0.75)
+			glow = a(accent, 0.18)
+			glow_size = 6
+			lift = PRESS_SINK
+			scale = 0.985
+			shadow_size = 2
+			shadow = Color(0, 0, 0, 0.45)
+		"disabled":
+			base = Color(0.11765, 0.14510, 0.23529, 0.62)
+			border = Color(0.49, 0.54, 0.65, 0.26)
+			text = Color(0.55, 0.61, 0.72, 0.62)
+			accent = Color(0.49, 0.54, 0.65, 0.5)
+			glow = Color(0, 0, 0, 0)
+			glow_size = 0
+			shadow = Color(0, 0, 0, 0.15)
+			shadow_size = 3
+			alpha = 0.78
+		_:
+			pass
+	return {
+		"bg": base, "border": border, "border_w": bw, "text": text, "accent": accent,
+		"glow": glow, "glow_size": glow_size, "shadow": shadow, "shadow_size": shadow_size,
+		"lift": lift, "scale": scale, "alpha": alpha,
+	}
+
+
+# ── StyleBox 与通用绘制 ──────────────────────────────────
+
+static func make_sb(bg: Color, border: Color, radius: int = 12, border_w: int = 1, shadow_col: Color = Color(0, 0, 0, 0), shadow_size: int = 0, shadow_off: Vector2 = Vector2.ZERO) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.border_color = border
+	sb.border_width_left = border_w
+	sb.border_width_right = border_w
+	sb.border_width_top = border_w
+	sb.border_width_bottom = border_w
+	sb.corner_radius_top_left = radius
+	sb.corner_radius_top_right = radius
+	sb.corner_radius_bottom_left = radius
+	sb.corner_radius_bottom_right = radius
+	sb.shadow_color = shadow_col
+	sb.shadow_size = shadow_size
+	sb.shadow_offset = shadow_off
+	sb.anti_aliasing = true
+	return sb
+
+
+## 统一玻璃面板：半透明深蓝底 + 1px 青色描边 + 顶部高光 + 柔和外发光/阴影
+## opts: "radius":12, "level":0(0主面板/1内嵌卡片/2抬起选中), "accent":C.cyan,
+##       "alpha":1.0, "glow":true, "shadow":true, "border_w":1
+static func draw_panel(ci: CanvasItem, rect: Rect2, opts: Dictionary = {}) -> void:
+	var radius: int = int(opts.get("radius", RADIUS["md"]))
+	var level: int = int(opts.get("level", 0))
+	var accent: Color = opts.get("accent", C.cyan)
+	var am: float = float(opts.get("alpha", 1.0))
+	var glow_on: bool = bool(opts.get("glow", true))
+	var shadow_on: bool = bool(opts.get("shadow", true))
+	var bg: Color = C.glass
+	var border: Color = C.border
+	var border_w: int = int(opts.get("border_w", PANEL_BORDER_W))
+	var shadow_col: Color = a(C.shadow, 0.9) if shadow_on else Color(0, 0, 0, 0)
+	var shadow_size: int = 10 if level != 1 else 4
+	if level == 1:
+		bg = C.glass_deep
+		border = C.border_soft
+		shadow_col = Color(0, 0, 0, 0.25) if shadow_on else Color(0, 0, 0, 0)
+	elif level == 2:
+		bg = C.glass_light
+		border = a(accent, 0.92)
+		border_w = 2
+		shadow_col = a(accent, 0.34) if glow_on else Color(0, 0, 0, 0.35)
+		shadow_size = 14
+	# 外发光：用一层透明底 + 大阴影模拟（StyleBoxFlat 的 shadow 不占布局）
+	if glow_on and level == 0:
+		var glow_sb := make_sb(Color(0, 0, 0, 0), Color(0, 0, 0, 0), radius, 0, a(accent, 0.16 * am), 16, Vector2.ZERO)
+		ci.draw_style_box(glow_sb, rect)
+	var sb := make_sb(a(bg, am), a(border, am), radius, border_w, a(shadow_col, am), shadow_size, Vector2(0, 3 if level != 1 else 2))
+	ci.draw_style_box(sb, rect)
+	draw_top_highlight(ci, rect, radius, 0.9 * am)
+
+
+## 面板顶部高光（沿圆角内侧的一条渐隐白线 + 极淡上半部提亮）
+static func draw_top_highlight(ci: CanvasItem, rect: Rect2, radius: int = 12, strength: float = 1.0) -> void:
+	var inset: float = 6.0
+	var x0: float = rect.position.x + maxf(float(radius), inset) - 2.0
+	var x1: float = rect.end.x - maxf(float(radius), inset) + 2.0
+	if x1 - x0 > 12.0:
+		var mid: float = (x0 + x1) * 0.5
+		var half: float = (x1 - x0) * 0.5
+		var col: Color = Color(1, 1, 1, 0.22 * strength)
+		ci.draw_line(Vector2(x0, rect.position.y + 1.5), Vector2(mid - half * 0.35, rect.position.y + 1.5), a(col, 0.55), 1.2, true)
+		ci.draw_line(Vector2(mid - half * 0.35, rect.position.y + 1.5), Vector2(mid, rect.position.y + 1.5), col, 1.2, true)
+		ci.draw_line(Vector2(mid, rect.position.y + 1.5), Vector2(mid + half * 0.35, rect.position.y + 1.5), col, 1.2, true)
+		ci.draw_line(Vector2(mid + half * 0.35, rect.position.y + 1.5), Vector2(x1, rect.position.y + 1.5), a(col, 0.55), 1.2, true)
+	# 上半部极淡亮带（两层细线模拟玻璃反光）
+	ci.draw_line(Vector2(rect.position.x + float(radius), rect.position.y + 4.0), Vector2(rect.end.x - float(radius), rect.position.y + 4.0), Color(1, 1, 1, 0.045 * strength), 3.0, true)
+
+
+## 统一玻璃按钮（只画底/描边/发光，不画文字；文字由调用方用 _text_* 绘制，颜色取 state_colors().text）
+## 返回实际绘制的矩形（已应用 pressed 下沉 / hover 上浮；调用方画文字时用返回值定位）
+static func draw_button(ci: CanvasItem, rect: Rect2, state: String, opts: Dictionary = {}) -> Rect2:
+	var variant: String = str(opts.get("variant", "default"))
+	var radius: int = int(opts.get("radius", RADIUS["md"]))
+	var am: float = float(opts.get("alpha", 1.0))
+	var sc: Dictionary = state_colors(state, variant)
+	var r: Rect2 = rect
+	var lift: float = float(sc["lift"])
+	if not is_zero_approx(lift):
+		r.position.y += lift
+	var pulse: float = float(opts.get("pulse", 0.0))  # 0..1 额外呼吸光（主按钮用）
+	var glow_col: Color = sc["glow"]
+	var glow_size: int = int(sc["glow_size"])
+	if pulse > 0.0 and state != "disabled":
+		glow_col = a(glow_col.lerp(sc["accent"], 0.5), clampf(glow_col.a + 0.22 * pulse, 0.0, 1.0))
+		glow_size += int(6.0 * pulse)
+	if glow_size > 0:
+		var glow_sb := make_sb(Color(0, 0, 0, 0), Color(0, 0, 0, 0), radius, 0, a(glow_col, am), glow_size, Vector2(0, 2))
+		ci.draw_style_box(glow_sb, r)
+	var sb := make_sb(a(sc["bg"], am), a(sc["border"], am), radius, int(sc["border_w"]), a(sc["shadow"], am * (0.0 if state == "disabled" else 1.0)), int(sc["shadow_size"]) if state != "disabled" else 0, Vector2(0, 2))
+	ci.draw_style_box(sb, r)
+	if state != "disabled":
+		draw_top_highlight(ci, r, radius, 0.8 * am)
+	return r
+
+
+## 胶囊 / chip：bg + 描边 + 可选发光（状态条、标签、绕行 chip 用）
+## opts: "bg_alpha":0.16, "border_alpha":0.55, "selected":false, "hovered":false, "alpha":1.0, "glow":false
+static func draw_chip(ci: CanvasItem, rect: Rect2, accent: Color, opts: Dictionary = {}) -> void:
+	var selected: bool = bool(opts.get("selected", false))
+	var hovered: bool = bool(opts.get("hovered", false))
+	var am: float = float(opts.get("alpha", 1.0))
+	var radius: int = int(opts.get("radius", int(rect.size.y * 0.5)))
+	var bg_a: float = float(opts.get("bg_alpha", 0.22 if (selected or hovered) else 0.13))
+	var bd_a: float = float(opts.get("border_alpha", 0.95 if selected else (0.78 if hovered else 0.5)))
+	var bg: Color = Color(accent.r * 0.35 + 0.02, accent.g * 0.35 + 0.03, accent.b * 0.35 + 0.07, bg_a)
+	if bool(opts.get("glow", false)) or selected:
+		var glow_sb := make_sb(Color(0, 0, 0, 0), Color(0, 0, 0, 0), radius, 0, a(accent, 0.30 * am), 10 if selected else 6, Vector2(0, 1))
+		ci.draw_style_box(glow_sb, rect)
+	ci.draw_style_box(make_sb(a(bg, am), a(accent, bd_a * am), radius, 1 if not selected else 2, Color(0, 0, 0, 0.25 * am), 3 if not hovered else 5, Vector2(0, 1)), rect)
+	draw_top_highlight(ci, rect, radius, 0.55 * am)
+
+
+## 36×36 图标按钮玻璃底（配 draw_icon 矢量图标）。active=true 时用强调色描边+微亮底。
+## opts: "accent":C.cyan, "radius":10, "alpha":1.0
+static func draw_icon_button(ci: CanvasItem, rect: Rect2, state: String, active: bool = false, opts: Dictionary = {}) -> void:
+	var accent: Color = opts.get("accent", C.cyan)
+	var radius: int = int(opts.get("radius", 10))
+	var am: float = float(opts.get("alpha", 1.0))
+	var sc: Dictionary = state_colors("hover" if (active and state == "normal") else state, "default")
+	if active and state == "normal":
+		sc["bg"] = Color(accent.r * 0.26 + 0.03, accent.g * 0.26 + 0.04, accent.b * 0.26 + 0.08, 0.86)
+		sc["border"] = a(accent, 0.88)
+		sc["glow"] = a(accent, 0.26)
+		sc["glow_size"] = 8
+	var r: Rect2 = rect
+	var lift: float = float(sc["lift"])
+	if not is_zero_approx(lift):
+		r.position.y += lift
+	if state != "disabled" and int(sc["glow_size"]) > 0:
+		ci.draw_style_box(make_sb(Color(0, 0, 0, 0), Color(0, 0, 0, 0), radius, 0, a(sc["glow"], am), int(sc["glow_size"]), Vector2(0, 1)), r)
+	ci.draw_style_box(make_sb(a(sc["bg"], am), a(sc["border"], am), radius, int(sc["border_w"]) if active else 1, a(C.shadow, am * 0.8) if state != "disabled" else Color(0, 0, 0, 0), 5 if state != "disabled" else 0, Vector2(0, 2)), r)
+	if state != "disabled":
+		draw_top_highlight(ci, r, radius, 0.7 * am)
+
+
+## 分段控件段（难度/模式选择）：选中高亮 + hover，不画文字
+static func draw_segment(ci: CanvasItem, rect: Rect2, selected: bool, hovered: bool, accent: Color = C.cyan, radius: int = 9, alpha: float = 1.0) -> void:
+	if selected:
+		ci.draw_style_box(make_sb(Color(0, 0, 0, 0), Color(0, 0, 0, 0), radius, 0, a(accent, 0.34), 10, Vector2(0, 1)), rect)
+		var bg: Color = Color(accent.r * 0.30 + 0.03, accent.g * 0.30 + 0.04, accent.b * 0.30 + 0.08, 0.90)
+		ci.draw_style_box(make_sb(bg, a(accent, 0.95), radius, 2, a(C.shadow, 0.4), 4, Vector2(0, 2)), rect)
+		draw_top_highlight(ci, rect, radius, 0.9 * alpha)
+	elif hovered:
+		draw_style_box_simple(ci, rect, Color(accent.r, accent.g, accent.b, 0.12), a(accent, 0.45), radius, 1, alpha)
+		draw_top_highlight(ci, rect, radius, 0.5)
+	else:
+		draw_style_box_simple(ci, rect, Color(0.05, 0.08, 0.20, 0.35), Color(0.49, 0.60, 0.78, 0.18), radius, 1, alpha)
+
+
+static func draw_style_box_simple(ci: CanvasItem, rect: Rect2, bg: Color, border: Color, radius: int = 10, border_w: int = 1, alpha: float = 1.0) -> void:
+	ci.draw_style_box(make_sb(a(bg, alpha), a(border, alpha), radius, border_w, Color(0, 0, 0, 0), 0, Vector2.ZERO), rect)
+
+
+## 进度条/生命条：深底槽 + 圆角填充 + 顶部高光
+static func draw_bar(ci: CanvasItem, rect: Rect2, ratio: float, fill: Color, opts: Dictionary = {}) -> void:
+	var radius: int = int(opts.get("radius", int(rect.size.y * 0.5)))
+	var am: float = float(opts.get("alpha", 1.0))
+	var r: float = clampf(ratio, 0.0, 1.0)
+	ci.draw_style_box(make_sb(Color(0.03, 0.05, 0.13, 0.88), Color(0.49, 0.60, 0.78, 0.22), radius, 1, Color(0, 0, 0, 0.3), 2, Vector2(0, 1)), rect)
+	if r > 0.001:
+		var w: float = maxf(rect.size.x * r, float(radius) * 2.0 if rect.size.x * r >= float(radius) * 2.0 else rect.size.x * r)
+		var fill_rect := Rect2(rect.position.x + 1.0, rect.position.y + 1.0, maxf(w - 2.0, 1.0), rect.size.y - 2.0)
+		ci.draw_style_box(make_sb(a(fill, am), a(fill.lightened(0.35), 0.55 * am), radius, 0, Color(0, 0, 0, 0), 0, Vector2.ZERO), fill_rect)
+		if fill_rect.size.y > 6.0 and fill_rect.size.x > 8.0:
+			ci.draw_line(Vector2(fill_rect.position.x + 3.0, fill_rect.position.y + 1.5), Vector2(fill_rect.end.x - 3.0, fill_rect.position.y + 1.5), Color(1, 1, 1, 0.28 * am), 1.0, true)
+
+
+# ── 字体 / 文字工具 ──────────────────────────────────────
+
+static func font() -> Font:
+	if _font_cache == null:
+		_font_cache = load(FONT_PATH) as Font
+		if _font_cache == null:
+			_font_cache = ThemeDB.fallback_font
+	return _font_cache
+
+
+static func text_width(text: String, size: int, spacing: float = 0.0) -> float:
+	var w: float = font().get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+	if spacing != 0.0:
+		w += spacing * float(maxi(text.length() - 1, 0))
+	return w
+
+
+## 发光标题：阴影 + 两层青色外发光 + 亮色字面 + 顶部高光叠层。返回基线起点 x。
+static func draw_title(ci: CanvasItem, cx: float, baseline_y: float, text: String, size: int = 50, t: float = 0.0) -> void:
+	var f: Font = font()
+	var tw: float = f.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+	var x: float = cx - tw * 0.5
+	var pulse: float = 0.5 + 0.5 * sin(t * 1.8)
+	ci.draw_string(f, Vector2(x + 3.0, baseline_y + 4.0), text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, Color(0.0, 0.0, 0.02, 0.55))
+	ci.draw_string_outline(f, Vector2(x, baseline_y), text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, 14, Color(C.cyan.r, C.cyan.g, C.cyan.b, 0.10 + 0.05 * pulse))
+	ci.draw_string_outline(f, Vector2(x, baseline_y), text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, 6, Color(C.cyan.r, C.cyan.g, C.cyan.b, 0.26 + 0.08 * pulse))
+	ci.draw_string_outline(f, Vector2(x, baseline_y), text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, 2, Color(0.74, 0.97, 1.0, 0.55))
+	ci.draw_string(f, Vector2(x, baseline_y), text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, Color(0.93, 0.98, 1.0, 1.0))
+	# 字面顶部冷白高光
+	ci.draw_string(f, Vector2(x, baseline_y - 1.0), text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, Color(1.0, 1.0, 1.0, 0.16))
+
+
+## 带字距的居中文字（副标题/小标签）
+static func draw_spaced_center(ci: CanvasItem, cx: float, baseline_y: float, text: String, size: int, color: Color, spacing: float = 2.0) -> void:
+	var f: Font = font()
+	var w: float = text_width(text, size, spacing)
+	var x: float = cx - w * 0.5
+	for i in range(text.length()):
+		var ch: String = text.substr(i, 1)
+		ci.draw_string(f, Vector2(x, baseline_y), ch, HORIZONTAL_ALIGNMENT_LEFT, -1, size, color)
+		x += f.get_string_size(ch, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x + spacing
+
+
+## 发光文字（标题/大数字）：一层柔和描边 + 字面
+static func draw_text_glow(ci: CanvasItem, pos: Vector2, text: String, size: int, color: Color, glow: Color, glow_w: int = 5) -> void:
+	var f: Font = font()
+	ci.draw_string_outline(f, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, glow_w, glow)
+	ci.draw_string(f, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, color)
+
+
+## 居中发光文字
+static func draw_text_center_glow(ci: CanvasItem, cx: float, baseline_y: float, text: String, size: int, color: Color, glow: Color, glow_w: int = 5) -> void:
+	var tw: float = text_width(text, size)
+	draw_text_glow(ci, Vector2(cx - tw * 0.5, baseline_y), text, size, color, glow, glow_w)
+
+
+# ── 矢量小图标（线性、圆头，与 A 风格一致）──────────────────
+## name: pause / play / speed / mute / sound / settings / star / arrow_up / arrow_down /
+##       clock / cross / check / lock / restart / home / chevron_right
+static func draw_icon(ci: CanvasItem, name: String, center: Vector2, size: float, color: Color) -> void:
+	var s: float = size * 0.5
+	var w: float = maxf(1.6, size * 0.10)
+	match name:
+		"pause":
+			var bw: float = size * 0.20
+			var bh: float = size * 0.62
+			ci.draw_rect(Rect2(center.x - size * 0.28, center.y - bh * 0.5, bw, bh), color)
+			ci.draw_rect(Rect2(center.x + size * 0.08, center.y - bh * 0.5, bw, bh), color)
+		"play":
+			var pts := PackedVector2Array([
+				center + Vector2(-s * 0.55, -s * 0.72),
+				center + Vector2(s * 0.78, 0.0),
+				center + Vector2(-s * 0.55, s * 0.72),
+			])
+			ci.draw_colored_polygon(pts, color)
+		"speed":
+			for k in range(2):
+				var ox: float = -s * 0.55 + float(k) * s * 0.62
+				var pts2 := PackedVector2Array([
+					center + Vector2(ox, -s * 0.62),
+					center + Vector2(ox + s * 0.66, 0.0),
+					center + Vector2(ox, s * 0.62),
+				])
+				ci.draw_colored_polygon(pts2, color)
+		"mute", "sound":
+			# 喇叭：小矩形 + 梯形
+			ci.draw_rect(Rect2(center.x - s * 0.78, center.y - s * 0.26, s * 0.36, s * 0.52), color)
+			var sp := PackedVector2Array([
+				center + Vector2(-s * 0.44, -s * 0.28),
+				center + Vector2(-s * 0.02, -s * 0.66),
+				center + Vector2(-s * 0.02, s * 0.66),
+				center + Vector2(-s * 0.44, s * 0.28),
+			])
+			ci.draw_colored_polygon(sp, color)
+			if name == "mute":
+				var c0: Vector2 = center + Vector2(s * 0.34, 0.0)
+				var d: float = s * 0.30
+				ci.draw_line(c0 + Vector2(-d, -d), c0 + Vector2(d, d), color, w, true)
+				ci.draw_line(c0 + Vector2(d, -d), c0 + Vector2(-d, d), color, w, true)
+			else:
+				for k in range(2):
+					var rr: float = s * (0.34 + 0.30 * float(k))
+					ci.draw_arc(center + Vector2(-s * 0.02, 0.0), rr, -0.82, 0.82, 10, color, w, true)
+		"settings":
+			for k in range(3):
+				var y: float = center.y + (float(k) - 1.0) * s * 0.58
+				ci.draw_line(Vector2(center.x - s * 0.80, y), Vector2(center.x + s * 0.80, y), color, w, true)
+				var kx: float = [-0.34, 0.28, -0.06][k] * s
+				ci.draw_circle(Vector2(center.x + kx, y), maxf(2.2, s * 0.24), color)
+		"star":
+			ci.draw_colored_polygon(ngon_points(center, s * 0.92, 5, -PI * 0.5, 0.44), color)
+		"arrow_up":
+			ci.draw_line(center + Vector2(-s * 0.62, s * 0.34), center + Vector2(0, -s * 0.44), color, w + 0.6, true)
+			ci.draw_line(center + Vector2(0, -s * 0.44), center + Vector2(s * 0.62, s * 0.34), color, w + 0.6, true)
+		"arrow_down":
+			ci.draw_line(center + Vector2(-s * 0.62, -s * 0.34), center + Vector2(0, s * 0.44), color, w + 0.6, true)
+			ci.draw_line(center + Vector2(0, s * 0.44), center + Vector2(s * 0.62, -s * 0.34), color, w + 0.6, true)
+		"clock":
+			ci.draw_arc(center, s * 0.78, 0.0, TAU, 24, color, w, true)
+			ci.draw_line(center, center + Vector2(0, -s * 0.48), color, w, true)
+			ci.draw_line(center, center + Vector2(s * 0.36, s * 0.14), color, w, true)
+		"cross":
+			ci.draw_line(center + Vector2(-s * 0.56, -s * 0.56), center + Vector2(s * 0.56, s * 0.56), color, w + 0.4, true)
+			ci.draw_line(center + Vector2(s * 0.56, -s * 0.56), center + Vector2(-s * 0.56, s * 0.56), color, w + 0.4, true)
+		"check":
+			ci.draw_line(center + Vector2(-s * 0.66, 0.0), center + Vector2(-s * 0.16, s * 0.48), color, w + 0.6, true)
+			ci.draw_line(center + Vector2(-s * 0.16, s * 0.48), center + Vector2(s * 0.68, -s * 0.48), color, w + 0.6, true)
+		"lock":
+			ci.draw_style_box(make_sb(color, color, 3, 0), Rect2(center.x - s * 0.62, center.y - s * 0.08, s * 1.24, s * 0.86))
+			ci.draw_arc(center + Vector2(0, -s * 0.10), s * 0.40, PI, TAU, 14, color, w + 0.6, true)
+		"restart":
+			ci.draw_arc(center, s * 0.72, -PI * 0.35, PI * 1.25, 22, color, w + 0.4, true)
+			var tip: Vector2 = center + Vector2(s * 0.72 * cos(-PI * 0.35), s * 0.72 * sin(-PI * 0.35))
+			ci.draw_colored_polygon(PackedVector2Array([tip + Vector2(-s * 0.34, -s * 0.06), tip + Vector2(s * 0.22, -s * 0.34), tip + Vector2(s * 0.20, s * 0.26)]), color)
+		"home":
+			ci.draw_colored_polygon(PackedVector2Array([center + Vector2(0, -s * 0.74), center + Vector2(s * 0.82, -s * 0.02), center + Vector2(-s * 0.82, -s * 0.02)]), color)
+			ci.draw_rect(Rect2(center.x - s * 0.56, center.y - s * 0.06, s * 1.12, s * 0.72), color)
+		"chevron_right":
+			ci.draw_line(center + Vector2(-s * 0.32, -s * 0.60), center + Vector2(s * 0.36, 0.0), color, w + 0.6, true)
+			ci.draw_line(center + Vector2(s * 0.36, 0.0), center + Vector2(-s * 0.32, s * 0.60), color, w + 0.6, true)
+		_:
+			ci.draw_arc(center, s * 0.64, 0.0, TAU, 18, color, w, true)
+
+
+static func ngon_points(center: Vector2, radius: float, sides: int, rotation: float = 0.0, inner_ratio: float = 1.0) -> PackedVector2Array:
+	var pts := PackedVector2Array()
+	if inner_ratio >= 0.999:
+		for i in range(sides):
+			var ang: float = rotation + TAU * float(i) / float(sides)
+			pts.append(center + Vector2(cos(ang), sin(ang)) * radius)
+	else:
+		for i in range(sides * 2):
+			var ang2: float = rotation + TAU * float(i) / float(sides * 2)
+			var r: float = radius if i % 2 == 0 else radius * inner_ratio
+			pts.append(center + Vector2(cos(ang2), sin(ang2)) * r)
+	return pts
+
+
+# ── 素材路径与安全加载（缺图回退）─────────────────────────
+## 素材清单（相对 assets/art/，由协调者用生图接口生成；总指挥负责 --import）
+##   title_bg.png / app_icon.png
+##   maps/bg_{petri,vessel,marrow,lymph}.png
+##   towers/{neutrophil,macrophage,plasma,killer_t,nk,dendritic}.png
+##   enemies/{virus,bacteria,spore,sprinter,shield,splitter,aerosol,phage,boss}.png
+const ART_FILES := {
+	"title_bg": "title_bg.png",
+	"app_icon": "app_icon.png",
+	"map:petri": "maps/bg_petri.png",
+	"map:vessel": "maps/bg_vessel.png",
+	"map:marrow": "maps/bg_marrow.png",
+	"map:lymph": "maps/bg_lymph.png",
+	"tower:neutrophil": "towers/neutrophil.png",
+	"tower:macrophage": "towers/macrophage.png",
+	"tower:plasma": "towers/plasma.png",
+	"tower:killer_t": "towers/killer_t.png",
+	"tower:nk": "towers/nk.png",
+	"tower:dendritic": "towers/dendritic.png",
+	"enemy:virus": "enemies/virus.png",
+	"enemy:bacteria": "enemies/bacteria.png",
+	"enemy:spore": "enemies/spore.png",
+	"enemy:sprinter": "enemies/sprinter.png",
+	"enemy:shield": "enemies/shield.png",
+	"enemy:splitter": "enemies/splitter.png",
+	"enemy:aerosol": "enemies/aerosol.png",
+	"enemy:phage": "enemies/phage.png",
+	"enemy:boss": "enemies/boss.png",
+}
+
+
+static func art_path(rel_or_key: String) -> String:
+	var rel: String = str(ART_FILES.get(rel_or_key, rel_or_key))
+	return ART_ROOT + rel
+
+
+## 安全加载素材纹理：文件不存在 / 未被 --import 导入 / 类型不符 → 返回 null（调用方回退程序化绘制）。
+## 结果带缓存（未导入时的 null 也会缓存，避免每帧重复尝试 load）。
+static func art_tex(rel_or_key: String) -> Texture2D:
+	var full: String = art_path(rel_or_key)
+	if _art_cache.has(full):
+		return _art_cache[full]
+	var tex: Texture2D = null
+	if ResourceLoader.exists(full):
+		var res = load(full)
+		if res is Texture2D:
+			tex = res
+	_art_cache[full] = tex
+	return tex
+
+
+static func tower_art(key: String) -> Texture2D:
+	return art_tex("tower:" + key)
+
+
+static func enemy_art(kind: String) -> Texture2D:
+	return art_tex("enemy:" + kind)
+
+
+static func map_bg_art(id_or_style: String) -> Texture2D:
+	return art_tex("map:" + id_or_style)
+
+
+static func title_bg_art() -> Texture2D:
+	return art_tex("title_bg")
+
+
+## 测试/热重载用：清空素材缓存后重新按磁盘加载
+static func clear_art_cache() -> void:
+	_art_cache.clear()
