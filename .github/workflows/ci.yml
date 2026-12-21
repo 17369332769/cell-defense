@@ -1,17 +1,19 @@
 name: CI
 
 # 在 Ubuntu runner 上安装 Godot 4.8-stable（Linux 无头二进制 + Web 导出模板），
-# 跑 4 套无头测试并导出 Web 版，把 build/ 作为 artifact 上传。
-# 说明：私有仓库（免费账号）暂不支持 GitHub Pages，所以本工作流不包含 Pages 部署。
+# 跑 4 套无头测试并导出 Web 版，把 build/ 作为 artifact 上传；
+# main 分支推送时再自动部署到 GitHub Pages（https://17369332769.github.io/cell-defense/）。
 
 on:
   push:
-    branches: [main, 'v4/**']
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
+  pages: write
+  id-token: write
 
 env:
   GODOT_VERSION: "4.8-stable"
@@ -71,3 +73,26 @@ jobs:
           name: cell-defense-web
           path: build/
           retention-days: 14
+
+  deploy-pages:
+    name: 部署到 GitHub Pages
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: test-and-export
+    runs-on: ubuntu-latest
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: cell-defense-web
+          path: build
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: build
+      - id: deployment
+        uses: actions/deploy-pages@v4
