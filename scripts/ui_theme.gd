@@ -531,17 +531,18 @@ static func ngon_points(center: Vector2, radius: float, sides: int, rotation: fl
 
 # ── 素材路径与安全加载（缺图回退）─────────────────────────
 ## 素材清单（相对 assets/art/，由协调者用生图接口生成；总指挥负责 --import）
-##   title_bg.png / app_icon.png
-##   maps/bg_{petri,vessel,marrow,lymph}.png
-##   towers/{neutrophil,macrophage,plasma,killer_t,nk,dendritic}.png
-##   enemies/{virus,bacteria,spore,sprinter,shield,splitter,aerosol,phage,boss}.png
+##   title_bg.jpg（1152×648，为控制 Web 体积用 jpg） / app_icon.png
+##   maps/bg_{petri,vessel,marrow,lymph}.jpg（1144×484 战场背景，jpg）
+##   towers/{neutrophil,macrophage,plasma,killer_t,nk,dendritic}.png（256×256 方形头像）
+##   enemies/{virus,bacteria,spore,sprinter,shield,splitter,aerosol,phage,boss}.png（方形头像）
+## 说明：素材分批落盘；缺失项 art_tex() 返回 null，调用方回退现有程序化绘制（不要断言素材存在）。
 const ART_FILES := {
-	"title_bg": "title_bg.png",
+	"title_bg": "title_bg.jpg",
 	"app_icon": "app_icon.png",
-	"map:petri": "maps/bg_petri.png",
-	"map:vessel": "maps/bg_vessel.png",
-	"map:marrow": "maps/bg_marrow.png",
-	"map:lymph": "maps/bg_lymph.png",
+	"map:petri": "maps/bg_petri.jpg",
+	"map:vessel": "maps/bg_vessel.jpg",
+	"map:marrow": "maps/bg_marrow.jpg",
+	"map:lymph": "maps/bg_lymph.jpg",
 	"tower:neutrophil": "towers/neutrophil.png",
 	"tower:macrophage": "towers/macrophage.png",
 	"tower:plasma": "towers/plasma.png",
