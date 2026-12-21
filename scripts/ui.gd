@@ -1346,10 +1346,12 @@ func _draw_tower_icon(center: Vector2, r: float, key: String, alpha: float = 1.0
 	var col: Color = def.color
 	var acc: Color = def.accent
 	var shape: String = str(def.get("shape", "single"))
-	# v5：缺图回退时增强为“显微荧光”质感 —— 多层外发光 + 荧光核心 + 高光点
+	# v5：缺图回退时增强为“显微荧光”质感 —— 多层外发光 + 深色玻璃圆底 + 荧光核心 + 高光点
 	draw_circle(center, r * 1.62, _a(col, 0.07 * alpha))
 	draw_circle(center, r * 1.30, _a(col, 0.13 * alpha))
 	draw_circle(center, r * 1.08, _a(acc, 0.10 * alpha))
+	# 所有程序化头像共用的深色玻璃圆底（与两张 PNG 头像的暗底荧光细胞分量接近）
+	draw_circle(center, r * 0.99, Color(0.030, 0.040, 0.115, 0.90 * alpha))
 	match shape:
 		"single":
 			draw_circle(center, r * 0.76, _a(col, alpha))
@@ -1368,57 +1370,109 @@ func _draw_tower_icon(center: Vector2, r: float, key: String, alpha: float = 1.0
 				var ang: float = -0.8 + float(i) * 2.1 + _time * 0.6
 				draw_circle(center + Vector2(cos(ang), sin(ang)) * r * 0.55, r * 0.10, _a(acc, 0.75 * alpha))
 		"chain":
-			var base: Vector2 = center + Vector2(0.0, r * 0.22)
-			draw_circle(base, r * 0.42, _a(col, alpha))
-			draw_arc(base, r * 0.42, 0.0, TAU, 22, _a(acc, 0.60 * alpha), maxf(1.5, r * 0.09), true)
-			var fork: Vector2 = center + Vector2(0.0, r * 0.02)
-			var p1: Vector2 = center + Vector2(-r * 0.62, -r * 0.62)
-			var p2: Vector2 = center + Vector2(r * 0.62, -r * 0.62)
-			draw_line(fork, p1, _a(col, alpha), maxf(2.5, r * 0.20), true)
-			draw_line(fork, p2, _a(col, alpha), maxf(2.5, r * 0.20), true)
-			draw_circle(p1, r * 0.22, _a(acc, 0.95 * alpha))
-			draw_circle(p2, r * 0.22, _a(acc, 0.95 * alpha))
+			# 浆细胞：深色玻璃圆底 + 紫色多层细胞膜 + Y 形抗体 + 颗粒
+			draw_circle(center, r * 0.98, Color(0.038, 0.028, 0.125, 0.94 * alpha))
+			draw_arc(center, r * 0.98, 0.0, TAU, 32, _a(col, 0.62 * alpha), maxf(1.2, r * 0.075), true)
+			var bc: Vector2 = center + Vector2(0.0, r * 0.10)
+			draw_circle(bc, r * 0.68, _a(col.darkened(0.40), alpha))
+			draw_circle(bc + Vector2(-r * 0.06, -r * 0.06), r * 0.55, _a(col.darkened(0.10), alpha))
+			draw_circle(bc + Vector2(-r * 0.14, -r * 0.16), r * 0.34, _a(col.lightened(0.30), 0.88 * alpha))
+			draw_circle(bc + Vector2(-r * 0.21, -r * 0.23), r * 0.13, Color(1, 1, 1, 0.30 * alpha))
+			draw_arc(bc, r * 0.68, -2.55, -0.55, 18, _a(acc, 0.62 * alpha), maxf(1.2, r * 0.085), true)
+			# Y 形抗体：柔光底 + 亮芯 + 端点
+			var fork: Vector2 = center + Vector2(0.0, r * 0.12)
+			var p1: Vector2 = center + Vector2(-r * 0.56, -r * 0.50)
+			var p2: Vector2 = center + Vector2(r * 0.56, -r * 0.50)
+			var stem: Vector2 = center + Vector2(0.0, r * 0.62)
+			var lw: float = maxf(2.2, r * 0.17)
+			draw_line(fork, p1, _a(acc, 0.32 * alpha), lw * 1.9, true)
+			draw_line(fork, p2, _a(acc, 0.32 * alpha), lw * 1.9, true)
+			draw_line(fork, stem, _a(acc, 0.32 * alpha), lw * 1.9, true)
+			draw_line(fork, p1, _a(Color(0.94, 0.88, 1.0), alpha), lw, true)
+			draw_line(fork, p2, _a(Color(0.94, 0.88, 1.0), alpha), lw, true)
+			draw_line(fork, stem, _a(Color(0.86, 0.76, 1.0), alpha), lw * 0.9, true)
+			draw_circle(p1, r * 0.19, _a(acc, 0.95 * alpha))
+			draw_circle(p2, r * 0.19, _a(acc, 0.95 * alpha))
+			draw_circle(p1 + Vector2(-r * 0.05, -r * 0.05), r * 0.07, Color(1, 1, 1, 0.65 * alpha))
+			draw_circle(p2 + Vector2(-r * 0.05, -r * 0.05), r * 0.07, Color(1, 1, 1, 0.65 * alpha))
+			draw_circle(fork, r * 0.14, _a(Color(1.0, 0.92, 1.0), 0.95 * alpha))
+			draw_circle(center + Vector2(-r * 0.46, r * 0.36), r * 0.095, _a(acc, 0.85 * alpha))
+			draw_circle(center + Vector2(r * 0.48, r * 0.24), r * 0.085, _a(acc, 0.80 * alpha))
+			draw_circle(center + Vector2(-r * 0.22, r * 0.50), r * 0.07, _a(acc, 0.72 * alpha))
 		"sniper":
-			var dp := PackedVector2Array([
-				center + Vector2(0.0, -r * 0.92),
-				center + Vector2(r * 0.64, 0.0),
-				center + Vector2(0.0, r * 0.92),
-				center + Vector2(-r * 0.64, 0.0),
+			# 杀伤 T 细胞：深色玻璃圆底 + 青绿双层膜 + 十字准星 / 穿刺光刃
+			draw_circle(center, r * 0.98, Color(0.022, 0.065, 0.075, 0.94 * alpha))
+			draw_arc(center, r * 0.98, 0.0, TAU, 32, _a(col, 0.64 * alpha), maxf(1.2, r * 0.075), true)
+			draw_circle(center, r * 0.66, _a(col.darkened(0.44), alpha))
+			draw_circle(center + Vector2(-r * 0.04, -r * 0.04), r * 0.53, _a(col.darkened(0.08), alpha))
+			draw_circle(center + Vector2(-r * 0.12, -r * 0.13), r * 0.32, _a(col.lightened(0.28), 0.85 * alpha))
+			draw_arc(center, r * 0.66, PI * 0.15, PI * 0.95, 14, _a(acc, 0.60 * alpha), maxf(1.1, r * 0.08), true)
+			draw_line(center + Vector2(-r * 0.92, 0.0), center + Vector2(r * 0.92, 0.0), _a(acc, 0.45 * alpha), maxf(1.2, r * 0.065), true)
+			draw_line(center + Vector2(0.0, -r * 0.94), center + Vector2(0.0, r * 0.94), _a(acc, 0.95 * alpha), maxf(2.2, r * 0.16), true)
+			draw_line(center + Vector2(0.0, -r * 0.94), center + Vector2(0.0, r * 0.94), _a(Color(0.86, 1.0, 0.90), 0.88 * alpha), maxf(1.0, r * 0.06), true)
+			var blade := PackedVector2Array([
+				center + Vector2(0.0, -r * 0.86),
+				center + Vector2(r * 0.27, 0.0),
+				center + Vector2(0.0, r * 0.86),
+				center + Vector2(-r * 0.27, 0.0),
 			])
-			draw_colored_polygon(dp, _a(col, alpha))
-			var dloop: PackedVector2Array = dp.duplicate()
-			dloop.append(dp[0])
-			draw_polyline(dloop, _a(acc, 0.55 * alpha), maxf(1.5, r * 0.09), true)
-			draw_line(center + Vector2(-r * 1.02, 0.0), center + Vector2(r * 1.02, 0.0), _a(acc, 0.75 * alpha), maxf(1.5, r * 0.08), true)
-			draw_line(center + Vector2(0.0, -r * 1.02), center + Vector2(0.0, r * 1.02), _a(acc, 0.75 * alpha), maxf(1.5, r * 0.08), true)
-			draw_circle(center, r * 0.26, _a(acc, 0.90 * alpha))
+			draw_colored_polygon(blade, _a(Color(0.88, 1.0, 0.92), 0.88 * alpha))
+			draw_polyline(PackedVector2Array([blade[0], blade[1], blade[2], blade[3], blade[0]]), _a(acc, 0.95 * alpha), maxf(1.2, r * 0.07), true)
+			draw_circle(center, r * 0.20, _a(col, 0.95 * alpha))
+			draw_circle(center + Vector2(-r * 0.05, -r * 0.05), r * 0.08, Color(1, 1, 1, 0.75 * alpha))
+			draw_line(center + Vector2(-r * 0.62, -r * 0.42), center + Vector2(-r * 0.42, -r * 0.22), _a(acc, 0.80 * alpha), maxf(1.2, r * 0.09), true)
+			draw_line(center + Vector2(r * 0.62, r * 0.42), center + Vector2(r * 0.42, r * 0.22), _a(acc, 0.80 * alpha), maxf(1.2, r * 0.09), true)
 		"cone":
-			# 扇形喷吐（NK 细胞）：向上张开的扇面 + 喷口核心
-			var cone_pts := PackedVector2Array([center + Vector2(0.0, r * 0.34)])
-			for i in range(9):
-				var ang2: float = -PI * 0.5 + (float(i) / 8.0 - 0.5) * PI * 0.85
-				cone_pts.append(center + Vector2(cos(ang2), sin(ang2)) * r * 0.95)
-			draw_colored_polygon(cone_pts, _a(col, 0.80 * alpha))
-			draw_circle(center + Vector2(0.0, r * 0.28), r * 0.42, _a(col, alpha))
-			draw_circle(center + Vector2(0.0, r * 0.28), r * 0.22, _a(acc, 0.92 * alpha))
-			for i in range(3):
-				var ang3: float = -PI * 0.5 + (float(i) - 1.0) * 0.42
-				draw_circle(center + Vector2(cos(ang3), sin(ang3)) * r * 0.74, r * 0.09, _a(acc, 0.85 * alpha))
+			# NK 细胞：深色玻璃圆底 + 粉红扇形喷吐粒子雾 + 颗粒细胞体
+			draw_circle(center, r * 0.98, Color(0.095, 0.030, 0.075, 0.94 * alpha))
+			draw_arc(center, r * 0.98, 0.0, TAU, 32, _a(col, 0.62 * alpha), maxf(1.2, r * 0.075), true)
+			var apex: Vector2 = center + Vector2(0.0, r * 0.42)
+			var fan_outer := PackedVector2Array([apex])
+			var fan_inner := PackedVector2Array([apex])
+			for i in range(13):
+				var a_off: float = (float(i) / 12.0 - 0.5) * PI * 0.86
+				var ang: float = -PI * 0.5 + a_off
+				fan_outer.append(center + Vector2(cos(ang), sin(ang)) * r * (0.94 - 0.10 * absf(a_off)))
+				if i % 2 == 0:
+					fan_inner.append(center + Vector2(cos(ang), sin(ang)) * r * 0.72)
+			draw_colored_polygon(fan_outer, _a(col, 0.42 * alpha))
+			if fan_inner.size() >= 3:
+				draw_colored_polygon(fan_inner, _a(acc, 0.48 * alpha))
+			var nb: Vector2 = center + Vector2(0.0, r * 0.34)
+			draw_circle(nb, r * 0.52, _a(col.darkened(0.40), alpha))
+			draw_circle(nb + Vector2(-r * 0.05, -r * 0.06), r * 0.40, _a(col, alpha))
+			draw_circle(nb + Vector2(-r * 0.12, -r * 0.14), r * 0.22, _a(acc, 0.84 * alpha))
+			draw_arc(nb, r * 0.52, -2.5, -0.6, 14, _a(Color(1.0, 0.84, 0.93), 0.65 * alpha), maxf(1.1, r * 0.08), true)
+			for i in range(5):
+				var pa: float = -PI * 0.5 + (float(i) - 2.0) * 0.32
+				var pd: float = r * (0.46 + 0.10 * float(i % 3))
+				draw_circle(center + Vector2(cos(pa), sin(pa)) * pd + Vector2(0.0, r * 0.12), r * (0.10 - 0.012 * float(i % 2)), _a(Color(1.0, 0.88, 0.96), 0.92 * alpha))
+			draw_circle(center + Vector2(0.0, -r * 0.50), r * 0.09, _a(acc, 0.85 * alpha))
 		"aura":
-			# 放射状树突 + 中心光核（树突细胞）
+			# 树突细胞：深色玻璃圆底 + 金色树突触角分叉 + 发光核心
+			draw_circle(center, r * 0.98, Color(0.090, 0.066, 0.022, 0.94 * alpha))
+			draw_arc(center, r * 0.98, 0.0, TAU, 32, _a(col, 0.64 * alpha), maxf(1.2, r * 0.075), true)
 			for i in range(8):
-				var ang4: float = float(i) * TAU / 8.0 + _time * 0.25
-				var tip: Vector2 = center + Vector2(cos(ang4), sin(ang4)) * r * 0.90
-				draw_line(center, tip, _a(col, 0.80 * alpha), maxf(1.5, r * 0.13), true)
-				draw_circle(tip, r * 0.17, _a(acc, 0.95 * alpha))
-			draw_circle(center, r * 0.46, _a(col, alpha))
-			draw_circle(center, r * 0.26, _a(acc, 0.92 * alpha))
+				var ang4: float = float(i) * TAU / 8.0 + _time * 0.22
+				var dir: Vector2 = Vector2(cos(ang4), sin(ang4))
+				var tip: Vector2 = center + dir * r * 0.86
+				draw_line(center, tip, _a(acc, 0.30 * alpha), maxf(2.2, r * 0.20), true)
+				draw_line(center, tip, _a(col.lightened(0.24), alpha), maxf(1.2, r * 0.085), true)
+				draw_circle(tip, r * 0.17, _a(col, alpha))
+				draw_circle(tip + Vector2(-r * 0.05, -r * 0.05), r * 0.07, Color(1, 1, 1, 0.65 * alpha))
+				var side: Vector2 = Vector2(-dir.y, dir.x)
+				var fork_p: Vector2 = center + dir * r * 0.56
+				draw_line(fork_p, fork_p + (dir * 0.72 + side * 0.55).normalized() * r * 0.30, _a(col, 0.78 * alpha), maxf(1.0, r * 0.06), true)
+				draw_line(fork_p, fork_p + (dir * 0.72 - side * 0.55).normalized() * r * 0.30, _a(col, 0.78 * alpha), maxf(1.0, r * 0.06), true)
+			draw_circle(center, r * 0.44, _a(col.darkened(0.34), alpha))
+			draw_circle(center, r * 0.33, _a(col, alpha))
+			draw_circle(center, r * 0.20, _a(acc, 0.95 * alpha))
+			draw_circle(center + Vector2(-r * 0.09, -r * 0.10), r * 0.10, Color(1, 1, 1, 0.55 * alpha))
 		_:
 			draw_circle(center, r * 0.76, _a(col, alpha))
 	# 统一顶部高光 + 外圈荧光描边，让程序化图标与素材头像质感一致
-	draw_arc(center, r * 0.98, -PI * 0.95, -PI * 0.25, 14, _a(acc, 0.55 * alpha), maxf(1.0, r * 0.07), true)
-	draw_circle(center + Vector2(-r * 0.30, -r * 0.34), maxf(0.8, r * 0.13), Color(1, 1, 1, 0.34 * alpha))
-
+	draw_arc(center, r * 0.98, -PI * 0.95, -PI * 0.25, 14, _a(acc, 0.60 * alpha), maxf(1.0, r * 0.075), true)
+	draw_circle(center + Vector2(-r * 0.30, -r * 0.34), maxf(0.8, r * 0.12), Color(1, 1, 1, 0.34 * alpha))
 
 # ── 顶部 HUD（v5：玻璃条 + 荧光数据 + 36×36 图标按钮）──────────
 
@@ -2558,7 +2612,8 @@ func _draw_menu() -> void:
 	var hint_col: Color = UI.a(pal.text_dim, 0.92)
 	_draw_text_fit_center(cx, 492, "左键放塔 · 点已放置的塔升级/出售 · 1-6 切换塔 · 空格 召唤 · F 倍速 · P 暂停 · M 静音", 11, hint_col, 820.0)
 	_draw_text_fit_center(cx, 514, "12 波入侵 · 超级细菌首领 · 树突细胞提供光环强化 · 防御塔 Lv.2 可选分支升级", 11, hint_col, 820.0)
-	_draw_text_fit_center(cx, 542, "按 空格 或 点击「开始防御」进入战场 · 器官失守即失败", 10, UI.a(pal.text_dim, 0.68), 820.0)
+	_glass_panel(Rect2(cx - 238.0, 531.0, 476.0, 23.0), {"radius": 12, "level": 1, "accent": pal.accent, "glow": false})
+	_draw_text_fit_center(cx, 547, "按 空格 或 点击「开始防御」进入战场 · 器官失守即失败", 10, UI.a(UI.C.text_sub, 0.95), 456.0)
 
 
 func _draw_map_card(index: int) -> void:
@@ -2594,8 +2649,14 @@ func _draw_map_card(index: int) -> void:
 	var bg_tex: Texture2D = UI.map_bg_art(str(map.get("bg_style", map.get("id", ""))))
 	if bg_tex != null:
 		var inner := thumb.grow(-2.0)
-		_draw_tex_cover(bg_tex, inner, Color(0.72, 0.76, 0.95, 0.92 if selected else 0.80))
-		draw_rect(inner, Color(0.03, 0.03, 0.12, 0.16))
+		# 提亮 + 主题色染色：cover 先提亮，再叠主题色与柔白高光，让 4 张缩略图一眼可分辨
+		_draw_tex_cover(bg_tex, inner, Color(1.28, 1.26, 1.34, 1.0))
+		draw_rect(inner, Color(acc.r, acc.g, acc.b, 0.24 if selected else 0.20))
+		draw_rect(inner, Color(1.0, 1.0, 1.0, 0.08 if selected else 0.05))
+		# 内发光：顶部柔光带 + 中心透气亮斑
+		draw_rect(Rect2(inner.position.x, inner.position.y, inner.size.x, inner.size.y * 0.38), Color(acc.r, acc.g, acc.b, 0.10))
+		draw_circle(inner.position + inner.size * 0.5, inner.size.x * 0.42, _a(acc, 0.10 + (0.05 if selected else 0.0)))
+		UI.draw_top_highlight(self, thumb, 9, 0.95)
 	else:
 		var inner2 := thumb.grow(-2.0)
 		var c_top: Color = acc.darkened(0.55)
