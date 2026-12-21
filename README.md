@@ -4,6 +4,7 @@
 
 ## 运行
 
+- 在线游玩（GitHub Pages）：<https://17369332769.github.io/cell-defense/>
 - 编辑器：打开 `/Applications/Godot.app` → 选择本目录的 `project.godot` → 按 F5。
 - 命令行：`godot --path ~/Desktop/细胞阵地`
 
