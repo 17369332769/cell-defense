@@ -47,7 +47,7 @@ jobs:
           if [ ! -x "$GODOT_BIN" ]; then
             curl -fsSL -o /tmp/godot.zip "${RELEASE_URL}/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
             unzip -q -o /tmp/godot.zip -d .ci
-            mv ".ci/Godot_v${GODOT_VERSION}_linux.x86_64" "$GODOT_BIN"
+            [ -f "$GODOT_BIN" ] || mv ".ci/Godot_v${GODOT_VERSION}_linux.x86_64" "$GODOT_BIN"
             chmod +x "$GODOT_BIN"
           fi
           "$GODOT_BIN" --version
