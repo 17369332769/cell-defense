@@ -65,6 +65,8 @@ var _warp_col: Color = Color(1.0, 0.42, 0.28)
 var _preview_stats: Dictionary = {}
 var _preview_valid: bool = false
 var _preview_route: Array = []
+var _route_annotation_drawn: bool = false   # 本帧是否绘制了路线金币加成自由文字（预览胶囊存在时应为 false）
+var _preview_capsule_drawn: bool = false    # 本帧是否绘制了预览统计胶囊
 
 # v5：显微荧光（地图背景素材 / 氛围 / 场景淡入过渡）
 const FADE_DUR := 0.28
@@ -1466,6 +1468,7 @@ func _block_lymph(ctr: Vector2, h: int) -> void:
 
 
 func _draw_route(accent: Color) -> void:
+	_route_annotation_drawn = false
 	if game == null:
 		return
 	var rv = game.route
@@ -1524,10 +1527,12 @@ func _draw_route(accent: Color) -> void:
 		draw_line(p - dir * 3.5 + perp * 5.5, tip, ac, 2.2, true)
 		draw_line(p - dir * 3.5 - perp * 5.5, tip, ac, 2.2, true)
 	# v4：路线金币加成淡化标注（仅战斗中，轻量不挡路线）
+	# v5：悬停/拆塔预览胶囊出现时不再画这条自由文字，避免两套路线提示叠成重影
 	if game != null:
 		var gb = game.get("route_gold_bonus")
 		var st = game.get("state")
-		if gb != null and str(st) == "fighting" and float(gb) > 0.004:
+		if gb != null and str(st) == "fighting" and float(gb) > 0.004 and not _preview_capsule_pending(str(st)):
+			_route_annotation_drawn = true
 			var bonus: float = clampf(float(gb), 0.0, Data.ROUTE_BONUS_MAX)
 			var gcol := Color(1.0, 0.84, 0.40)
 			draw_polyline(pts, Color(gcol.r, gcol.g, gcol.b, 0.035 + 0.045 * bonus / maxf(Data.ROUTE_BONUS_MAX, 0.001)), 13.0, true)
@@ -3887,7 +3892,67 @@ func _draw_preview_route(cells: Array, col: Color) -> void:
 	draw_arc(ep, 12.5 + 2.0 * ep_pulse, 0.0, TAU, 22, _with_a(col, 0.28 * (1.0 - ep_pulse * 0.5)), 1.4, true)
 
 
+func _preview_capsule_pending(state: String) -> bool:
+	# 预测本帧 _draw_preview 是否会画出统计胶囊（与 _draw_preview 判定保持一致）；
+	# 供 _draw_route 在胶囊存在时隐藏旧的路线金币加成自由文字，避免重影。
+	if state != "ready" and state != "fighting":
+		return false
+	if game == null or bool(game.get("paused")):
+		return false
+	if _font == null:
+		return false
+	var td: Dictionary = Data.TOWERS.get(build_type, {})
+	var snap: Vector2 = mouse_pos
+	if game.has_method("get_snap_pos"):
+		snap = game.get_snap_pos(mouse_pos)
+	var cell: Vector2i = Data.pos_to_cell(snap)
+	if not Data.cell_in_bounds(cell):
+		return false
+	var sel_active: bool = selected_tower is Dictionary and not selected_tower.is_empty()
+	var removing: bool = false
+	if sel_active:
+		var sel_id: int = int(selected_tower.get("id", -1))
+		var found: bool = false
+		var towers_v = game.get("towers")
+		if towers_v is Array:
+			for tw in towers_v:
+				if not (tw is Dictionary):
+					continue
+				var tc = tw.get("cell", null)
+				var same_cell: bool = (tc == cell) if tc is Vector2i else (Data.pos_to_cell(tw.get("pos", Vector2.ZERO)) == cell)
+				if same_cell and int(tw.get("id", -1)) == sel_id:
+					found = true
+					break
+		if not found:
+			return false
+		removing = true
+	else:
+		if not hover_enabled or td.is_empty():
+			return false
+		var reason: String = ""
+		if game.has_method("place_block_reason"):
+			reason = str(game.place_block_reason(snap, build_type))
+		else:
+			reason = "" if int(game.get("gold", 0)) >= int(td.get("cost", 0)) else "gold"
+		if not (reason == "" or reason == "gold" or reason == "path"):
+			return false
+	var stats: Dictionary = {}
+	var has_stats: bool = false
+	if game.has_method("preview_route_stats"):
+		var st = game.preview_route_stats(cell, removing)
+		if st is Dictionary:
+			stats = st
+			has_stats = true
+	elif not removing and str(game.place_block_reason(snap, build_type) if game.has_method("place_block_reason") else "") == "path":
+		stats = {"valid": false}
+		has_stats = true
+	if not has_stats:
+		return false
+	return _format_preview_stats(stats) != ""
+
+
 func _draw_preview(state: String) -> void:
+	_preview_capsule_drawn = false
 	if state != "ready" and state != "fighting":
 		return
 	if game == null or bool(game.get("paused")):
@@ -4053,12 +4118,14 @@ func _draw_preview(state: String) -> void:
 				draw_string(_font, Vector2(bp.x - tw * 0.5, bp.y + 4.5), msg, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, tc)
 
 	# 鼠标附近一行路线变化文字（不越界、不挡顶部 HUD / 底部建造栏）
+	# v5：路线提示只保留这一套胶囊；胶囊存在时 _draw_route 的旧自由文字会被隐藏
 	if has_stats and _font != null:
 		var txt: String = _format_preview_stats(stats)
 		if txt != "":
+			_preview_capsule_drawn = true
 			var fs2: int = 13
 			var tw2: float = _font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs2).x
-			var tcol: Color = rcol.lightened(0.30)
+			var tcol: Color = rcol.lightened(0.42)
 			var lx: float = clampf(mouse_pos.x - tw2 * 0.5, tw2 * 0.5 + 12.0, VIEW_W - tw2 * 0.5 - 12.0)
 			var ly: float = clampf(mouse_pos.y + 40.0, Data.FIELD_TOP + 20.0, Data.FIELD_BOTTOM - 18.0)
 			# 与原因标签错开
@@ -4067,11 +4134,11 @@ func _draw_preview(state: String) -> void:
 			ly = clampf(ly, Data.FIELD_TOP + 20.0, Data.FIELD_BOTTOM - 18.0)
 			var pill2 := Rect2(lx - tw2 * 0.5 - 10.0, ly - 13.0, tw2 + 20.0, 26.0)
 			if _pill_box != null:
-				_pill_box.bg_color = Color(0.03, 0.04, 0.07, 0.90)
-				_pill_box.border_color = Color(rcol.r, rcol.g, rcol.b, 0.80)
+				_pill_box.bg_color = Color(0.03, 0.04, 0.07, 0.94)
+				_pill_box.border_color = Color(rcol.r, rcol.g, rcol.b, 0.88)
 				draw_style_box(_pill_box, pill2)
 			else:
-				draw_rect(pill2, Color(0.03, 0.04, 0.07, 0.90))
+				draw_rect(pill2, Color(0.03, 0.04, 0.07, 0.94))
 			draw_string(_font, Vector2(lx - tw2 * 0.5 + 1.2, ly + 5.9), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs2, Color(0.0, 0.01, 0.03, 0.65))
 			draw_string(_font, Vector2(lx - tw2 * 0.5, ly + 4.6), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs2, tcol)
 

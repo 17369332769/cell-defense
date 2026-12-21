@@ -1203,10 +1203,11 @@ func _v5_frame() -> void:
 		6:
 			mock.set_map(3)
 		7:
-			# 回到培养皿 + 双缺口地图，准备路线预览
+			# 回到培养皿 + 双缺口地图，准备路线预览（战斗中 + 金币加成，用来验证旧自由文字被胶囊抑制）
 			mock.map = _v4_two_gap_map()
 			mock._recalc_route()
-			mock.state = "ready"
+			mock.state = "fighting"
+			mock.route_gold_bonus = 0.31
 			mock.towers.clear()
 			mock.enemies.clear()
 			mock.zones.clear()
@@ -1220,6 +1221,11 @@ func _v5_frame() -> void:
 			# 变长预览：渲染器读到统计 + 流动虚线路径
 			_check(not r._preview_stats.is_empty() and bool(r._preview_stats.get("valid", false)) and float(r._preview_stats.get("delta_length", 0.0)) > 9.0, "v5 preview longer drawn")
 			_check(r._preview_route.size() >= 2, "v5 preview route cells captured")
+			# v5 追加：胶囊存在时旧的路线金币加成自由文字不再绘制（无重影）
+			_check(r._preview_capsule_pending("fighting"), "capsule pending during hover preview")
+			_check(r._preview_capsule_drawn, "capsule drawn during hover preview")
+			_check(not r._route_annotation_drawn, "route annotation hidden while capsule shown")
+			_check(not r._preview_capsule_pending("menu"), "no capsule pending in menu")
 			# _path_sample 端点 / 中点 / 越界夹取
 			var pts := PackedVector2Array([Vector2(0.0, 0.0), Vector2(100.0, 0.0)])
 			var cum := PackedFloat32Array([0.0, 100.0])
@@ -1234,6 +1240,10 @@ func _v5_frame() -> void:
 		9:
 			_check(not r._preview_stats.is_empty() and bool(r._preview_stats.get("valid", false)) and float(r._preview_stats.get("delta_length", 0.0)) < -9.0, "v5 preview shorter drawn")
 			_check(r._preview_route.size() >= 2, "v5 remove preview route captured")
+			# v5 追加：悬停已有塔（拆塔预览）时同样只保留胶囊，旧自由文字不画
+			_check(r._preview_capsule_pending("fighting"), "capsule pending during tower hover")
+			_check(r._preview_capsule_drawn, "capsule drawn during tower hover")
+			_check(not r._route_annotation_drawn, "route annotation hidden during tower hover")
 			# 6 种塔 + 变异/狂化敌人 + 受击白闪 / 荧光描边 + 淡入叠加
 			mock.towers.clear()
 			mock.set_map(0)
@@ -1241,6 +1251,7 @@ func _v5_frame() -> void:
 			mock.wave_mutation = "frenzy"
 			mock.wave_mutation_info = Data.mutation_def("frenzy")
 			mock.auto_towers(_showcase_want(0))
+			mock.route_gold_bonus = 0.31
 			_v4_spawn_mutants()
 			r.selected_tower = {}
 			r.hover_enabled = false
@@ -1248,6 +1259,10 @@ func _v5_frame() -> void:
 			for i in range(6):
 				r._process(0.05)
 		10:
+			# v5 追加：无预览时旧路线加成自由文字回退显示（且胶囊未画）
+			_check(not r._preview_capsule_drawn, "capsule not drawn without preview")
+			_check(r._route_annotation_drawn, "route annotation fallback drawn without capsule")
+			_check(not r._preview_capsule_pending("fighting"), "capsule not pending without preview")
 			for i in range(mock.enemies.size()):
 				var e: Dictionary = mock.enemies[i]
 				if not e.has("pos"):
