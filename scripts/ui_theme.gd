@@ -583,6 +583,35 @@ const ART_FILES := {
 	"enemy:aerosol": "enemies/aerosol.png",
 	"enemy:phage": "enemies/phage.png",
 	"enemy:boss": "enemies/boss.png",
+	# v8：Blender 3D 预渲染多帧动画序列（横向 6 帧透明 PNG）
+	"tower_sheet:neutrophil": "towers/neutrophil_sheet.png",
+	"tower_sheet:macrophage": "towers/macrophage_sheet.png",
+	"tower_sheet:plasma": "towers/plasma_sheet.png",
+	"tower_sheet:killer_t": "towers/killer_t_sheet.png",
+	"tower_sheet:nk": "towers/nk_sheet.png",
+	"tower_sheet:dendritic": "towers/dendritic_sheet.png",
+	"enemy_sheet:virus": "enemies/virus_sheet.png",
+	"enemy_sheet:bacteria": "enemies/bacteria_sheet.png",
+	"enemy_sheet:spore": "enemies/spore_sheet.png",
+	"enemy_sheet:sprinter": "enemies/sprinter_sheet.png",
+	"enemy_sheet:shield": "enemies/shield_sheet.png",
+	"enemy_sheet:splitter": "enemies/splitter_sheet.png",
+	"enemy_sheet:aerosol": "enemies/aerosol_sheet.png",
+	"enemy_sheet:phage": "enemies/phage_sheet.png",
+	"enemy_sheet:boss": "enemies/boss_sheet.png",
+	# v8：场景立体障碍物与入口/器官
+	"prop:obstacle_petri": "props/obstacle_petri.png",
+	"prop:obstacle_vessel": "props/obstacle_vessel.png",
+	"prop:obstacle_marrow": "props/obstacle_marrow.png",
+	"prop:obstacle_lymph": "props/obstacle_lymph.png",
+	"prop:entry_portal": "props/entry_portal.png",
+	"prop:organ_core": "props/organ_core.png",
+	"prop_sheet:entry_portal": "props/entry_portal_sheet.png",
+	"prop_sheet:organ_core": "props/organ_core_sheet.png",
+	# v8：通用程序化光效贴图（Additive 混合用）
+	"fx:glow_soft": "fx/glow_soft.png",
+	"fx:ring_soft": "fx/ring_soft.png",
+	"fx:noise_cloud": "fx/noise_cloud.png",
 }
 
 
@@ -610,8 +639,28 @@ static func tower_art(key: String) -> Texture2D:
 	return art_tex("tower:" + key)
 
 
+static func tower_sheet_art(key: String) -> Texture2D:
+	return art_tex("tower_sheet:" + key)
+
+
 static func enemy_art(kind: String) -> Texture2D:
 	return art_tex("enemy:" + kind)
+
+
+static func enemy_sheet_art(kind: String) -> Texture2D:
+	return art_tex("enemy_sheet:" + kind)
+
+
+static func prop_art(key: String) -> Texture2D:
+	return art_tex("prop:" + key)
+
+
+static func prop_sheet_art(key: String) -> Texture2D:
+	return art_tex("prop_sheet:" + key)
+
+
+static func fx_art(key: String) -> Texture2D:
+	return art_tex("fx:" + key)
 
 
 static func map_bg_art(id_or_style: String) -> Texture2D:
@@ -620,6 +669,31 @@ static func map_bg_art(id_or_style: String) -> Texture2D:
 
 static func title_bg_art() -> Texture2D:
 	return art_tex("title_bg")
+
+
+## 按横向方形拼接序列帧估算帧数（如 768x128 -> 6 帧；普通方形单帧 -> 1）
+static func sheet_frame_count(tex: Texture2D) -> int:
+	if tex == null:
+		return 1
+	var h: float = float(tex.get_height())
+	if h <= 1.0:
+		return 1
+	return maxi(1, int(round(float(tex.get_width()) / h)))
+
+
+## 绘制横向序列帧中的指定帧（支持普通单帧图回退）
+static func draw_sheet_frame(ci: CanvasItem, tex: Texture2D, dest: Rect2, frame_idx: int, modulate: Color = Color.WHITE) -> void:
+	if tex == null:
+		return
+	var n: int = sheet_frame_count(tex)
+	if n <= 1:
+		ci.draw_texture_rect(tex, dest, false, modulate)
+		return
+	var fw: float = float(tex.get_width()) / float(n)
+	var fh: float = float(tex.get_height())
+	var idx: int = posmod(frame_idx, n)
+	var src := Rect2(fw * float(idx), 0.0, fw, fh)
+	ci.draw_texture_rect_region(tex, dest, src, modulate)
 
 
 ## 测试/热重载用：清空素材缓存后重新按磁盘加载
