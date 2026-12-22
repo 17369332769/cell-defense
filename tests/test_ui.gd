@@ -411,8 +411,9 @@ func _run() -> void:
 	await _test_v6_ui()
 	await _test_v7_ui()
 	await _test_v8_avatars()
+	await _test_v9_evo_and_banner()
 
-	print("=== test_ui v8 结束：PASS=%d FAIL=%d ===" % [_pass_count, _fail_count])
+	print("=== test_ui v9 结束：PASS=%d FAIL=%d ===" % [_pass_count, _fail_count])
 	root.remove_child(_ui)
 	_ui.queue_free()
 	if FileAccess.file_exists(tut_path):
@@ -4036,5 +4037,184 @@ func _test_v8_avatars() -> void:
 	_ui.selected_tower = {}
 	_ui.selected_build_type = "neutrophil"
 	_ui.codex_open = false
+	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(2)
+
+
+func _banner_test_segs(wave_n: int) -> Array:
+	var wdef: Dictionary = Data.wave_def(wave_n)
+	var order: Array = []
+	var counts: Dictionary = {}
+	for g in wdef.get("groups", []):
+		var kind: String = str(g.get("kind", ""))
+		if not counts.has(kind):
+			counts[kind] = 0
+			order.append(kind)
+		counts[kind] = int(counts[kind]) + int(g.get("count", 0))
+	var segs: Array = []
+	for kind2 in order:
+		var edef: Dictionary = Data.ENEMIES.get(kind2, {})
+		var boss: bool = bool(edef.get("is_boss", false))
+		segs.append({
+			"kind": kind2,
+			"text": "%s ×%d" % [str(edef.get("name", kind2)), int(counts[kind2])],
+			"color": edef.get("color", Color(1, 1, 1, 1)),
+			"boss": boss,
+		})
+	return segs
+
+
+func _test_v9_evo_and_banner() -> void:
+	print("-- v9：塔详情进化头像 / 波次预告迷你 3D 敌人头像 --")
+	_ui.tutorial_done = true
+	_ui.tutorial_active = false
+	_ui.tutorial_step = 0
+	_ui.fake_mouse = Vector2(-1, -1)
+	_ui.codex_open = false
+	_ui._boss_warn_t = 0.0
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.gold = 999
+	_mock.wave = 0
+	_mock.ready_timer = 5.0
+	_mock.towers.clear()
+	_mock.enemies.clear()
+	_ui.selected_tower = {}
+
+	# 1) 24 套分支等级进化序列图（6 塔 × 2 分支 × Lv.2/Lv.3）
+	var cache_ok: bool = UITheme.tower_art("neutrophil") != null
+	var evo_n: int = 0
+	var evo_paths: Dictionary = {}
+	for key in Data.TOWER_ORDER:
+		var bdefs: Array = Data.TOWERS[key].get("branches", [])
+		_eq(bdefs.size(), 2, "v9: %s 恰有 2 条分支" % key)
+		for bi in range(bdefs.size()):
+			var bkey: String = str(bdefs[bi].get("key", ""))
+			for lv in [2, 3]:
+				var etex = UITheme.tower_evo_sheet_art(key, bkey, lv)
+				if etex is Texture2D:
+					evo_n += 1
+					evo_paths[str(etex.resource_path)] = true
+					_check(etex.get_width() > etex.get_height(), "v9: %s_%s_lv%d 为横向序列图" % [key, bkey, lv])
+					_check(UITheme.sheet_frame_count(etex) >= 2, "v9: %s_%s_lv%d 至少 2 帧" % [key, bkey, lv])
+				elif cache_ok:
+					_check(false, "v9: 有缓存时 %s_%s_lv%d 进化纹理应存在" % [key, bkey, lv])
+	if cache_ok:
+		_eq(evo_n, 24, "v9: 24 种分支等级均返回进化纹理")
+		_eq(evo_paths.size(), 24, "v9: 24 套进化纹理路径互不重复")
+	else:
+		_check(evo_n == 0, "v9: 无缓存环境下进化纹理安全回退为 null")
+	# 且与基础头像纹理不同（专属进化图）
+	if cache_ok and UITheme.tower_evo_sheet_art("neutrophil", "burst", 2) != null:
+		_check(UITheme.tower_evo_sheet_art("neutrophil", "burst", 2) != UITheme.tower_art("neutrophil"), "v9: Lv.2 进化头像纹理区别于 Lv.1 基础头像")
+
+	# 2) 详情面板：全部 6 塔 × Lv.1 / Lv.2(左右分支) / Lv.3(左右分支) 正常纹理绘制
+	await _wait_frames(2)
+	for key in Data.TOWER_ORDER:
+		var bdefs: Array = Data.TOWERS[key].get("branches", [])
+		_mock.towers.clear()
+		var t1: Dictionary = _spawn_tower(key, 1, "")
+		_ui.selected_tower = t1
+		await _wait_frames(2)
+		for bi in range(bdefs.size()):
+			var bkey: String = str(bdefs[bi].get("key", ""))
+			for lv in [2, 3]:
+				_mock.towers.clear()
+				var tw: Dictionary = _spawn_tower(key, lv, bkey)
+				tw["damage_dealt"] = 880.0
+				_ui.selected_tower = tw
+				await _wait_frames(1)
+		_eq(_ui._tower_key(_ui.selected_tower), key, "v9: %s Lv.1/2(双分支)/3(双分支) 详情面板绘制无报错（正常纹理）" % key)
+	_check(_ui.selected_panel_rect() == Rect2(860, 66, 280, 196), "v9: 详情面板矩形不变")
+	_check(_ui.selected_branch_rect(0) == Rect2(872, 170, 124, 44) and _ui.selected_branch_rect(1) == Rect2(1004, 170, 124, 44), "v9: 分支按钮矩形不变")
+
+	# 强制空缓存回退：全部塔基础图 / 序列图 / 进化图注入 null
+	for key in Data.TOWER_ORDER:
+		UITheme._art_cache[UITheme.art_path("tower:" + key)] = null
+		UITheme._art_cache[UITheme.art_path("tower_sheet:" + key)] = null
+		for b in Data.TOWERS[key].get("branches", []):
+			var bk: String = str(b.get("key", ""))
+			for lv in [2, 3]:
+				UITheme._art_cache[UITheme.art_path("towers/evo/%s_%s_lv%d_sheet.png" % [key, bk, lv])] = null
+	_eq(UITheme.tower_evo_sheet_art("neutrophil", "burst", 2), null, "v9: 注入空缓存后进化纹理返回 null")
+	_eq(UITheme.tower_art("neutrophil"), null, "v9: 注入空缓存后基础塔头像返回 null")
+	for key in Data.TOWER_ORDER:
+		var bdefs2: Array = Data.TOWERS[key].get("branches", [])
+		_mock.towers.clear()
+		var tf1: Dictionary = _spawn_tower(key, 1, "")
+		_ui.selected_tower = tf1
+		await _wait_frames(1)
+		for lv in [2, 3]:
+			_mock.towers.clear()
+			var tf: Dictionary = _spawn_tower(key, lv, str(bdefs2[lv - 2].get("key", "")))
+			_ui.selected_tower = tf
+			await _wait_frames(1)
+		_eq(_ui._tower_key(_ui.selected_tower), key, "v9: %s 详情面板绘制无报错（缺图回退）" % key)
+	UITheme.clear_art_cache()
+	_check(UITheme.tower_evo_sheet_art("neutrophil", "burst", 2) == null or UITheme.tower_evo_sheet_art("neutrophil", "burst", 2) is Texture2D, "v9: 清缓存后进化纹理重新加载安全")
+
+	# 3) 波次预告横幅：普通波 / 4 种混合波 / Boss 波（第 12 波）正常纹理绘制 + 布局不溢出
+	_mock.towers.clear()
+	_ui.selected_tower = {}
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.ready_timer = 5.0
+	_ui._boss_warn_t = 0.0
+	var banner_w: float = _ui.ready_banner_rect().size.x
+	_eq(banner_w, 520.0, "v9: 预告横幅宽 520 不变")
+	_check(_ui.has_method("banner_enemy_layout"), "v9: 提供 banner_enemy_layout 布局辅助")
+	for wn in [1, 4, 12]:
+		_mock.wave = wn - 1
+		await _wait_frames(3)
+		var segs: Array = _banner_test_segs(wn)
+		var lay: Dictionary = _ui.banner_enemy_layout(segs)
+		var tw: float = float(lay["total_w"])
+		_check(tw <= 492.0, "v9: 第 %d 波敌人构成总宽 %.1f ≤ 492" % [wn, tw])
+		_check(tw + 28.0 <= banner_w, "v9: 第 %d 波敌人构成不超出横幅边界（留 14px 边距）" % wn)
+		_check(int(lay["n_show"]) >= 1 and int(lay["n_show"]) <= segs.size(), "v9: 第 %d 波展示条目数合法" % wn)
+		if wn == 4:
+			_eq(segs.size(), 4, "v9: 第 4 波含 4 种敌人")
+			_check(bool(lay["fit"]), "v9: 第 4 波 4 种敌人完整展示无需截断")
+			_eq(int(lay["n_show"]), 4, "v9: 第 4 波 n_show == 4")
+		if wn == 12:
+			_check(segs.size() >= 5, "v9: 第 12 波多敌人混合（%d 种）" % segs.size())
+			var has_boss: bool = false
+			for sg in segs:
+				if bool(sg.get("boss", false)):
+					has_boss = true
+			_check(has_boss, "v9: 第 12 波含 Boss")
+			_check(tw <= 492.0, "v9: 第 12 波 Boss 波宽不溢出")
+	# 极端截断：9 种敌人同时出现仍不溢出并走省略号分支
+	var all_segs: Array = []
+	for kind in Data.ENEMY_ORDER:
+		var ed: Dictionary = Data.ENEMIES.get(kind, {})
+		var isb: bool = bool(ed.get("is_boss", false))
+		all_segs.append({"kind": kind, "text": "%s ×99" % str(ed.get("name", kind)), "color": ed.get("color", Color.WHITE), "boss": isb})
+	var lay_all: Dictionary = _ui.banner_enemy_layout(all_segs)
+	_check(float(lay_all["total_w"]) <= 492.0, "v9: 9 种敌人极端行总宽 ≤ 492")
+	_check(int(lay_all["n_show"]) < all_segs.size(), "v9: 9 种敌人极端行触发截断省略")
+	_check(float(lay_all["total_w"]) + 28.0 <= banner_w, "v9: 9 种敌人极端行不超出横幅边界")
+
+	# 缺图回退：敌人头像全部注入 null，绘制普通波 / Boss 波横幅
+	for kind in Data.ENEMY_ORDER:
+		UITheme._art_cache[UITheme.art_path("enemy:" + kind)] = null
+	_eq(UITheme.enemy_art("boss"), null, "v9: 注入空缓存后敌人头像返回 null")
+	for wn in [4, 12]:
+		_mock.wave = wn - 1
+		await _wait_frames(3)
+		_check(_ui.ready_banner_visible(), "v9: 第 %d 波预告横幅在 ready 可见（缺图回退绘制）" % wn)
+	UITheme.clear_art_cache()
+	_mock.wave = 0
+	await _wait_frames(2)
+
+	# 恢复初始态
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.gold = 150
+	_mock.wave = 0
+	_mock.towers.clear()
+	_mock.enemies.clear()
+	_ui.selected_tower = {}
+	_ui.selected_build_type = "neutrophil"
 	_ui.fake_mouse = Vector2(-1, -1)
 	await _wait_frames(2)
