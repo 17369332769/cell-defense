@@ -85,6 +85,7 @@ func _initialize() -> void:
 	_test_18_v4_maze_route()
 	_test_19_v4_settlement()
 	_test_20_v6_tactics_and_juice()
+	_test_21_v7_damage_stats_and_boss()
 	_test_09_allowlists_payloads()
 	_test_10_perf_smoke()
 	_remove_file(_tmp_score_default)
@@ -2544,6 +2545,229 @@ func _test_20d_endless_shield_scaling() -> void:
 	check(cv.shield == 0.0 and cv.shield_max == 0.0, "[v6/endless] 无尽波召唤无盾敌人不受影响")
 
 
+# ── 21. v7：单塔伤害统计 / 分塔种伤害构成 / MVP / Boss 存活 ──
+func _sum_damage_by_tower(g) -> float:
+	var total: float = 0.0
+	var dbt: Dictionary = g.stats.get("damage_by_tower", {})
+	for k in dbt.keys():
+		total += float(dbt[k])
+	return total
+
+
+func _test_21_v7_damage_stats_and_boss() -> void:
+	_test_21a_init_reset_and_direct()
+	_test_21b_dot_attribution_and_shield()
+	_test_21c_sell_mvp_and_result()
+	_test_21d_has_boss_alive()
+
+
+func _test_21a_init_reset_and_direct() -> void:
+	_clear_logs()
+	var g = _new_game(0, true)
+	check(g.stats.has("damage_by_tower") and g.stats["damage_by_tower"] is Dictionary and (g.stats["damage_by_tower"] as Dictionary).is_empty(), "[v7/dmg] 开局 stats.damage_by_tower 为空字典")
+	check(g.get_mvp_tower().is_empty(), "[v7/dmg] 无伤害时 get_mvp_tower 返回 {}")
+	g.gold = 100000
+	check(g.try_place_tower(Data.cell_center(Vector2i(5, 4)), "neutrophil"), "[v7/dmg] 放置白细胞")
+	var t: Dictionary = g.towers[0]
+	check(t.has("damage_dealt") and approx(float(t.get("damage_dealt", -1.0)), 0.0), "[v7/dmg] 新建塔 damage_dealt 初始为 0.0")
+	check(g.get_mvp_tower().is_empty(), "[v7/dmg] 塔零伤害时 MVP 仍为空")
+
+	# 直击伤害累加
+	_start_clean_wave(g)
+	var e = _make_enemy(g, "virus", Vector2i(5, 5), {"hp": 1000.0, "max_hp": 1000.0, "remaining": 10.0})
+	_clear_logs()
+	g.update(0.001)
+	check(approx(t.damage_dealt, 11.0, 0.001) and approx(float(g.stats["damage_by_tower"].get("neutrophil", 0.0)), 11.0, 0.001), "[v7/dmg] 直击 11 伤害累加到单塔与 damage_by_tower['neutrophil']", "tower=%f by=%s" % [t.damage_dealt, str(g.stats["damage_by_tower"])])
+	check(approx(g.stats.damage_dealt, 11.0, 0.001) and approx(_sum_damage_by_tower(g), g.stats.damage_dealt, 0.001), "[v7/dmg] 分塔种伤害之和 == stats.damage_dealt")
+
+	# restart 重置
+	g.restart()
+	check((g.stats["damage_by_tower"] as Dictionary).is_empty() and approx(g.stats.damage_dealt, 0.0), "[v7/dmg] restart 重置 stats.damage_by_tower 与 damage_dealt")
+	check(g.get_mvp_tower().is_empty(), "[v7/dmg] restart 后 MVP 为空")
+	# 再制造一点伤害，再 back_to_menu 重置
+	g.gold = 100000
+	g.try_place_tower(Data.cell_center(Vector2i(5, 4)), "neutrophil")
+	_start_clean_wave(g)
+	var e2 = _make_enemy(g, "virus", Vector2i(5, 5), {"hp": 1000.0, "max_hp": 1000.0, "remaining": 10.0})
+	g.update(0.001)
+	check(not (g.stats["damage_by_tower"] as Dictionary).is_empty(), "[v7/dmg] 准备：back_to_menu 前已有伤害记录")
+	g.back_to_menu()
+	check((g.stats["damage_by_tower"] as Dictionary).is_empty() and approx(g.stats.damage_dealt, 0.0), "[v7/dmg] back_to_menu 重置 stats.damage_by_tower")
+	check(g.get_mvp_tower().is_empty() and g._sold_tower_records.is_empty(), "[v7/dmg] back_to_menu 清空 MVP 与已售塔记录")
+
+
+func _test_21b_dot_attribution_and_shield() -> void:
+	# 毒素（树突光环 ×1.1）：直击 22 + 毒跳 11*0.3=3.3，全部计入 macrophage
+	_clear_logs()
+	var gt = _new_game(0, true)
+	gt.gold = 1000000
+	_start_clean_wave(gt)
+	gt.try_place_tower(Data.cell_center(Vector2i(5, 4)), "dendritic")
+	gt.try_place_tower(Data.cell_center(Vector2i(6, 4)), "macrophage")
+	var tox: Dictionary = gt.towers[1]
+	gt.upgrade_tower(tox, "toxin")
+	var et = _make_enemy(gt, "virus", Vector2i(5, 5), {"hp": 5000.0, "max_hp": 5000.0, "remaining": 10.0})
+	_clear_logs()
+	gt.update(0.001)
+	check(approx(tox.damage_dealt, 22.0, 0.001) and approx(float(gt.stats["damage_by_tower"].get("macrophage", 0.0)), 22.0, 0.001), "[v7/dmg] 毒素直击 22 计入单塔与 damage_by_tower")
+	tox.cooldown = 1e9
+	gt.update(0.3)
+	check(approx(tox.damage_dealt, 22.0 + 3.3, 0.001), "[v7/dmg] 毒跳 3.3 累加到施毒塔 damage_dealt", "tower=%f" % tox.damage_dealt)
+	check(approx(float(gt.stats["damage_by_tower"].get("macrophage", 0.0)), 25.3, 0.001), "[v7/dmg] 毒跳 3.3 累加到 damage_by_tower['macrophage']", str(gt.stats["damage_by_tower"]))
+	check(approx(gt.stats.damage_dealt, 25.3, 0.001) and approx(_sum_damage_by_tower(gt), gt.stats.damage_dealt, 0.001), "[v7/dmg] 毒：分塔种伤害之和 == stats.damage_dealt")
+	var mv_t: Dictionary = gt.get_mvp_tower()
+	check(int(mv_t.get("id", -1)) == int(tox.id) and str(mv_t.get("type", "")) == "macrophage" and str(mv_t.get("branch", "")) == "toxin" and int(mv_t.get("level", 0)) == 2 and approx(float(mv_t.get("damage", 0.0)), 25.3, 0.001), "[v7/dmg] MVP 为毒素巨噬细胞（id/type/branch/level/damage）", str(mv_t))
+
+	# 烈焰（树突光环 ×1.1）：直击 14*1.1=15.4 + 灼烧 8.8*0.3=2.64，计入 nk
+	_clear_logs()
+	var gf = _new_game(0, true)
+	gf.gold = 1000000
+	_start_clean_wave(gf)
+	gf.try_place_tower(Data.cell_center(Vector2i(6, 4)), "dendritic")
+	gf.try_place_tower(Data.cell_center(Vector2i(5, 4)), "nk")
+	var nk: Dictionary = gf.towers[1]
+	gf.upgrade_tower(nk, "flame")
+	var ef = _make_enemy(gf, "virus", Vector2i(5, 5), {"hp": 5000.0, "max_hp": 5000.0, "remaining": 10.0})
+	_clear_logs()
+	gf.update(0.001)
+	check(approx(nk.damage_dealt, 14.0 * 1.1, 0.001), "[v7/dmg] 烈焰直击 15.4 计入单塔", "tower=%f" % nk.damage_dealt)
+	nk.cooldown = 1e9
+	gf.update(0.3)
+	check(approx(nk.damage_dealt, 15.4 + 8.8 * 0.3, 0.001), "[v7/dmg] 灼烧跳伤 2.64 累加到烈焰塔", "tower=%f" % nk.damage_dealt)
+	check(approx(float(gf.stats["damage_by_tower"].get("nk", 0.0)), 15.4 + 8.8 * 0.3, 0.001), "[v7/dmg] 灼烧伤害累加到 damage_by_tower['nk']", str(gf.stats["damage_by_tower"]))
+	check(approx(gf.stats.damage_dealt, 15.4 + 2.64, 0.001) and approx(_sum_damage_by_tower(gf), gf.stats.damage_dealt, 0.001), "[v7/dmg] 灼烧：分塔种伤害之和 == stats.damage_dealt")
+
+	# 腐蚀池（树突光环 ×1.1）：直击 26*1.1=28.6 + 池跳 15.4*0.3=4.62，计入 macrophage
+	_clear_logs()
+	var gp = _new_game(0, true)
+	gp.gold = 1000000
+	_start_clean_wave(gp)
+	gp.try_place_tower(Data.cell_center(Vector2i(5, 4)), "dendritic")
+	gp.try_place_tower(Data.cell_center(Vector2i(6, 4)), "macrophage")
+	var pm: Dictionary = gp.towers[1]
+	gp.upgrade_tower(pm, "pool")
+	var ep = _make_enemy(gp, "virus", Vector2i(5, 5), {"hp": 5000.0, "max_hp": 5000.0, "remaining": 10.0})
+	_clear_logs()
+	gp.update(0.001)
+	check(approx(pm.damage_dealt, 26.0 * 1.1, 0.001), "[v7/dmg] 腐蚀池直击 28.6 计入单塔", "tower=%f" % pm.damage_dealt)
+	pm.cooldown = 1e9
+	gp.update(0.3)
+	check(approx(pm.damage_dealt, 28.6 + 14.0 * 1.1 * 0.3, 0.001), "[v7/dmg] 腐蚀池跳伤 4.62 累加到单塔", "tower=%f" % pm.damage_dealt)
+	check(approx(float(gp.stats["damage_by_tower"].get("macrophage", 0.0)), 28.6 + 4.62, 0.001), "[v7/dmg] 腐蚀池伤害累加到 damage_by_tower['macrophage']", str(gp.stats["damage_by_tower"]))
+	check(approx(gp.stats.damage_dealt, 28.6 + 4.62, 0.001) and approx(_sum_damage_by_tower(gp), gp.stats.damage_dealt, 0.001), "[v7/dmg] 腐蚀池：分塔种伤害之和 == stats.damage_dealt")
+
+	# 护盾吸收不污染 stats.damage_dealt / 单塔 damage_dealt / damage_by_tower
+	var gs = _new_game(0, true)
+	gs.gold = 100000
+	_start_clean_wave(gs)
+	gs.try_place_tower(Data.cell_center(Vector2i(5, 4)), "neutrophil")
+	var ts: Dictionary = gs.towers[0]
+	var es = _make_enemy(gs, "virus", Vector2i(5, 5), {"hp": 1000.0, "max_hp": 1000.0, "shield": 50.0, "remaining": 10.0})
+	_clear_logs()
+	gs.update(0.001)
+	check(approx(es.shield, 39.0) and approx(es.hp, 1000.0), "[v7/dmg] 准备：11 伤害全被护盾吸收")
+	check(approx(ts.damage_dealt, 0.0) and approx(gs.stats.damage_dealt, 0.0), "[v7/dmg] 全吸收时单塔与全局 damage_dealt 保持 0")
+	check(approx(float(gs.stats["damage_by_tower"].get("neutrophil", 0.0)), 0.0), "[v7/dmg] 全吸收时 damage_by_tower 不增加")
+	es.shield = 5.0
+	ts.cooldown = 0.0
+	gs.update(0.001)
+	check(approx(es.shield, 0.0) and approx(es.hp, 994.0), "[v7/dmg] 第二击：吸收 5 + 扣血 6")
+	check(approx(ts.damage_dealt, 6.0) and approx(gs.stats.damage_dealt, 6.0) and approx(float(gs.stats["damage_by_tower"].get("neutrophil", 0.0)), 6.0), "[v7/dmg] 护盾吸收不计入：只累计溢出伤害 6.0", "tower=%f stats=%f" % [ts.damage_dealt, gs.stats.damage_dealt])
+	check(approx(_sum_damage_by_tower(gs), gs.stats.damage_dealt, 0.001), "[v7/dmg] 护盾场景：分塔种伤害之和 == stats.damage_dealt")
+
+
+func _test_21c_sell_mvp_and_result() -> void:
+	_clear_logs()
+	var g = _new_game(0, true)
+	g.gold = 100000
+	_start_clean_wave(g)
+	check(g.try_place_tower(Data.cell_center(Vector2i(5, 4)), "neutrophil"), "[v7/mvp] 放置高输出塔（id 1）")
+	check(g.try_place_tower(Data.cell_center(Vector2i(10, 4)), "neutrophil"), "[v7/mvp] 放置低输出塔（id 2，远离敌人）")
+	var t_hi: Dictionary = g.towers[0]
+	var t_lo: Dictionary = g.towers[1]
+	_make_enemy(g, "virus", Vector2i(5, 5), {"hp": 100000.0, "max_hp": 100000.0, "remaining": 10.0})
+	_clear_logs()
+	for _i in range(3):
+		t_hi.cooldown = 0.0
+		g.update(0.001)
+	check(approx(t_hi.damage_dealt, 33.0, 0.001) and approx(t_lo.damage_dealt, 0.0, 0.001), "[v7/mvp] 高输出塔打出 33，低输出塔 0")
+	check(approx(float(g.get_mvp_tower().get("damage", 0.0)), 33.0, 0.001) and int(g.get_mvp_tower().get("id", -1)) == int(t_hi.id), "[v7/mvp] 卖塔前 MVP 为高输出塔")
+	# 卖掉高输出塔
+	var hi_id: int = int(t_hi.id)
+	check(g.sell_tower(t_hi), "[v7/mvp] 卖掉高输出塔")
+	check(g._sold_tower_records.size() == 1 and int(g._sold_tower_records[0].id) == hi_id and str(g._sold_tower_records[0].type) == "neutrophil" and approx(float(g._sold_tower_records[0].damage), 33.0, 0.001) and int(g._sold_tower_records[0].kills) == 0, "[v7/mvp] 卖塔记录摘要 {id,type,branch,level,damage,kills}", str(g._sold_tower_records[0]))
+	check(approx(float(g.stats["damage_by_tower"].get("neutrophil", 0.0)), 33.0, 0.001), "[v7/mvp] 卖塔后 damage_by_tower 保留该塔种伤害（不回扣）")
+	# 低输出塔再打 2 次共 22
+	var e_lo = _make_enemy(g, "virus", Vector2i(10, 5), {"hp": 100000.0, "max_hp": 100000.0, "remaining": 10.0})
+	for _i in range(2):
+		t_lo.cooldown = 0.0
+		g.update(0.001)
+	check(approx(t_lo.damage_dealt, 22.0, 0.001) and approx(float(g.stats["damage_by_tower"].get("neutrophil", 0.0)), 55.0, 0.001), "[v7/mvp] 出售后在场塔继续累计：单塔 22、塔种合计 55", "lo=%f by=%s" % [t_lo.damage_dealt, str(g.stats["damage_by_tower"])])
+	var mvp: Dictionary = g.get_mvp_tower()
+	check(int(mvp.get("id", -1)) == hi_id and approx(float(mvp.get("damage", 0.0)), 33.0, 0.001) and str(mvp.get("type", "")) == "neutrophil" and int(mvp.get("level", 0)) == 1, "[v7/mvp] 已卖高输出塔仍被评为 MVP（33 > 22）", str(mvp))
+	check(mvp.has("id") and mvp.has("type") and mvp.has("branch") and mvp.has("level") and mvp.has("damage") and mvp.has("kills") and mvp.size() == 6, "[v7/mvp] MVP 字典恰好 6 个字段")
+
+	# _finish 产出 result 含 damage_by_tower 与 mvp_tower（深拷贝）
+	g._finish(true)
+	check(g.result.has("damage_by_tower") and g.result.has("mvp_tower"), "[v7/mvp] result 含 damage_by_tower 与 mvp_tower")
+	check(g.result["damage_by_tower"] is Dictionary and approx(float((g.result["damage_by_tower"] as Dictionary).get("neutrophil", 0.0)), 55.0, 0.001), "[v7/mvp] result.damage_by_tower 数值正确")
+	check(g.result["mvp_tower"] is Dictionary and int((g.result["mvp_tower"] as Dictionary).get("id", -1)) == hi_id and approx(float((g.result["mvp_tower"] as Dictionary).get("damage", 0.0)), 33.0, 0.001), "[v7/mvp] result.mvp_tower 为已卖出的高输出塔", str(g.result["mvp_tower"]))
+	(g.result["damage_by_tower"] as Dictionary)["neutrophil"] = 0.0
+	(g.result["mvp_tower"] as Dictionary)["damage"] = 0.0
+	check(approx(float(g.stats["damage_by_tower"].get("neutrophil", 0.0)), 55.0, 0.001) and approx(float(g.get_mvp_tower().get("damage", 0.0)), 33.0, 0.001), "[v7/mvp] result 中两字段为深拷贝，改动不影响 stats / 当前塔")
+
+	# 平手规则：伤害同 → kills 高优先，再 → id 小优先
+	var gtie = _new_game(0, true)
+	gtie._sold_tower_records = [
+		{"id": 5, "type": "a", "branch": "", "level": 1, "damage": 50.0, "kills": 2},
+		{"id": 3, "type": "b", "branch": "", "level": 2, "damage": 50.0, "kills": 1},
+		{"id": 2, "type": "c", "branch": "", "level": 1, "damage": 50.0, "kills": 2},
+	]
+	check(int(gtie.get_mvp_tower().get("id", -1)) == 2 and str(gtie.get_mvp_tower().get("type", "")) == "c", "[v7/mvp] 平手：kills 高优先，再按 id 小优先", str(gtie.get_mvp_tower()))
+	gtie._sold_tower_records = [{"id": 1, "type": "a", "branch": "", "level": 1, "damage": 0.0, "kills": 9}]
+	check(gtie.get_mvp_tower().is_empty(), "[v7/mvp] 全部 0 伤害（即使有击杀）MVP 返回 {}")
+	# 在场塔与已售塔混合：在场塔伤害更高时在场塔胜出
+	var gm = _new_game(0, true)
+	gm.gold = 100000
+	gm.try_place_tower(Data.cell_center(Vector2i(5, 4)), "neutrophil")
+	var tm: Dictionary = gm.towers[0]
+	var em = _make_enemy(gm, "virus", Vector2i(5, 5), {"hp": 1000.0, "max_hp": 1000.0, "remaining": 10.0})
+	gm._damage(em, 80.0, tm)
+	gm._sold_tower_records = [{"id": 99, "type": "x", "branch": "", "level": 1, "damage": 60.0, "kills": 5}]
+	check(int(gm.get_mvp_tower().get("id", -1)) == int(tm.id) and approx(float(gm.get_mvp_tower().get("damage", 0.0)), 80.0, 0.001), "[v7/mvp] 在场塔(80) 胜过已售塔(60)")
+	tm["damage_dealt"] = 10.0
+	check(int(gm.get_mvp_tower().get("id", -1)) == 99, "[v7/mvp] 已售塔(60) 胜过在场塔(10)")
+
+	# 零伤害时 result.mvp_tower 为空字典 + restart 清空已售记录
+	var gz = _new_game(0, true)
+	gz._finish(false)
+	check(gz.result.has("damage_by_tower") and (gz.result["damage_by_tower"] as Dictionary).is_empty() and gz.result.has("mvp_tower") and (gz.result["mvp_tower"] as Dictionary).is_empty(), "[v7/mvp] 零伤害结算：damage_by_tower={}、mvp_tower={}")
+	gz._sold_tower_records.append({"id": 1, "type": "x", "branch": "", "level": 1, "damage": 10.0, "kills": 0})
+	gz.restart()
+	check(gz._sold_tower_records.is_empty() and gz.get_mvp_tower().is_empty(), "[v7/mvp] restart 清空 _sold_tower_records")
+
+
+func _test_21d_has_boss_alive() -> void:
+	var g = _new_game(0, true)
+	check(g.has_boss_alive() == false, "[v7/boss] 空场 has_boss_alive=false")
+	_make_enemy(g, "virus", Vector2i(5, 5), {"hp": 100.0})
+	check(g.has_boss_alive() == false, "[v7/boss] 只有普通敌人 has_boss_alive=false")
+	var boss = _make_enemy(g, "boss", Vector2i(5, 3), {"hp": 950.0, "max_hp": 950.0})
+	check(g.has_boss_alive() == true, "[v7/boss] Boss 存活 has_boss_alive=true")
+	g._damage(boss, 900.0, null, false)
+	check(g._find_enemy(boss) >= 0 and g.has_boss_alive() == true, "[v7/boss] Boss 残血仍存活 has_boss_alive=true")
+	g._damage(boss, 9999.0, null, false)
+	check(g._find_enemy(boss) < 0 and g.has_boss_alive() == false, "[v7/boss] Boss 被击杀后 has_boss_alive=false")
+	_make_enemy(g, "boss", Vector2i(5, 3), {"hp": 0.0, "max_hp": 950.0})
+	check(g.has_boss_alive() == false, "[v7/boss] hp<=0 的 Boss 不算存活")
+	# 场上同时有多个 Boss：只死一个仍为 true
+	var g2 = _new_game(0, true)
+	var ba = _make_enemy(g2, "boss", Vector2i(5, 3), {"hp": 100.0, "max_hp": 100.0})
+	_make_enemy(g2, "boss", Vector2i(6, 3), {"hp": 100.0, "max_hp": 100.0})
+	g2._damage(ba, 500.0, null, false)
+	check(g2._find_enemy(ba) < 0 and g2.has_boss_alive() == true, "[v7/boss] 多个 Boss 死 1 个仍返回 true")
+
+
 # ── 9. 白名单 / payload / 覆盖度 ────────────────────────
 func _test_09_allowlists_payloads() -> void:
 	_clear_logs()
@@ -3540,13 +3764,13 @@ func _test_15b_normal_ratings() -> void:
 	# 详细检查 leaks=0（S）的 result 字段完整性 + 最高分写入
 	var p_s = _fresh_tmp_path("rate_detail")
 	var gs = _finish_normal_with_leaks(0, p_s)
-	check(gs.result.size() == 15, "result 恰好 15 个契约键", "size=%d keys=%s" % [gs.result.size(), str(gs.result.keys())])
-	var req := ["score", "stars", "grade", "new_record", "best_score", "best_wave", "map_id", "map_name", "difficulty_key", "difficulty_name", "mode", "won", "time", "max_combo", "wave_log"]
+	check(gs.result.size() == 17, "result 恰好 17 个契约键", "size=%d keys=%s" % [gs.result.size(), str(gs.result.keys())])
+	var req := ["score", "stars", "grade", "new_record", "best_score", "best_wave", "map_id", "map_name", "difficulty_key", "difficulty_name", "mode", "won", "time", "max_combo", "wave_log", "damage_by_tower", "mvp_tower"]
 	var all_req := true
 	for k in req:
 		if not gs.result.has(k):
 			all_req = false
-	check(all_req, "result 包含全部 15 个字段")
+	check(all_req, "result 包含全部 17 个字段")
 	check(gs.result.score == gs.score and gs.score > 0, "result.score == 当前 score > 0", "score=%d" % gs.score)
 	check(gs.result.stars == 3 and gs.result.grade == "S" and gs.result.won == true, "leaks=0 通关：3 星 S、won=true")
 	check(gs.result.new_record == true and gs.result.best_score == gs.score and gs.result.best_wave == 12, "首次记录：new_record=true, best_score=score, best_wave=12")
@@ -3566,7 +3790,7 @@ func _test_15b_normal_ratings() -> void:
 	_trigger_lost(gf, 4, 500)
 	check(gf.state == "lost" and gf.rating_stars == 1 and gf.rating_grade == "C", "normal 失败 → 1 星 C")
 	check(gf.result.won == false and gf.result.stars == 1 and gf.result.grade == "C" and gf.result.mode == "normal", "normal 失败 result.won=false / 1 星 C")
-	check(gf.result.size() == 15 and gf.result.score == 500 and gf.result.new_record == true and gf.result.best_score == 500 and gf.result.best_wave == 4, "失败 result 字段齐全：score 500 / new_record / best 500/4")
+	check(gf.result.size() == 17 and gf.result.score == 500 and gf.result.new_record == true and gf.result.best_score == 500 and gf.result.best_wave == 4, "失败 result 字段齐全：score 500 / new_record / best 500/4")
 	check(gf.result.map_id == "petri" and gf.result.map_name == "培养皿" and gf.result.difficulty_key == "normal" and gf.result.difficulty_name == "普通", "失败 result 的 map/difficulty 字段正确")
 	check(gf.highscores["petri|normal|normal"] == {"score": 500, "wave": 4, "stars": 1}, "失败也按 score 写入最高分（key 含 map/difficulty/mode）")
 

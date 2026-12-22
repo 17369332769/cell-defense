@@ -57,6 +57,7 @@ var stats: Dictionary = {
 	"leaks": 0,
 	"max_combo": 0,
 	"wave_log": [],
+	"damage_by_tower": {},
 }
 
 # ── 内部状态 ──
@@ -74,6 +75,8 @@ var _flow: PackedFloat32Array = PackedFloat32Array()
 var _wall: PackedByteArray = PackedByteArray()
 var _base_wall: PackedByteArray = PackedByteArray()
 var _tower_cells: Array = []
+# 已出售塔的摘要记录（用于本局 MVP 评选，卖塔后仍保留战绩）
+var _sold_tower_records: Array = []
 
 
 func _init() -> void:
@@ -197,7 +200,7 @@ func _reset_runtime() -> void:
 	spawn_queue.clear()
 	zones.clear()
 	if stats == null or not (stats is Dictionary):
-		stats = {"kills": 0, "gold_earned": 0, "towers_built": 0, "damage_dealt": 0.0, "leaks": 0, "max_combo": 0, "wave_log": []}
+		stats = {"kills": 0, "gold_earned": 0, "towers_built": 0, "damage_dealt": 0.0, "leaks": 0, "max_combo": 0, "wave_log": [], "damage_by_tower": {}}
 	else:
 		stats.kills = 0
 		stats.gold_earned = 0
@@ -206,6 +209,8 @@ func _reset_runtime() -> void:
 		stats.leaks = 0
 		stats["max_combo"] = 0
 		stats["wave_log"] = []
+		stats["damage_by_tower"] = {}
+	_sold_tower_records.clear()
 	_next_id = 1
 	_wave_hp_scale = 1.0
 	_dot_timer = 0.0
@@ -387,10 +392,11 @@ func update(delta: float) -> void:
 							top_dps = z.dps
 							src = z.get("source", null)
 			if dps > 0.0:
-				# 击杀归属：来源塔仍在场才计入，已卖则传 null（不报错、不归属）
-				if not (src is Dictionary) or _find_tower(src) < 0:
-					src = null
-				_damage(e, dps * Data.DOT_TICK, src, true)
+				# 击杀归属：来源塔仍在场才计入 kills，已卖则传 null（不报错、不归属）；
+				# 伤害统计仍按来源塔类型记入 damage_by_tower（即使塔已卖）
+				var src_type: String = str(src.get("type", "")) if src is Dictionary else ""
+				var kill_src = src if (src is Dictionary and _find_tower(src) >= 0) else null
+				_damage(e, dps * Data.DOT_TICK, kill_src, true, false, src_type)
 
 	# ④ 塔攻击
 	for t in towers:
@@ -534,6 +540,8 @@ func _finish(won: bool) -> void:
 		"time": elapsed_time,
 		"max_combo": int(stats.get("max_combo", 0)),
 		"wave_log": wl,
+		"damage_by_tower": (stats.get("damage_by_tower", {}) as Dictionary).duplicate(true),
+		"mvp_tower": get_mvp_tower(),
 	}
 
 
@@ -1206,6 +1214,7 @@ func try_place_tower(pos: Vector2, type_key: String) -> bool:
 		"aim_angle": 0.0,
 		"fire_flash": 0.0,
 		"target_mode": "first",
+		"damage_dealt": 0.0,
 	}
 	towers.append(tower)
 	gold -= int(def.cost)
@@ -1335,12 +1344,79 @@ func sell_tower(tower: Dictionary) -> bool:
 	if idx < 0:
 		return false
 	var refund: int = tower_sell_value(tower)
+	_sold_tower_records.append({
+		"id": int(tower.get("id", 0)),
+		"type": str(tower.get("type", "")),
+		"branch": str(tower.get("branch", "")),
+		"level": int(tower.get("level", 1)),
+		"damage": float(tower.get("damage_dealt", 0.0)),
+		"kills": int(tower.get("kills", 0)),
+	})
 	gold += refund
 	towers.remove_at(idx)
 	_rebuild_flow()
 	event.emit("sell", {"pos": tower.pos, "type": tower.type, "refund": refund})
 	sfx.emit("sell")
 	return true
+
+
+## 累加某塔种造成的实际扣血伤害（本局累计，卖塔不回扣）。
+func _add_damage_by_tower(t_type: String, amount: float) -> void:
+	if not stats.has("damage_by_tower") or not (stats["damage_by_tower"] is Dictionary):
+		stats["damage_by_tower"] = {}
+	var dbt: Dictionary = stats["damage_by_tower"]
+	dbt[t_type] = float(dbt.get(t_type, 0.0)) + amount
+
+
+## 本局 MVP 塔：当前在场塔与已售塔中伤害最高者（平手比 kills 高、再比 id 小）。
+## 零有效伤害时返回空字典。
+func get_mvp_tower() -> Dictionary:
+	var best: Dictionary = {}
+	for t in towers:
+		var rec: Dictionary = {
+			"id": int(t.get("id", 0)),
+			"type": str(t.get("type", "")),
+			"branch": str(t.get("branch", "")),
+			"level": int(t.get("level", 1)),
+			"damage": float(t.get("damage_dealt", 0.0)),
+			"kills": int(t.get("kills", 0)),
+		}
+		if float(rec.damage) > 0.0 and (best.is_empty() or _mvp_better(rec, best)):
+			best = rec
+	for sr in _sold_tower_records:
+		if not (sr is Dictionary):
+			continue
+		var rec2: Dictionary = {
+			"id": int(sr.get("id", 0)),
+			"type": str(sr.get("type", "")),
+			"branch": str(sr.get("branch", "")),
+			"level": int(sr.get("level", 1)),
+			"damage": float(sr.get("damage", 0.0)),
+			"kills": int(sr.get("kills", 0)),
+		}
+		if float(rec2.damage) > 0.0 and (best.is_empty() or _mvp_better(rec2, best)):
+			best = rec2
+	return best
+
+
+func _mvp_better(a: Dictionary, b: Dictionary) -> bool:
+	var da: float = float(a.get("damage", 0.0))
+	var db: float = float(b.get("damage", 0.0))
+	if da != db:
+		return da > db
+	var ka: int = int(a.get("kills", 0))
+	var kb: int = int(b.get("kills", 0))
+	if ka != kb:
+		return ka > kb
+	return int(a.get("id", 0)) < int(b.get("id", 0))
+
+
+## 场上是否有存活 Boss（供 Boss 音乐/表现联动）。
+func has_boss_alive() -> bool:
+	for e in enemies:
+		if str(e.get("kind", "")) == "boss" and float(e.get("hp", 0.0)) > 0.0:
+			return true
+	return false
 
 
 # ── 光环与有效数值 ──────────────────────────────────────
@@ -1665,7 +1741,7 @@ func _fire_tower(tower: Dictionary, target: Dictionary, eff: Dictionary) -> void
 
 
 # ── 统一伤害函数 ────────────────────────────────────────
-func _damage(enemy: Dictionary, amount: float, tower, silent: bool = false, is_execute: bool = false) -> void:
+func _damage(enemy: Dictionary, amount: float, tower, silent: bool = false, is_execute: bool = false, damage_type: String = "") -> void:
 	if _find_enemy(enemy) < 0:
 		return
 	var mut_key: String = str(enemy.get("mutation", ""))
@@ -1692,6 +1768,14 @@ func _damage(enemy: Dictionary, amount: float, tower, silent: bool = false, is_e
 		enemy.hp -= amount
 		enemy.flash = 0.1
 		stats.damage_dealt += amount
+		# 单塔 & 分塔种伤害统计（只记实际扣血，不含护盾吸收）
+		if tower != null and tower is Dictionary:
+			tower["damage_dealt"] = float(tower.get("damage_dealt", 0.0)) + amount
+			var t_type: String = str(tower.get("type", ""))
+			if t_type != "":
+				_add_damage_by_tower(t_type, amount)
+		elif damage_type != "":
+			_add_damage_by_tower(damage_type, amount)
 	var def: Dictionary = Data.ENEMIES[enemy.kind]
 	if not silent:
 		sfx.emit("hit")
