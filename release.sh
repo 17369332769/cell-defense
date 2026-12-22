@@ -52,6 +52,8 @@ run_test game 'SUMMARY: [0-9]+ passed, 0 failed'
 run_test ui 'FAIL=0'
 run_test renderer 'fails=0'
 run_test audio 'FAIL 0'
+echo "[release] 检查中文字体覆盖率 ..."
+python3 "$ROOT/tests/check_font_coverage.py"
 if [ "$TESTS_ONLY" -eq 1 ]; then
 	echo "[release] 测试全部通过（--tests-only）"
 	exit 0
