@@ -20,9 +20,21 @@ extends Node
 ##   3. 音乐 ducking 分级：boss/boss_kill 强压低 -7.0 dB 保持 1.4s；
 ##      wave_start/wave_clear/won/lost 轻压低 -3.5 dB 保持 0.55s；
 ##      轻压低不会拉浅正在进行的 deeper ducking（目标取更深值、保持时间取更长值）。
+##
+## v7 改动：
+##   1. 分轨音量 music_volume / sfx_volume（0..1）+ JSON 持久化（settings_path 可覆盖，便于测试隔离）。
+##      1.0 时偏移 0 dB（与原响度一致）；<= 0.001 时 -80 dB 静音；与 muted / ducking 正交。
+##   2. Boss 高压音乐变体 music_boss.wav：与常规音乐双轨同相起播，
+##      boss_intensity 驱动 _boss_mix 平滑交叉淡化（进入 0.8s / 退出 1.2s），等功率曲线。
 
+const Data := preload("res://scripts/data.gd")
 const AUDIO_DIR := "res://audio/"
 const MUSIC_NAME := "music"
+const MUSIC_BOSS_NAME := Data.MUSIC_BOSS_NAME
+const MIN_VOLUME := 0.001          # <= 该值视为静音（-80 dB）
+const SILENCE_DB := -80.0
+const BOSS_MIX_IN_SEC := 0.8       # _boss_mix 0 -> 1 所需时间
+const BOSS_MIX_OUT_SEC := 1.2      # _boss_mix 1 -> 0 所需时间
 
 ## 音效名全集（与 audio/<name>.wav 一一对应，共 35 个：v5 的 33 个 + v6 的 combo / execute）
 const SFX_NAMES: Array[String] = [
@@ -69,10 +81,17 @@ const LIGHT_DUCK_HOLD_SEC := 0.55  # 轻压低保持时长
 const LIGHT_DUCK_TRIGGER_NAMES: Array[String] = ["wave_start", "wave_clear", "won", "lost"]
 
 var muted: bool = false
+var music_volume: float = Data.DEFAULT_MUSIC_VOLUME
+var sfx_volume: float = Data.DEFAULT_SFX_VOLUME
+var settings_path: String = Data.AUDIO_SETTINGS_PATH
+var boss_intensity: bool = false
 
+var _boss_mix: float = 0.0          # 0.0 = 纯常规音乐，1.0 = 纯 Boss 高压音乐
 var _streams: Dictionary = {}       # sound_name -> AudioStreamWAV
 var _music_stream: AudioStreamWAV = null
+var _music_boss_stream: AudioStreamWAV = null
 var _music_player: AudioStreamPlayer = null
+var _music_boss_player: AudioStreamPlayer = null
 var _players: Array[AudioStreamPlayer] = []
 var _next_player: int = 0
 var _last_play_msec: Dictionary = {}
@@ -88,6 +107,7 @@ var _last_pitch_scale: float = 1.0
 
 func _ready() -> void:
 	_master_bus_idx = AudioServer.get_bus_index("Master")
+	load_settings()
 	_load_streams()
 	_build_sfx_pool()
 	_setup_music()
@@ -95,17 +115,21 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	_update_ducking(delta)
+	_update_boss_mix(delta)
+	_apply_music_volume()
 
 
 ## 加载全部音效与音乐（缺文件时跳过，不报错）。
 func _load_streams() -> void:
 	_streams.clear()
 	_music_stream = null
+	_music_boss_stream = null
 	for sound_name in SFX_NAMES:
 		var stream := _load_wav(AUDIO_DIR + sound_name + ".wav")
 		if stream != null:
 			_streams[sound_name] = stream
 	_music_stream = _load_wav(AUDIO_DIR + MUSIC_NAME + ".wav")
+	_music_boss_stream = _load_wav(AUDIO_DIR + MUSIC_BOSS_NAME + ".wav")
 	_configure_music_loop()
 
 
@@ -125,25 +149,30 @@ func _load_wav(path: String) -> AudioStreamWAV:
 
 
 func _configure_music_loop() -> void:
-	if _music_stream == null:
+	_configure_loop_for(_music_stream)
+	_configure_loop_for(_music_boss_stream)
+
+
+func _configure_loop_for(stream: AudioStreamWAV) -> void:
+	if stream == null:
 		return
-	var loop_end_frames: int = int(_music_stream.get_length() * _music_stream.mix_rate)
-	if _music_stream.data.size() > 0:
-		var bytes_per_frame: int = 2 * (2 if _music_stream.stereo else 1)
-		if _music_stream.format == AudioStreamWAV.FORMAT_16_BITS and bytes_per_frame > 0:
-			loop_end_frames = _music_stream.data.size() / bytes_per_frame
+	var loop_end_frames: int = int(stream.get_length() * stream.mix_rate)
+	if stream.data.size() > 0:
+		var bytes_per_frame: int = 2 * (2 if stream.stereo else 1)
+		if stream.format == AudioStreamWAV.FORMAT_16_BITS and bytes_per_frame > 0:
+			loop_end_frames = stream.data.size() / bytes_per_frame
 	if loop_end_frames <= 0:
 		return
-	_music_stream.loop_mode = AudioStreamWAV.LOOP_FORWARD
-	_music_stream.loop_begin = 0
-	_music_stream.loop_end = loop_end_frames
+	stream.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	stream.loop_begin = 0
+	stream.loop_end = loop_end_frames
 
 
 func _build_sfx_pool() -> void:
 	for i in range(POOL_SIZE):
 		var player := AudioStreamPlayer.new()
 		player.name = "SfxPlayer%d" % i
-		player.volume_db = SFX_BASE_DB
+		player.volume_db = _sfx_player_db(0.0)
 		add_child(player)
 		_players.append(player)
 
@@ -151,28 +180,146 @@ func _build_sfx_pool() -> void:
 func _setup_music() -> void:
 	_music_player = AudioStreamPlayer.new()
 	_music_player.name = "MusicPlayer"
-	_music_player.volume_db = MUSIC_DB + _music_duck_db
 	add_child(_music_player)
 	if _music_stream != null:
 		_music_player.stream = _music_stream
 		_music_player.finished.connect(_on_music_finished)
-		if not muted:
+	# Boss 高压变体：与常规音乐同帧起播，保持两轨相位对齐
+	_music_boss_player = AudioStreamPlayer.new()
+	_music_boss_player.name = "MusicBossPlayer"
+	add_child(_music_boss_player)
+	if _music_boss_stream != null:
+		_music_boss_player.stream = _music_boss_stream
+		_music_boss_player.finished.connect(_on_music_finished)
+	_apply_music_volume()
+	if not muted:
+		if _music_stream != null:
 			_music_player.play()
+		if _music_boss_stream != null:
+			_music_boss_player.play()
 
 
 func _on_music_finished() -> void:
 	# 兜底：若环境未按 LOOP_FORWARD 循环，则手动重播；重播时保持当前目标音量（可能正在 ducking）
-	if muted or _music_player == null or _music_player.stream == null:
+	if muted or _music_player == null:
 		return
 	_apply_music_volume()
-	_music_player.play()
+	if _music_player.stream != null and not _music_player.playing:
+		_music_player.play()
+	if _music_boss_player != null and _music_boss_player.stream != null and not _music_boss_player.playing:
+		_music_boss_player.play()
 
 
-## 把当前音乐音量（基准 + ducking 偏移）写到音乐播放器。
+## 统一计算两轨音乐音量：基准 MUSIC_DB + 分轨音量偏移 + ducking + 等功率交叉淡化增益。
+## 常规轨 gain = cos(mix * PI/2)，Boss 轨 gain = sin(mix * PI/2)；端点严格 1.0 / 0.0。
 func _apply_music_volume() -> void:
 	if _music_player == null:
 		return
-	_music_player.volume_db = MUSIC_DB + _music_duck_db
+	if music_volume <= MIN_VOLUME:
+		_music_player.volume_db = SILENCE_DB
+		if _music_boss_player != null:
+			_music_boss_player.volume_db = SILENCE_DB
+		return
+	var base_db: float = MUSIC_DB + linear_to_db(music_volume) + _music_duck_db
+	var boss_ready: bool = _music_boss_stream != null and _music_boss_player != null
+	var mix: float = clampf(_boss_mix, 0.0, 1.0) if boss_ready else 0.0
+	var normal_gain: float = clampf(cos(mix * PI * 0.5), 0.0, 1.0)
+	var boss_gain: float = clampf(sin(mix * PI * 0.5), 0.0, 1.0)
+	_music_player.volume_db = SILENCE_DB if normal_gain <= MIN_VOLUME else base_db + linear_to_db(normal_gain)
+	if _music_boss_player != null:
+		_music_boss_player.volume_db = SILENCE_DB if boss_gain <= MIN_VOLUME else base_db + linear_to_db(boss_gain)
+
+
+## 每帧推进 Boss 高压交叉淡化：进入 0.8s（0->1），退出 1.2s（1->0）；静音冻结，缺失 boss 流恒为 0。
+func _update_boss_mix(delta: float) -> void:
+	if _music_boss_stream == null:
+		_boss_mix = 0.0
+		return
+	if muted:
+		return
+	if boss_intensity:
+		_boss_mix = minf(1.0, _boss_mix + delta / BOSS_MIX_IN_SEC)
+	else:
+		_boss_mix = maxf(0.0, _boss_mix - delta / BOSS_MIX_OUT_SEC)
+
+
+## 设置 Boss 高压音乐目标态；实际交叉淡化由 _process 驱动。
+func set_boss_intensity(active: bool) -> void:
+	boss_intensity = active
+
+
+## 音效播放器最终 dB：1.0 时为 SFX_BASE_DB + trim（与旧响度完全一致）；<=0.001 时 -80 dB。
+func _sfx_player_db(trim_db: float) -> float:
+	if sfx_volume <= MIN_VOLUME:
+		return SILENCE_DB
+	return SFX_BASE_DB + trim_db + linear_to_db(sfx_volume)
+
+
+func _update_sfx_players_volume() -> void:
+	for player in _players:
+		player.volume_db = _sfx_player_db(float(player.get_meta("trim_db", 0.0)))
+
+
+## 设置音乐分轨音量（钳制 0..1），立刻应用到音乐播放器并可选持久化，返回新值。
+func set_music_volume(v: float, persist: bool = true) -> float:
+	music_volume = clampf(v, 0.0, 1.0)
+	_apply_music_volume()
+	if persist:
+		save_settings()
+	return music_volume
+
+
+## 设置音效分轨音量（钳制 0..1），同步更新在播与后续播放器并可选持久化，返回新值。
+func set_sfx_volume(v: float, persist: bool = true) -> float:
+	sfx_volume = clampf(v, 0.0, 1.0)
+	_update_sfx_players_volume()
+	if persist:
+		save_settings()
+	return sfx_volume
+
+
+## 把分轨音量写入 settings_path（JSON）；成功返回 true。
+func save_settings() -> bool:
+	if settings_path == "":
+		return false
+	var f := FileAccess.open(settings_path, FileAccess.WRITE)
+	if f == null:
+		return false
+	f.store_string(JSON.stringify({"music_volume": music_volume, "sfx_volume": sfx_volume}))
+	f.close()
+	return true
+
+
+## 读取 settings_path 的分轨音量；缺文件或损坏 JSON 时安全回退默认 1.0 并返回 false。
+func load_settings() -> bool:
+	music_volume = clampf(Data.DEFAULT_MUSIC_VOLUME, 0.0, 1.0)
+	sfx_volume = clampf(Data.DEFAULT_SFX_VOLUME, 0.0, 1.0)
+	var loaded := false
+	if settings_path != "" and FileAccess.file_exists(settings_path):
+		var f := FileAccess.open(settings_path, FileAccess.READ)
+		if f != null:
+			var text := f.get_as_text()
+			f.close()
+			var parser := JSON.new()
+			if parser.parse(text) == OK and typeof(parser.data) == TYPE_DICTIONARY:
+				var d: Dictionary = parser.data
+				var any_valid := false
+				if d.has("music_volume"):
+					var mv: Variant = d["music_volume"]
+					if typeof(mv) == TYPE_FLOAT or typeof(mv) == TYPE_INT:
+						music_volume = clampf(float(mv), 0.0, 1.0)
+						any_valid = true
+				if d.has("sfx_volume"):
+					var sv: Variant = d["sfx_volume"]
+					if typeof(sv) == TYPE_FLOAT or typeof(sv) == TYPE_INT:
+						sfx_volume = clampf(float(sv), 0.0, 1.0)
+						any_valid = true
+				loaded = any_valid
+	if _music_player != null:
+		_apply_music_volume()
+	if not _players.is_empty():
+		_update_sfx_players_volume()
+	return loaded
 
 
 ## 触发/续期 ducking：depth_db 为压低幅度（负值，越负越深），hold_sec 为保持时长。
@@ -203,14 +350,13 @@ func _update_ducking(delta: float) -> void:
 	elif _music_duck_db < _music_duck_target_db:
 		var rate_up: float = absf(DUCK_DB) / DUCK_UP_SEC
 		_music_duck_db = minf(_music_duck_target_db, _music_duck_db + rate_up * delta)
-	_apply_music_volume()
 
 
-## 播放音效。未知名字安全忽略；静音时不播；同名 35ms 内节流。
+## 播放音效。未知名字、静音、音效音量为 0 时安全忽略；同名 35ms 内节流。
 ## "boss" / "boss_kill" 触发强 ducking；wave_start / wave_clear / won / lost 触发轻 ducking；
 ## hit / kill 做确定性音高轮换。
 func play(sound_name: String) -> void:
-	if muted:
+	if muted or sfx_volume <= MIN_VOLUME:
 		return
 	if not _streams.has(sound_name):
 		return
@@ -229,8 +375,10 @@ func play(sound_name: String) -> void:
 	var player := _pick_player()
 	if player == null:
 		return
+	var trim_db: float = float(SFX_VOLUME_TRIM.get(sound_name, 0.0))
+	player.set_meta("trim_db", trim_db)
 	player.stream = stream
-	player.volume_db = SFX_BASE_DB + float(SFX_VOLUME_TRIM.get(sound_name, 0.0))
+	player.volume_db = _sfx_player_db(trim_db)
 	player.pitch_scale = _next_pitch_scale(sound_name)
 	_last_player = player
 	_last_pitch_scale = player.pitch_scale
@@ -262,18 +410,22 @@ func _pick_player() -> AudioStreamPlayer:
 	return chosen
 
 
-## 切换静音并返回新的 muted 值；同时静音 Master bus 与暂停/恢复音乐。
-## ducking 状态（当前压低量/保持计时）保持不变，取消静音后从原处继续。
+## 切换静音并返回新的 muted 值；同时静音 Master bus 与暂停/恢复两轨音乐。
+## ducking / boss 交叉淡化状态（当前压低量/保持计时/混合度）保持不变，取消静音后从原处继续。
 func toggle_mute() -> bool:
 	muted = not muted
 	if _master_bus_idx >= 0:
 		AudioServer.set_bus_mute(_master_bus_idx, muted)
 	if _music_player != null:
 		_music_player.stream_paused = muted
-		if not muted:
-			_apply_music_volume()
-			if _music_player.stream != null and not _music_player.playing:
-				_music_player.play()
+	if _music_boss_player != null:
+		_music_boss_player.stream_paused = muted
+	if not muted:
+		_apply_music_volume()
+		if _music_player != null and _music_player.stream != null and not _music_player.playing:
+			_music_player.play()
+		if _music_boss_player != null and _music_boss_player.stream != null and not _music_boss_player.playing:
+			_music_boss_player.play()
 	if muted:
 		for player in _players:
 			if player.playing:
