@@ -54,6 +54,31 @@ const DIAG_COST := 1.41421356       # 八向寻路对角步代价
 const SCORE_PER_GOLD := 10          # 击杀得分 = 赏金 × 10
 const SCORE_PER_WAVE := 150         # 清波得分 = 150 × 波次
 const HIGHSCORES_PATH := "user://highscores.json"
+# ── v7：音频分轨设置与免疫手册契约 ───────────────────────
+const AUDIO_SETTINGS_PATH := "user://audio_settings.json"
+const DEFAULT_MUSIC_VOLUME := 1.0
+const DEFAULT_SFX_VOLUME := 1.0
+const MUSIC_BOSS_NAME := "music_boss"
+const ENEMY_ORDER := ["virus", "bacteria", "spore", "sprinter", "shield", "splitter", "aerosol", "phage", "boss"]
+const CODEX_TABS := [
+	{"key": "towers", "name": "免疫防塔"},
+	{"key": "enemies", "name": "入侵病原体"},
+	{"key": "mutations", "name": "病原体变异"},
+]
+const ENEMY_ROLE_DESCS := {
+	"virus": "标准地面入侵者，均衡血速，受迷宫绕路影响。",
+	"bacteria": "高血慢速肉盾，适合腐蚀池、虚弱与杀伤T集火。",
+	"spore": "高速脆皮蜂群，数量密集，怕 NK 扇形与浆细胞扩散。",
+	"sprinter": "周期冲刺提速，靠迷宫弯道与冰霜减速拦截。",
+	"shield": "自带蓝色吸收护盾，破盾前免疫扣血，靠高频或高伤击穿。",
+	"splitter": "死亡后分裂为多只孢子，注意提前留范围火力收尾。",
+	"aerosol": "空中飞行单位，无视迷宫直飞出口，建议切「对空」拦截。",
+	"phage": "重型飞行单位，血量厚且直飞器官，需要杀伤T/浆细胞防空。",
+	"boss": "超级细菌首领：自带护盾、血量阈值召唤援军，残血狂暴加速。",
+}
+
+static func enemy_role_desc(kind: String) -> String:
+	return str(ENEMY_ROLE_DESCS.get(kind, ""))
 
 # ── 难度与模式 ────────────────────────────────────────
 const DIFFICULTIES := [
