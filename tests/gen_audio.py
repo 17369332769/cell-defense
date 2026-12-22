@@ -6,8 +6,8 @@
     python3 tests/gen_audio.py
 
 输出：
-    项目根目录 audio/ 下的 36 个 wav：
-    35 个音效 + music.wav（20 秒无缝循环背景音乐）。
+    项目根目录 audio/ 下的 37 个 wav：
+    35 个音效 + music.wav（常规 20 秒无缝循环背景音乐）+ music_boss.wav（v7 Boss 高压循环变体）。
     格式：22050 Hz / 16-bit PCM / 单声道。
 
 v4 响度统一：每个 wav 不再按固定峰值归一化，而是按 TARGET_RMS_DB 表统一 RMS（感知响度近似）：
@@ -206,6 +206,8 @@ TARGET_RMS_DB = {
     "execute": -13.0,
     # 背景音乐单独定目标，保持与 v3 相同听感
     "music": -17.3,
+    # v7 Boss 高压变体：与 music 同响度（交叉淡化时无电平跳变）
+    "music_boss": -17.3,
 }
 
 PEAK_CEIL = 0.95     # 软限幅后的绝对峰值上限（避免 int16 削波）
@@ -870,6 +872,121 @@ def make_music():
     finish("music", buf, fade_in=0.0, fade_out=0.0)
 
 
+# ── v7：Boss 高压音乐变体（20 秒无缝循环，与 music.wav 同长度/同节拍/同调）──
+
+def add_pulse_bass(buf, t0, dur, f, amp=0.30, decay=10.0):
+    """短促推进感低频脉冲贝斯：正弦基频 + 2/3 次泛音，快起快落包络。"""
+    n = len(buf)
+    n0 = int(round(t0 * SR))
+    count = int(round(dur * SR))
+    inv = 1.0 / SR
+    w = TAU * f * inv
+    w2 = TAU * (2.0 * f) * inv
+    w3 = TAU * (3.0 * f) * inv
+    for i in range(count):
+        t = i * inv
+        e = envelope(t, dur, 0.006, 0.040, decay)
+        s = math.sin(w * i) + 0.45 * math.sin(w2 * i) + 0.22 * math.sin(w3 * i)
+        buf[(n0 + i) % n] += amp * s * e
+
+
+def add_metal_pulse(buf, t0, dur, f, amp=0.040, decay=18.0):
+    """暗色金属泛音脉冲：基频 + 非谐 2.756x / 4.07x 高频短音。"""
+    n = len(buf)
+    n0 = int(round(t0 * SR))
+    count = int(round(dur * SR))
+    inv = 1.0 / SR
+    f2 = _q(f * 2.756)
+    f3 = _q(f * 4.07)
+    w = TAU * f * inv
+    w2 = TAU * f2 * inv
+    w3 = TAU * f3 * inv
+    for i in range(count):
+        t = i * inv
+        e = envelope(t, dur, 0.003, 0.050, decay)
+        s = 0.60 * math.sin(w * i) + 0.28 * math.sin(w2 * i) + 0.12 * math.sin(w3 * i)
+        buf[(n0 + i) % n] += amp * s * e
+
+
+def make_music_boss():
+    """Boss 高压变体：同 A 小调进行 / 60 BPM / 5 小节，20s 无缝循环。
+    与常规 music.wav 层次对比：
+      - 暗色低频铺底 + 2Hz 律动脉冲长音；
+      - 八分/十六分切分脉冲贝斯（重音 + 上跳八度/五度）；
+      - 紧张切分拨弦（加入导音/三全音色彩）；
+      - 暗色金属非谐泛音脉冲点题。
+    所有声部频率均 _q() 量化到整段整数周期、事件循环写入，保证接缝连续。
+    """
+    n = int(round(MUSIC_DUR * SR))
+    buf = [0.0] * n
+    bar = 4.0
+
+    chords = [
+        [110.00, 164.81, 220.00, 261.63, 329.63],
+        [87.31, 130.81, 174.61, 220.00, 329.63],
+        [65.41, 98.00, 130.81, 164.81, 246.94, 392.00],
+        [98.00, 146.83, 196.00, 246.94, 329.63],
+        [110.00, 164.81, 220.00, 246.94, 261.63, 329.63],
+    ]
+
+    # 暗色铺底：只取低中频和弦音，压低中高频亮度；根音低八度张力持续音
+    for b, notes in enumerate(chords):
+        t_start = b * bar - 0.35
+        dur = bar + 0.7
+        for f in notes[:4]:
+            add_pad(buf, t_start, dur, _q(f), amp=0.028, attack=0.55, release=0.65)
+        add_pad(buf, b * bar - 0.2, bar + 0.4, _q(notes[0] * 0.5), amp=0.050, attack=0.50, release=0.55)
+
+    # 2Hz 律动暗色长音（55Hz，与 8 分音符脉动同步：40 个整周期 / 20s）
+    fq = _q(55.0)
+    w = TAU * fq / SR
+    lfo_w = TAU * 40.0 / MUSIC_DUR
+    for i in range(n):
+        t = i / SR
+        lfo = 0.5 - 0.5 * math.cos(lfo_w * t)
+        buf[i] += 0.034 * (0.55 + 0.45 * lfo) * math.sin(w * i)
+
+    # 脉冲贝斯：每小节 12 个切分重音（8 分主拍 + 16 分弱拍/上跳）
+    bass_steps = [
+        (0, 1.00, 1.0), (2, 0.55, 1.0), (3, 0.40, 2.0), (4, 0.85, 1.0),
+        (6, 0.55, 1.0), (7, 0.42, 2.0), (8, 0.95, 1.0), (10, 0.55, 1.0),
+        (11, 0.42, 1.5), (12, 0.85, 1.0), (14, 0.60, 1.0), (15, 0.45, 2.0),
+    ]
+    for b, notes in enumerate(chords):
+        root = notes[0]
+        for st, acc, mul in bass_steps:
+            add_pulse_bass(buf, b * bar + st * 0.25, 0.30, _q(root * mul), amp=0.30 * acc, decay=10.0)
+
+    # 紧张切分拨弦（含导音/三全音色彩：G#、F#、B add9）
+    pluck_bars = [
+        [(0, 880.00, 0.085), (3, 659.25, 0.065), (6, 523.25, 0.070), (7, 440.00, 0.060),
+         (10, 659.25, 0.075), (12, 830.61, 0.070), (14, 440.00, 0.060)],
+        [(0, 698.46, 0.080), (2, 523.25, 0.060), (5, 440.00, 0.065), (7, 415.30, 0.060),
+         (8, 349.23, 0.075), (11, 523.25, 0.065), (14, 392.00, 0.060)],
+        [(0, 783.99, 0.080), (3, 659.25, 0.065), (4, 523.25, 0.070), (7, 493.88, 0.060),
+         (10, 659.25, 0.070), (12, 739.99, 0.065), (15, 392.00, 0.060)],
+        [(0, 587.33, 0.080), (2, 493.88, 0.060), (5, 392.00, 0.070), (7, 415.30, 0.060),
+         (8, 493.88, 0.075), (11, 587.33, 0.065), (13, 739.99, 0.060), (14, 587.33, 0.060)],
+        [(0, 880.00, 0.085), (2, 659.25, 0.060), (4, 523.25, 0.070), (6, 493.88, 0.065),
+         (8, 659.25, 0.075), (10, 830.61, 0.065), (12, 523.25, 0.070), (14, 440.00, 0.060)],
+    ]
+    for b, events in enumerate(pluck_bars):
+        for st, f, a in events:
+            t0 = b * bar + st * 0.25
+            for delay, mul in [(0.0, 1.0), (0.25, 0.32), (0.50, 0.14)]:
+                add_pluck(buf, t0 + delay, 0.30, _q(f), 0.90 * a * mul)
+
+    # 暗色金属泛音脉冲：每小节 4 次切分点题
+    for b in range(5):
+        for off, f in [(0.0, 1318.5), (1.75, 1975.5), (3.25, 1568.0), (3.75, 2349.3)]:
+            add_metal_pulse(buf, b * bar + off, 0.16, _q(f), amp=0.040, decay=20.0)
+
+    seam = abs(buf[0] - buf[-1])
+    mx = max(abs(v) for v in buf)
+    print("  music_boss 接缝跳变(归一化前) = %.6f  (峰值 %.3f)" % (seam, mx))
+    finish("music_boss", buf, fade_in=0.0, fade_out=0.0)
+
+
 # ── 入口 ──────────────────────────────────────────────────
 
 MAKERS = [
@@ -909,6 +1026,7 @@ MAKERS = [
     make_combo,
     make_execute,
     make_music,
+    make_music_boss,
 ]
 
 

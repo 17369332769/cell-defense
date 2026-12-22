@@ -1,7 +1,7 @@
 extends Node2D
 ## 细胞阵地 —— 主协调器：串联玩法核心(game)、渲染(renderer)、界面(ui)、音频(audio)。
 ## 操作：1-6 选塔，左键空地放置 / 点击已放塔查看，右键取消选中，空格召唤下一波，
-## P/Esc 暂停，F 切换倍速，M 静音，U 升级选中塔 / S 出售选中塔，R 结算后重开。
+## P/Esc 暂停，F 切换倍速，M 静音，U 升级(左分支) / I 升右分支 / S 出售 / T 切目标，H 免疫手册，R 结算后重开。
 
 const Data := preload("res://scripts/data.gd")
 const GameCoreScript := preload("res://scripts/game.gd")
@@ -30,17 +30,47 @@ func _ready() -> void:
 	# v4：UI 顶栏的静音按钮点击后发 mute_requested 信号，由这里转给音频模块
 	if ui.has_signal("mute_requested"):
 		ui.connect("mute_requested", Callable(audio, "toggle_mute"))
+	# v7：UI 暂停页分轨音量调节信号接到音频模块（UI 不直接依赖 audio）
+	if ui.has_signal("music_volume_changed") and audio.has_method("set_music_volume"):
+		ui.connect("music_volume_changed", Callable(audio, "set_music_volume"))
+	if ui.has_signal("sfx_volume_changed") and audio.has_method("set_sfx_volume"):
+		ui.connect("sfx_volume_changed", Callable(audio, "set_sfx_volume"))
+	_sync_audio_to_ui()
+
+func _sync_audio_to_ui() -> void:
+	ui.set("muted", audio.muted)
+	var mv = audio.get("music_volume")
+	if mv != null:
+		ui.set("music_volume", float(mv))
+	var sv = audio.get("sfx_volume")
+	if sv != null:
+		ui.set("sfx_volume", float(sv))
+
+func _boss_alive() -> bool:
+	if game == null or game.state != "fighting":
+		return false
+	if game.has_method("has_boss_alive"):
+		return bool(game.has_boss_alive())
+	for e in game.enemies:
+		if e is Dictionary and str(e.get("kind", "")) == "boss":
+			return true
+	return false
+
+func _codex_open() -> bool:
+	return ui != null and ui.has_method("is_codex_open") and bool(ui.is_codex_open())
 
 func _process(delta: float) -> void:
 	game.update(delta)
-	# v4：把静音状态同步给 UI（W3 在 ui.gd 定义 muted 字段；M 键或点击按钮切换后按钮显示同步）
-	ui.set("muted", audio.muted)
+	_sync_audio_to_ui()
+	# v7：Boss 战高压音乐联动
+	if audio.has_method("set_boss_intensity"):
+		audio.set_boss_intensity(_boss_alive())
 	var mouse := get_global_mouse_position()
 	var in_game: bool = game.state == "ready" or game.state == "fighting"
 	renderer.build_type = ui.selected_build_type
 	renderer.selected_tower = ui.selected_tower
 	renderer.mouse_pos = mouse
-	renderer.hover_enabled = in_game and not game.paused and ui.selected_tower.is_empty() and not ui.is_over_ui(mouse)
+	renderer.hover_enabled = in_game and not game.paused and not _codex_open() and ui.selected_tower.is_empty() and not ui.is_over_ui(mouse)
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
@@ -49,13 +79,15 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event.button_index == MOUSE_BUTTON_LEFT:
 			_handle_left_click(get_global_mouse_position())
 		elif event.button_index == MOUSE_BUTTON_RIGHT:
-			if not ui.selected_tower.is_empty():
+			if _codex_open() and ui.has_method("close_codex"):
+				ui.close_codex()
+			elif not ui.selected_tower.is_empty():
 				ui.selected_tower = {}
 
 func _handle_left_click(pos: Vector2) -> void:
 	if ui.handle_click(pos):
 		return
-	if game.paused:
+	if game.paused or _codex_open():
 		return
 	if game.state != "ready" and game.state != "fighting":
 		return
@@ -76,7 +108,15 @@ func _handle_left_click(pos: Vector2) -> void:
 		game.emit_sfx("error")
 
 func _handle_key(keycode: int) -> void:
+	# v7：免疫手册打开时，Esc / H 关闭手册，其余按键不穿透到战场
+	if _codex_open():
+		if (keycode == KEY_ESCAPE or keycode == KEY_H) and ui.has_method("close_codex"):
+			ui.close_codex()
+		return
 	match keycode:
+		KEY_H:
+			if ui.has_method("toggle_codex"):
+				ui.toggle_codex()
 		KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6:
 			var idx: int = keycode - KEY_1
 			if idx < Data.TOWER_ORDER.size() and _in_game() and not game.paused:
@@ -96,6 +136,10 @@ func _handle_key(keycode: int) -> void:
 			# v4：选中塔快捷升级（Lv.1→第一条分支，Lv.2→沿当前分支升 Lv.3），由 ui.gd 实现
 			if _in_game() and not game.paused and not ui.selected_tower.is_empty() and ui.has_method("handle_key_upgrade"):
 				ui.handle_key_upgrade()
+		KEY_I:
+			# v7：选中 Lv.1 塔快捷升级第二条分支（右分支），由 ui.gd 实现
+			if _in_game() and not game.paused and not ui.selected_tower.is_empty() and ui.has_method("handle_key_upgrade_right"):
+				ui.handle_key_upgrade_right()
 		KEY_S:
 			# v4：选中塔快捷出售，由 ui.gd 实现
 			if _in_game() and not game.paused and not ui.selected_tower.is_empty() and ui.has_method("handle_key_sell"):

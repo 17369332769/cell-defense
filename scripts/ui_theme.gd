@@ -511,6 +511,31 @@ static func draw_icon(ci: CanvasItem, name: String, center: Vector2, size: float
 		"chevron_right":
 			ci.draw_line(center + Vector2(-s * 0.32, -s * 0.60), center + Vector2(s * 0.36, 0.0), color, w + 0.6, true)
 			ci.draw_line(center + Vector2(s * 0.36, 0.0), center + Vector2(-s * 0.32, s * 0.60), color, w + 0.6, true)
+		"book":
+			# 免疫手册双页书本图标
+			var lx: float = center.x - s * 0.72
+			var rx: float = center.x + s * 0.72
+			var ty: float = center.y - s * 0.56
+			var by: float = center.y + s * 0.56
+			ci.draw_line(Vector2(center.x, ty + s * 0.14), Vector2(center.x, by), color, w, true)
+			ci.draw_line(Vector2(lx, ty), Vector2(center.x, ty + s * 0.14), color, w, true)
+			ci.draw_line(Vector2(rx, ty), Vector2(center.x, ty + s * 0.14), color, w, true)
+			ci.draw_line(Vector2(lx, by - s * 0.12), Vector2(center.x, by), color, w, true)
+			ci.draw_line(Vector2(rx, by - s * 0.12), Vector2(center.x, by), color, w, true)
+			ci.draw_line(Vector2(lx, ty), Vector2(lx, by - s * 0.12), color, w, true)
+			ci.draw_line(Vector2(rx, ty), Vector2(rx, by - s * 0.12), color, w, true)
+		"crown":
+			# MVP 皇冠图标
+			var pts_c := PackedVector2Array([
+				center + Vector2(-s * 0.76, s * 0.46),
+				center + Vector2(-s * 0.84, -s * 0.34),
+				center + Vector2(-s * 0.34, s * 0.06),
+				center + Vector2(0.0, -s * 0.60),
+				center + Vector2(s * 0.34, s * 0.06),
+				center + Vector2(s * 0.84, -s * 0.34),
+				center + Vector2(s * 0.76, s * 0.46),
+			])
+			ci.draw_colored_polygon(pts_c, color)
 		_:
 			ci.draw_arc(center, s * 0.64, 0.0, TAU, 18, color, w, true)
 

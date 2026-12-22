@@ -409,8 +409,9 @@ func _run() -> void:
 	await _test_v5_sounds()
 	await _test_v5_draw_and_anim()
 	await _test_v6_ui()
+	await _test_v7_ui()
 
-	print("=== test_ui v6 结束：PASS=%d FAIL=%d ===" % [_pass_count, _fail_count])
+	print("=== test_ui v7 结束：PASS=%d FAIL=%d ===" % [_pass_count, _fail_count])
 	root.remove_child(_ui)
 	_ui.queue_free()
 	if FileAccess.file_exists(tut_path):
@@ -2150,7 +2151,8 @@ func _test_v4_upgrade_compare() -> void:
 	# 面板按钮徽标文案
 	_eq(_ui.branch_hotkey_text(0), "U", "1 级第一个分支按钮标 U")
 	_eq(_ui.branch_hotkey_text(1), "", "1 级第二个分支按钮不标 U")
-	_check(_ui.branch_button_title(0, "连射").contains("U"), "分支按钮标题含 U")
+	_eq(_ui.branch_button_title(0, "连射"), "连射", "v7: 左分支标题不再带 (U)（由 [U] 角标呈现）")
+	_eq(_ui.branch_button_title(1, "激光"), "激光", "v7: 右分支标题不带 (I)（由 [I] 角标呈现）")
 	_eq(_ui.upgrade_hotkey_text(), "U", "2 级升级按钮标 U")
 	_check(_ui.upgrade_button_label(100).contains("(U)"), "升级按钮文案含 (U)")
 	_eq(_ui.sell_hotkey_text(), "S", "出售按钮标 S")
@@ -3408,6 +3410,494 @@ func _test_v6_ui() -> void:
 	_mock.enemies.clear()
 	_ui.selected_tower = {}
 	_ui.selected_build_type = "neutrophil"
+	_ui.fake_mouse = Vector2(-1, -1)
+	_ui._clear_feedback_state()
+	await _wait_frames(2)
+
+
+func _test_v7_ui() -> void:
+	print("-- v7：I 右分支 / 免疫手册 / 结算 MVP 与伤害构成 / 暂停分轨音量 --")
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.mode = "normal"
+	_mock.gold = 500
+	_mock.health = Data.MAX_HEALTH
+	_mock.speed = 1.0
+	_mock.combo = 0
+	_mock.wave = 0
+	_mock.map_index = 0
+	_mock.map = Data.MAPS[0]
+	_mock.difficulty_index = 1
+	_mock.difficulty = Data.DIFFICULTIES[1]
+	_mock.result = {}
+	_mock.towers.clear()
+	_mock.enemies.clear()
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_mock.stats = {"kills": 0, "gold_earned": 0, "towers_built": 0, "damage_dealt": 0.0, "leaks": 0}
+	_ui.tutorial_done = true
+	_ui.tutorial_active = false
+	_ui.tutorial_step = 0
+	_ui.selected_tower = {}
+	_ui.selected_build_type = "neutrophil"
+	_ui.codex_open = false
+	_ui.codex_tab = "towers"
+	_ui.result_tab = "waves"
+	_ui.music_volume = 1.0
+	_ui.sfx_volume = 1.0
+	_ui._pause_drag = ""
+	_ui._clear_feedback_state()
+	_ui.fake_mouse = Vector2(-1, -1)
+
+	# ── 1. 右分支快捷键 I ─────────────────────────────
+	_mock.sfx.clear()
+	_mock.calls.clear()
+	_ui.handle_key_upgrade_right()
+	_eq(_mock.sfx, [], "I 键: 未选中塔静默返回无音效")
+	_eq(_mock.calls.size(), 0, "I 键: 未选中塔不调用升级")
+
+	for key in Data.TOWER_ORDER:
+		_mock.towers.clear()
+		_mock.gold = 500
+		_mock.calls.clear()
+		_mock.sfx.clear()
+		var branch_defs: Array = Data.TOWERS[key].get("branches", [])
+		var tw: Dictionary = _spawn_tower(key, 1, "")
+		_ui.selected_tower = tw
+		_ui.handle_key_upgrade_right()
+		_eq(int(tw.get("level", 1)), 2, "I 键: %s Lv.1 → Lv.2" % key)
+		_eq(str(tw.get("branch", "")), str(branch_defs[1]["key"]), "I 键: %s 升第 2 条分支 %s" % [key, str(branch_defs[1]["key"])])
+		_check(_mock.calls.has("upgrade_tower:%s" % str(branch_defs[1]["key"])), "I 键: %s 调用 upgrade_tower(右分支)" % key)
+		_eq(_mock.sfx, ["click"], "I 键: %s 升级成功发 click" % key)
+		_check(is_same(_ui.selected_tower, tw), "I 键: %s 升级后保持 selected_tower 引用" % key)
+
+	# Lv.2 / Lv.3：发 error，不升级
+	for lvl in [2, 3]:
+		_mock.towers.clear()
+		_mock.gold = 500
+		_mock.calls.clear()
+		_mock.sfx.clear()
+		var tb: Dictionary = _spawn_tower("neutrophil", lvl, "burst")
+		_ui.selected_tower = tb
+		_ui.handle_key_upgrade_right()
+		_eq(_mock.sfx, ["error"], "I 键: Lv.%d 发 error" % lvl)
+		_eq(_count_call("upgrade_tower"), 0, "I 键: Lv.%d 不调用 upgrade_tower" % lvl)
+		_eq(int(tb.get("level", 1)), lvl, "I 键: Lv.%d 等级不变" % lvl)
+
+	# 分支角标：左 U / 右 I（branch_hotkey_text 旧断言保持）
+	_eq(_ui.branch_badge_text(0), "U", "分支角标: 左 U")
+	_eq(_ui.branch_badge_text(1), "I", "分支角标: 右 I")
+	_eq(_ui.branch_hotkey_text(0), "U", "沿用旧接口: 左分支 hotkey U")
+	_eq(_ui.branch_hotkey_text(1), "", "沿用旧接口: 右分支 hotkey 仍为空")
+	# 渲染带角标的 Lv.1 面板 + 累计伤害胶囊
+	_mock.towers.clear()
+	_mock.gold = 500
+	var tdmg: Dictionary = _spawn_tower("neutrophil", 1, "")
+	tdmg["damage_dealt"] = 1200.0
+	_ui.selected_tower = tdmg
+	await _wait_frames(2)
+	var old_dmg: Dictionary = _spawn_tower("plasma", 1, "")
+	_ui.selected_tower = old_dmg
+	await _wait_frames(2)
+	_eq(_ui.format_damage_value(0.0), "0", "伤害格式化: 0")
+	_eq(_ui.format_damage_value(999.4), "999", "伤害格式化: <1000 取整数")
+	_eq(_ui.format_damage_value(1000.0), "1.0k", "伤害格式化: 1000 → 1.0k")
+	_eq(_ui.format_damage_value(1234.0), "1.2k", "伤害格式化: 1234 → 1.2k")
+	_eq(_ui.format_damage_value(98765.0), "98.8k", "伤害格式化: 大数 → 98.8k")
+	_ui.selected_tower = {}
+
+	# ── 2. 免疫手册 ───────────────────────────────────
+	_mock.state = "menu"
+	_mock.paused = false
+	_mock.towers.clear()
+	_ui.selected_tower = {}
+	await _wait_frames(2)
+	_eq(_ui.is_codex_open(), false, "初始手册关闭")
+	var cbtn: Rect2 = _ui.codex_button_rect()
+	_eq(cbtn, Rect2(996, 18, 136, 34), "标题页手册按钮位于右上角 (996,18,136,34)")
+	_check(not cbtn.intersects(_ui.menu_start_rect()), "手册按钮不与开始按钮重叠")
+	for mi in range(Data.MAPS.size()):
+		_check(not cbtn.intersects(_ui.map_card_rect(mi)), "手册按钮不与地图卡 %d 重叠" % mi)
+	var cp: Rect2 = _ui.codex_panel_rect()
+	_eq(cp, Rect2(136, 62, 880, 524), "手册面板矩形 (136,62,880,524)")
+	_check(Rect2(0, 0, Data.VIEW_SIZE.x, Data.VIEW_SIZE.y).encloses(cp), "手册面板在屏幕内")
+	var cc: Rect2 = _ui.codex_close_rect()
+	_check(cp.encloses(cc), "关闭按钮在手册面板内")
+	for ti in range(Data.CODEX_TABS.size()):
+		var trect: Rect2 = _ui.codex_tab_rect(ti)
+		_check(cp.encloses(trect), "手册标签 %d 在面板内" % ti)
+		if ti > 0:
+			_check(not trect.intersects(_ui.codex_tab_rect(ti - 1)), "手册标签 %d 与前一标签不重叠" % ti)
+	_eq(_ui.hover_at(cbtn.get_center()), "codex_btn", "标题页: hover_at(手册按钮) == codex_btn")
+
+	_mock.sfx.clear()
+	_check(_ui.handle_click(cbtn.get_center()), "标题页: 点击手册按钮返回 true")
+	_eq(_ui.is_codex_open(), true, "标题页: 点击手册按钮打开")
+	_eq(_ui.codex_tab, "towers", "手册默认标签 towers")
+	_eq(_mock.sfx, ["panel_open"], "open_codex 发 panel_open")
+	_check(_ui.is_over_ui(Vector2(5, 5)) and _ui.is_over_ui(Vector2(1000, 600)) and _ui.is_over_ui(Vector2(576, 300)), "手册打开时 is_over_ui 恒为 true")
+	_eq(_ui.hover_at(_ui.codex_tab_rect(0).get_center()), "codex_tab_0", "手册: hover 标签 0")
+	_eq(_ui.hover_at(_ui.codex_tab_rect(1).get_center()), "codex_tab_1", "手册: hover 标签 1")
+	_eq(_ui.hover_at(_ui.codex_tab_rect(2).get_center()), "codex_tab_2", "手册: hover 标签 2")
+	_eq(_ui.hover_at(cc.get_center()), "codex_close", "手册: hover 关闭按钮")
+	_eq(_ui.hover_at(_ui.menu_start_rect().get_center()), "", "手册打开时 hover 只返回手册控件")
+	_eq(_ui.hover_at(Vector2(20, 620)), "", "手册打开时面板外 hover 为空")
+
+	# 标签切换
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.codex_tab_rect(1).get_center()), "手册: 点标签 1 返回 true")
+	_eq(_ui.codex_tab, "enemies", "手册: 切到入侵病原体")
+	_eq(_ui.is_codex_open(), true, "手册: 切标签后仍打开")
+	_eq(_mock.sfx, ["select"], "手册: 切标签发 select")
+	_check(_ui.handle_click(_ui.codex_tab_rect(2).get_center()), "手册: 点标签 2 返回 true")
+	_eq(_ui.codex_tab, "mutations", "手册: 切到病原体变异")
+	_check(_ui.handle_click(_ui.codex_tab_rect(0).get_center()), "手册: 点标签 0 返回 true")
+	_eq(_ui.codex_tab, "towers", "手册: 切回免疫防塔")
+
+	# 点面板内的底层按钮位置：只消费，不穿透
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.menu_start_rect().get_center()), "手册: 点面板内(开始按钮位置)返回 true")
+	_eq(_ui.is_codex_open(), true, "手册: 点面板内不关闭")
+	_eq(_count_call("start_game"), 0, "手册: 不穿透触发 start_game")
+	_check(_ui.handle_click(_ui.map_card_rect(0).get_center()), "手册: 点面板内(地图卡位置)返回 true")
+	_eq(_count_call("select_map"), 0, "手册: 不穿透触发 select_map")
+	_eq(_ui.is_codex_open(), true, "手册: 点面板内仍打开")
+	_eq(_mock.sfx, [], "手册: 点面板空白无音效")
+
+	# 关闭按钮
+	_mock.sfx.clear()
+	_check(_ui.handle_click(cc.get_center()), "手册: 点关闭按钮返回 true")
+	_eq(_ui.is_codex_open(), false, "手册: 关闭按钮关闭手册")
+	_check(_mock.sfx.has("panel_close"), "手册: 关闭播放 panel_close")
+
+	# 点遮罩外关闭
+	_ui.open_codex("enemies")
+	_eq(_ui.codex_tab, "enemies", "open_codex(tab_key) 切到指定标签")
+	_mock.sfx.clear()
+	_check(_ui.handle_click(Vector2(40, 620)), "手册: 点面板外遮罩返回 true")
+	_eq(_ui.is_codex_open(), false, "手册: 点面板外遮罩关闭")
+	_check(_mock.sfx.has("panel_close"), "手册: 遮罩关闭播放 panel_close")
+
+	# toggle / 非法 tab_key
+	_ui.codex_tab = "towers"
+	_mock.sfx.clear()
+	_ui.toggle_codex()
+	_eq(_ui.is_codex_open(), true, "toggle_codex: 关闭 → 打开")
+	_check(_mock.sfx.has("panel_open"), "toggle_codex 打开播放 panel_open")
+	_ui.toggle_codex()
+	_eq(_ui.is_codex_open(), false, "toggle_codex: 打开 → 关闭")
+	_ui.open_codex("not_a_tab")
+	_eq(_ui.is_codex_open(), true, "open_codex 非法 tab 仍打开")
+	_eq(_ui.codex_tab, "towers", "open_codex 非法 tab 保持原标签")
+	_ui.close_codex()
+	_ui.close_codex()
+	_eq(_ui.is_codex_open(), false, "重复 close_codex 安全")
+
+	# 三个标签页绘制（多帧无报错）
+	for tab_key in ["towers", "enemies", "mutations"]:
+		_ui.open_codex(tab_key)
+		_ui.fake_mouse = _ui.codex_tab_rect(1).get_center()
+		await _wait_frames(2)
+		_ui.fake_mouse = _ui.codex_close_rect().get_center()
+		await _wait_frames(1)
+		_eq(_ui.codex_tab, tab_key, "手册绘制: 标签 %s" % tab_key)
+	_ui.fake_mouse = Vector2(-1, -1)
+	_ui.close_codex()
+
+	# 暂停页入口 + 不穿透 + 开始/重开/返回标题重置
+	_mock.state = "ready"
+	_mock.paused = true
+	await _wait_frames(2)
+	var pbtn: Rect2 = _ui.codex_button_rect()
+	_eq(pbtn, Rect2(628, 146, 136, 30), "暂停页手册按钮 (628,146,136,30)")
+	_check(UIScript.PAUSE_PANEL_RECT.encloses(pbtn), "暂停页手册按钮在暂停面板内")
+	_check(not pbtn.intersects(_ui.pause_resume_rect()) and not pbtn.intersects(_ui.pause_restart_rect()) and not pbtn.intersects(_ui.pause_back_rect()), "暂停页手册按钮不与三个按钮重叠")
+	_eq(_ui.hover_at(pbtn.get_center()), "codex_btn", "暂停页: hover 手册按钮")
+	_mock.sfx.clear()
+	_check(_ui.handle_click(pbtn.get_center()), "暂停页: 点击手册按钮返回 true")
+	_eq(_ui.is_codex_open(), true, "暂停页: 点击打开手册")
+	_eq(_mock.sfx, ["panel_open"], "暂停页打开手册发 panel_open")
+	_check(_ui.handle_click(_ui.pause_resume_rect().get_center()), "暂停页+手册: 点继续按钮位置返回 true")
+	_eq(_ui.is_codex_open(), true, "暂停页+手册: 不关闭手册")
+	_eq(_mock.paused, true, "暂停页+手册: 不穿透解除暂停")
+	_check(_ui.handle_click(Vector2(20, 620)), "暂停页+手册: 点遮罩外关闭")
+	_eq(_ui.is_codex_open(), false, "暂停页: 遮罩关闭手册")
+	# 打开手册后重开 / 返回标题 / 请求重开均关闭
+	_ui.open_codex("towers")
+	_ui.request_restart()
+	_eq(_ui.is_codex_open(), false, "request_restart 关闭手册")
+	_eq(_ui.result_tab, "waves", "request_restart 重置 result_tab")
+	_mock.state = "ready"
+	_mock.paused = true
+	_ui.open_codex("towers")
+	_ui._back_to_menu()
+	_eq(_ui.is_codex_open(), false, "back_to_menu 关闭手册")
+	_mock.state = "menu"
+	_mock.paused = false
+	await _wait_frames(2)
+	# 开始游戏也确保关闭：直接在菜单关闭手册后点开始
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.menu_start_rect().get_center()), "菜单: 点开始防御返回 true")
+	_eq(_mock.state, "ready", "菜单: 开始游戏进入 ready")
+	_eq(_ui.is_codex_open(), false, "开始游戏后手册关闭")
+
+	# ── 3. 结算页：MVP + 每波成绩 / 伤害构成 ───────────
+	var log12: Array = []
+	for i in range(12):
+		log12.append({"wave": i + 1, "score": 100 + i * 37, "kills": 8 + i, "leaks": 0, "mutation": ""})
+	_mock.state = "won"
+	_mock.paused = false
+	_mock.mode = "normal"
+	_mock.wave = 12
+	_mock.health = 12
+	_mock.score = 12340
+	_mock.result = {
+		"score": 12340, "stars": 3, "grade": "S", "new_record": true, "best_score": 12340, "best_wave": 12,
+		"map_id": "petri", "map_name": "培养皿", "difficulty_key": "normal", "difficulty_name": "普通", "mode": "normal", "won": true,
+		"time": 125.0, "max_combo": 37, "wave_log": log12,
+		"damage_by_tower": {"plasma": 1200.0, "neutrophil": 5400.0, "killer_t": 300.0, "nk": 0.0},
+		"mvp_tower": {"id": 7, "type": "neutrophil", "branch": "burst", "level": 3, "damage": 5400.0, "kills": 42},
+	}
+	_mock.stats = {"kills": 120, "gold_earned": 880, "towers_built": 9, "damage_dealt": 6900.0, "leaks": 0, "max_combo": 37}
+	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(3)
+	_eq(_ui.result_tab, "waves", "进入结算默认 result_tab == waves")
+	var rt0: Rect2 = _ui.result_tab_rect(0)
+	var rt1: Rect2 = _ui.result_tab_rect(1)
+	var rp: Rect2 = UIScript.RESULT_PANEL_RECT
+	_check(rp.encloses(rt0) and rp.encloses(rt1), "结算标签都在结算面板内")
+	_check(rt0.position.y >= 340.0 and rt1.end.y <= 420.0, "结算标签位于 y≈340~420 区域")
+	_check(not rt0.intersects(rt1), "两个结算标签互不重叠")
+	_check(not rt0.intersects(_ui.result_restart_rect()) and not rt1.intersects(_ui.result_restart_rect()), "结算标签不与按钮重叠")
+	_check(rt0.end.x <= rt1.position.x, "两标签从左到右排列")
+	_eq(_ui.hover_at(rt1.get_center()), "result_tab_1", "结算: hover 伤害构成标签")
+	_eq(_ui.hover_at(rt0.get_center()), "result_tab_0", "结算: hover 每波成绩标签")
+
+	# 数据解析
+	var mvp: Dictionary = _ui.result_mvp_info(_mock.result, _mock.stats)
+	_eq(str(mvp.get("name", "")), "白细胞", "MVP 塔名解析")
+	_eq(str(mvp.get("branch_name", "")), "连发", "MVP 分支名解析")
+	_eq(int(mvp.get("level", 0)), 3, "MVP 等级解析")
+	_eq(float(mvp.get("damage", 0.0)), 5400.0, "MVP 伤害解析")
+	_eq(int(mvp.get("kills", 0)), 42, "MVP 击杀解析")
+	_eq(str(mvp.get("label", "")), "白细胞·连发 Lv.3", "MVP 详报标签")
+	var rows: Array = _ui.result_damage_rows(_mock.result, _mock.stats)
+	_eq(rows.size(), 3, "伤害构成过滤 0 伤害：3 行")
+	_eq(str(rows[0]["key"]), "neutrophil", "伤害构成按伤害降序第 1 名")
+	_eq(str(rows[1]["key"]), "plasma", "伤害构成按伤害降序第 2 名")
+	_eq(str(rows[2]["key"]), "killer_t", "伤害构成按伤害降序第 3 名")
+	_check(absf(float(rows[0]["pct"]) - 5400.0 / 6900.0 * 100.0) < 0.01, "伤害构成第 1 名占比正确")
+	_eq(str(rows[0]["name"]), "白细胞", "伤害构成塔名来自 Data")
+	# 回退 stats.damage_by_tower
+	var res_fb: Dictionary = {"score": 100}
+	var stats_fb: Dictionary = {"damage_by_tower": {"nk": 800.0}}
+	var rows_fb: Array = _ui.result_damage_rows(res_fb, stats_fb)
+	_eq(rows_fb.size(), 1, "damage_by_tower 回退 stats")
+	_eq(str(rows_fb[0]["key"]), "nk", "回退 stats 后按键读取")
+	# 空数据
+	_eq(_ui.result_damage_rows({}, {}).size(), 0, "空数据伤害构成 0 行")
+	_eq(_ui.result_mvp_info({}, {}).is_empty(), true, "空数据 MVP 为空")
+
+	# 切换到伤害构成：播 select，渲染无报错
+	_mock.sfx.clear()
+	_check(_ui.handle_click(rt1.get_center()), "结算: 点击伤害构成返回 true")
+	_eq(_ui.result_tab, "damage", "结算: 切到 damage")
+	_eq(_mock.sfx, ["select"], "结算: 切换标签发 select")
+	_eq(_mock.state, "won", "结算: 切标签不影响状态")
+	_ui.fake_mouse = rt1.get_center()
+	await _wait_frames(2)
+	_eq(_ui._hover_id, "result_tab_1", "结算: 伤害构成标签 hover 识别")
+	_ui.fake_mouse = rt0.get_center()
+	await _wait_frames(2)
+	_mock.sfx.clear()
+	_check(_ui.handle_click(rt0.get_center()), "结算: 点击每波成绩返回 true")
+	_eq(_ui.result_tab, "waves", "结算: 切回 waves")
+	_eq(_mock.sfx, ["select"], "结算: 切回 waves 发 select")
+	await _wait_frames(2)
+
+	# 伤害构成下点再来一局可用 + result_tab 重置
+	_check(_ui.handle_click(rt1.get_center()), "结算: 再次切到伤害构成")
+	_eq(_ui.result_tab, "damage", "结算: 再次切到 damage")
+	_mock.calls.clear()
+	_check(_ui.handle_click(_ui.result_restart_rect().get_center()), "结算(damage 标签): 点再来一局返回 true")
+	_eq(_mock.state, "ready", "结算(damage 标签): 再来一局 → ready")
+	_eq(_ui.result_tab, "waves", "再来一局后 result_tab 重置 waves")
+
+	# 空数据（失败无记录）：伤害构成渲染“尚未产生伤害记录”，MVP 卡显示暂无
+	_mock.state = "lost"
+	_mock.mode = "normal"
+	_mock.wave = 3
+	_mock.health = 0
+	_mock.score = 900
+	_mock.result = {"score": 900, "stars": 0, "grade": "", "new_record": false, "best_score": 0, "best_wave": 0, "mode": "normal", "won": false, "wave_log": []}
+	_mock.stats = {"kills": 2, "gold_earned": 30, "towers_built": 1, "damage_dealt": 0.0, "leaks": 3}
+	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(3)
+	_eq(_ui.result_tab, "waves", "新一局失败结算重置为 waves")
+	_eq(_ui.result_mvp_info(_mock.result, _mock.stats).is_empty(), true, "空数据结算 MVP 为空")
+	_check(_ui.handle_click(_ui.result_tab_rect(1).get_center()), "空数据: 切伤害构成返回 true")
+	_eq(_ui.result_tab, "damage", "空数据: 切到 damage")
+	await _wait_frames(3)
+
+	# 离开结算 / 返回菜单恢复
+	_mock.calls.clear()
+	_check(_ui.handle_click(_ui.result_menu_rect().get_center()), "空数据结算: 点更换地图返回 true")
+	_eq(_mock.state, "menu", "空数据结算: 返回标题")
+	_eq(_ui.result_tab, "waves", "返回标题后 result_tab 重置")
+	await _wait_frames(2)
+
+	# ── 4. 暂停页分轨音量滑条 ─────────────────────────
+	_mock.state = "ready"
+	_mock.paused = true
+	_mock.gold = 500
+	_mock.towers.clear()
+	_ui.selected_tower = {}
+	_ui.music_volume = 1.0
+	_ui.sfx_volume = 1.0
+	_ui._pause_drag = ""
+	await _wait_frames(2)
+	var mr: Rect2 = _ui.pause_music_slider_rect()
+	var sr: Rect2 = _ui.pause_sfx_slider_rect()
+	var pp: Rect2 = UIScript.PAUSE_PANEL_RECT
+	_check(pp.encloses(mr) and pp.encloses(sr), "两条音量滑条都在暂停面板内")
+	_check(mr.end.y < sr.position.y, "音乐滑条在音效滑条上方")
+	_check(not mr.intersects(_ui.pause_back_rect()) and not sr.intersects(_ui.pause_back_rect()), "音量滑条不与返回标题按钮重叠")
+	_check(not mr.intersects(_ui.pause_music_slider_rect()) == false, "音乐滑条矩形自洽")
+	_check(not sr.intersects(_ui.pause_sfx_slider_rect()) == false, "音效滑条矩形自洽")
+	_eq(_ui.hover_at(mr.get_center()), "music_slider", "暂停: hover 音乐滑条")
+	_eq(_ui.hover_at(sr.get_center()), "sfx_slider", "暂停: hover 音效滑条")
+
+	var mv: Array = []
+	var sv: Array = []
+	var cb_m := func(v: float) -> void: mv.append(v)
+	var cb_s := func(v: float) -> void: sv.append(v)
+	_ui.music_volume_changed.connect(cb_m)
+	_ui.sfx_volume_changed.connect(cb_s)
+
+	# 音乐滑条：左端 0.0 / 中 0.5 / 右端 1.0
+	_mock.sfx.clear()
+	_check(_ui.handle_click(mr.position + Vector2(2.0, mr.size.y * 0.5)), "暂停: 点击音乐滑条左端返回 true")
+	_eq(_ui.music_volume, 0.0, "音乐滑条左端吸附 0.0")
+	_eq(mv, [0.0], "音乐滑条发 music_volume_changed(0.0)")
+	_eq(_mock.sfx, [], "音乐滑条不试听音效")
+	_check(_ui.handle_click(mr.position + Vector2(mr.size.x * 0.5, mr.size.y * 0.5)), "暂停: 点击音乐滑条中点返回 true")
+	_check(absf(_ui.music_volume - 0.5) < 0.0001, "音乐滑条中点 ≈ 0.5")
+	_check(absf(float(mv[mv.size() - 1]) - 0.5) < 0.0001, "音乐滑条中点信号 ≈ 0.5")
+	_check(_ui.handle_click(mr.end - Vector2(2.0, mr.size.y * 0.5)), "暂停: 点击音乐滑条右端返回 true")
+	_eq(_ui.music_volume, 1.0, "音乐滑条右端吸附 1.0")
+	_eq(float(mv[mv.size() - 1]), 1.0, "音乐滑条右端信号 1.0")
+	_eq(sv.size(), 0, "音乐滑条不影响音效信号")
+	_eq(_mock.paused, true, "点音量滑条不解除暂停")
+
+	# 音效滑条：左端 0.0 / 中 0.5 / 右端 1.0，每次点击试听 click
+	_mock.sfx.clear()
+	_check(_ui.handle_click(sr.position + Vector2(2.0, sr.size.y * 0.5)), "暂停: 点击音效滑条左端返回 true")
+	_eq(_ui.sfx_volume, 0.0, "音效滑条左端吸附 0.0")
+	_eq(sv, [0.0], "音效滑条发 sfx_volume_changed(0.0)")
+	_eq(_mock.sfx, ["click"], "音效滑条调整试听 click")
+	_mock.sfx.clear()
+	_check(_ui.handle_click(sr.position + Vector2(sr.size.x * 0.5, sr.size.y * 0.5)), "暂停: 点击音效滑条中点返回 true")
+	_check(absf(_ui.sfx_volume - 0.5) < 0.0001, "音效滑条中点 ≈ 0.5")
+	_check(absf(float(sv[sv.size() - 1]) - 0.5) < 0.0001, "音效滑条中点信号 ≈ 0.5")
+	_eq(_mock.sfx, ["click"], "音效滑条中点试听 click")
+	_mock.sfx.clear()
+	_check(_ui.handle_click(sr.end - Vector2(2.0, sr.size.y * 0.5)), "暂停: 点击音效滑条右端返回 true")
+	_eq(_ui.sfx_volume, 1.0, "音效滑条右端吸附 1.0")
+	_eq(float(sv[sv.size() - 1]), 1.0, "音效滑条右端信号 1.0")
+	_eq(_mock.sfx, ["click"], "音效滑条右端试听 click")
+	_eq(mv.size(), 3, "音效滑条不影响音乐信号")
+
+	# 按住拖动调节
+	_ui.music_volume = 0.5
+	_check(_ui.handle_click(mr.get_center()), "暂停: 点击音乐滑条开始拖动")
+	_eq(_ui._pause_drag, "music", "按住后记录拖动目标 music")
+	var motion := InputEventMouseMotion.new()
+	motion.position = Vector2(mr.position.x + mr.size.x * 0.75, mr.position.y + mr.size.y * 0.5)
+	motion.button_mask = MOUSE_BUTTON_MASK_LEFT
+	_ui._input(motion)
+	_check(absf(_ui.music_volume - 0.75) < 0.01, "拖动音乐滑条到 75%% 位置 → 0.75")
+	var release := InputEventMouseButton.new()
+	release.button_index = MOUSE_BUTTON_LEFT
+	release.pressed = false
+	_ui._input(release)
+	_eq(_ui._pause_drag, "", "松开左键结束拖动")
+	var before_v: float = _ui.music_volume
+	var motion2 := InputEventMouseMotion.new()
+	motion2.position = Vector2(mr.position.x + mr.size.x * 0.25, mr.position.y + mr.size.y * 0.5)
+	motion2.button_mask = MOUSE_BUTTON_MASK_LEFT
+	_ui._input(motion2)
+	_eq(_ui.music_volume, before_v, "松开后再移动不再改音量")
+
+	# 拖动时绘制 + hover 帧
+	_ui.fake_mouse = mr.get_center()
+	await _wait_frames(2)
+	_eq(_ui._hover_id, "music_slider", "悬停音乐滑条 _hover_id == music_slider")
+	_ui.fake_mouse = sr.get_center()
+	await _wait_frames(2)
+	_eq(_ui._hover_id, "sfx_slider", "悬停音效滑条 _hover_id == sfx_slider")
+	_ui.fake_mouse = pbtn.get_center()
+	await _wait_frames(2)
+	_eq(_ui._hover_id, "codex_btn", "暂停页悬停手册按钮")
+	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(1)
+
+	# 原有暂停按钮不受影响
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.pause_resume_rect().get_center()), "暂停(音量后): 点继续返回 true")
+	_eq(_mock.paused, false, "暂停(音量后): 继续解除暂停")
+	_eq(_mock.sfx, ["click"], "暂停(音量后): 继续发 click")
+	_mock.paused = true
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.pause_restart_rect().get_center()), "暂停(音量后): 点重新开始返回 true")
+	_check(_mock.calls.has("restart"), "暂停(音量后): 重新开始调用 restart")
+	_eq(_mock.paused, false, "暂停(音量后): 重开解除暂停")
+	_mock.paused = true
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.pause_back_rect().get_center()), "暂停(音量后): 点返回标题返回 true")
+	_check(_mock.calls.has("back_to_menu"), "暂停(音量后): 返回标题调用 back_to_menu")
+	_eq(_mock.state, "menu", "暂停(音量后): 返回标题状态 menu")
+	_ui.music_volume_changed.disconnect(cb_m)
+	_ui.sfx_volume_changed.disconnect(cb_s)
+
+	# ── 5. 快捷键提示与几何兼容 ────────────────────────
+	_check(str(UIScript.MENU_HOTKEY_HINT).find("U/I 升级") >= 0, "标题页提示含 U/I 升级")
+	_check(str(UIScript.MENU_HOTKEY_HINT).find("T 切目标") >= 0, "标题页提示含 T 切目标")
+	_check(str(UIScript.MENU_HOTKEY_HINT).find("H 手册") >= 0, "标题页提示含 H 手册")
+	_check(_ui._text_w(str(UIScript.MENU_HOTKEY_HINT), 11) <= 820.0, "标题页快捷键提示在 820px 内完整显示")
+	_check(str(UIScript.PAUSE_HOTKEY_HINT).find("U/I 升级") >= 0, "暂停页提示含 U/I 升级")
+	_check(str(UIScript.PAUSE_HOTKEY_HINT).find("T 切目标") >= 0, "暂停页提示含 T 切目标")
+	_check(str(UIScript.PAUSE_HOTKEY_HINT).find("H 手册") >= 0, "暂停页提示含 H 手册")
+	_check(_ui._text_w(str(UIScript.PAUSE_HOTKEY_HINT), 10) <= UIScript.PAUSE_PANEL_RECT.size.x - 40.0, "暂停页快捷键提示在面板宽度内完整显示")
+	_eq(_ui.selected_panel_rect(), Rect2(860, 66, 280, 196), "v7 后详情面板矩形不变")
+	_eq(_ui.selected_branch_rect(0), Rect2(872, 170, 124, 44), "v7 后分支 0 矩形不变")
+	_eq(_ui.selected_branch_rect(1), Rect2(1004, 170, 124, 44), "v7 后分支 1 矩形不变")
+	_eq(_ui.pause_resume_rect(), Rect2(426, 270, 300, 48), "v7 后继续按钮矩形不变")
+	_eq(_ui.pause_restart_rect(), Rect2(426, 330, 300, 48), "v7 后重开按钮矩形不变")
+	_eq(_ui.pause_back_rect(), Rect2(426, 390, 300, 48), "v7 后返回按钮矩形不变")
+	_eq(_ui.result_restart_rect(), Rect2(369, 444, 200, 46), "v7 后再来一局矩形不变")
+	_eq(_ui.result_menu_rect(), Rect2(583, 444, 200, 46), "v7 后更换地图矩形不变")
+
+	# 恢复初始态
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.gold = 150
+	_mock.health = Data.MAX_HEALTH
+	_mock.speed = 1.0
+	_mock.combo = 0
+	_mock.towers.clear()
+	_mock.enemies.clear()
+	_mock.result = {}
+	_mock.stats = {"kills": 0, "gold_earned": 0, "towers_built": 0, "damage_dealt": 0.0, "leaks": 0}
+	_ui.selected_tower = {}
+	_ui.selected_build_type = "neutrophil"
+	_ui.codex_open = false
+	_ui.result_tab = "waves"
+	_ui.music_volume = 1.0
+	_ui.sfx_volume = 1.0
+	_ui._pause_drag = ""
 	_ui.fake_mouse = Vector2(-1, -1)
 	_ui._clear_feedback_state()
 	await _wait_frames(2)

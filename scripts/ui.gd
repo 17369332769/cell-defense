@@ -9,6 +9,9 @@ const UI := preload("res://scripts/ui_theme.gd")
 
 ## 顶栏静音按钮点击时发出；main.gd 把它接到 audio.toggle_mute()（UI 不直接依赖音频模块）。
 signal mute_requested
+## v7：暂停页分轨音量滑条；main.gd 分别接到 audio.set_music_volume / set_sfx_volume。
+signal music_volume_changed(value: float)
+signal sfx_volume_changed(value: float)
 
 # ── 布局常量（绘制与点击命中共用同一套，避免错位）──────
 const CARD_SIZE := Vector2(168, 72)
@@ -18,7 +21,7 @@ const MENU_START_RECT := Rect2(456, 400, 240, 52)
 const MAP_CARD_SIZE := Vector2(246, 110)
 const MAP_CARD_GAP := 12.0
 const MAP_CARD_Y := 186.0
-const PAUSE_PANEL_RECT := Rect2(376, 158, 400, 332)
+const PAUSE_PANEL_RECT := Rect2(376, 134, 400, 412)
 const PAUSE_RESUME_RECT := Rect2(426, 270, 300, 48)
 const PAUSE_RESTART_RECT := Rect2(426, 330, 300, 48)
 const PAUSE_BACK_RECT := Rect2(426, 390, 300, 48)
@@ -34,8 +37,8 @@ const GOLD_POP_DUR := 0.24        # 顶栏金币弹跳高亮时长（秒）
 const HP_FLASH_DUR := 0.36        # 器官掉血红闪时长（秒）
 const COMBO_FADE_IN := 0.10       # 连击胶囊淡入时长（秒）
 const COMBO_FADE_OUT := 0.16      # 连击归零后淡出时长（秒）
-const MENU_HOTKEY_HINT := "左键放塔 · 点已放置的塔升级/出售 · 1-6 切换塔 · 空格 召唤 · F 倍速 · P 暂停 · M 静音 · T 切目标"
-const PAUSE_HOTKEY_HINT := "P / Esc 继续 · F 切换倍速 · U 升级 · S 出售 · T 切目标"
+const MENU_HOTKEY_HINT := "左键放塔 · 点塔升级/出售 · 1-6 切换塔 · 空格 召唤 · F 倍速 · P 暂停 · M 静音 · U/I 升级 · S 出售 · T 切目标 · H 手册"
+const PAUSE_HOTKEY_HINT := "P / Esc 继续 · F 倍速 · U/I 升级 · S 出售 · T 切目标 · H 手册"
 
 var game
 var selected_build_type: String = "neutrophil"   # 当前待放置的塔类型 key（main 每帧读取）
@@ -69,6 +72,14 @@ var _combo_display: int = 0                      # 正在展示的连击数（�
 # ── v4：静音状态（main 每帧同步 audio.muted 到 muted）────────
 var muted: bool = false
 
+# ── v7：免疫手册 / 结算页标签 / 分轨音量 ─────────────────
+var codex_open: bool = false                     # 免疫手册弹窗是否打开
+var codex_tab: String = "towers"                 # 当前标签：towers / enemies / mutations
+var result_tab: String = "waves"                 # 结算页标签：waves（每波成绩） / damage（伤害构成）
+var music_volume: float = Data.DEFAULT_MUSIC_VOLUME
+var sfx_volume: float = Data.DEFAULT_SFX_VOLUME
+var _pause_drag: String = ""                     # 正在拖动的音量条："music" / "sfx" / ""
+
 # ── v4：新手三步引导（首次进入标题页/游戏时出现，可跳过，完成后持久化）──
 var tutorial_path: String = "user://tutorial.cfg"  # 可覆盖以便测试隔离
 var tutorial_active: bool = false                  # 当前是否正在显示引导
@@ -101,6 +112,8 @@ func toggle_pause() -> void:
 	if game.state != "ready" and game.state != "fighting":
 		return
 	game.paused = not game.paused
+	if not game.paused:
+		_pause_drag = ""
 	_flash_press("pause")
 	_sfx("click")
 
@@ -138,6 +151,21 @@ func handle_key_upgrade() -> void:
 		_handle_upgrade_click()
 	else:
 		game.emit_sfx("error")
+
+
+## v7：快捷键 I → Lv.1 塔升级第 2 条分支；Lv.2/Lv.3 或无第 2 分支发 error
+func handle_key_upgrade_right() -> void:
+	if game == null or selected_tower.is_empty():
+		return
+	var level: int = clampi(int(selected_tower.get("level", 1)), 1, Data.MAX_TOWER_LEVEL)
+	if level <= 1:
+		var key: String = _tower_key(selected_tower)
+		var def: Dictionary = Data.TOWERS.get(key, Data.TOWERS["neutrophil"])
+		var branches: Array = def.get("branches", [])
+		if branches.size() >= 2 and str(branches[1].get("key", "")) != "":
+			_handle_branch_click(1)
+			return
+	game.emit_sfx("error")
 
 
 ## v4：快捷键 S → 等价点击出售按钮
@@ -222,6 +250,9 @@ func request_restart() -> void:
 	selected_tower = {}
 	selected_build_type = "neutrophil"
 	_boss_warn_t = 0.0
+	codex_open = false
+	result_tab = "waves"
+	_pause_drag = ""
 	_clear_feedback_state()
 	game.emit_sfx("click")
 
@@ -232,6 +263,9 @@ func on_event(kind: String, data: Dictionary) -> void:
 		_boss_warn_t = BOSS_WARN_DURATION
 	elif kind == "restart":
 		_boss_warn_t = 0.0
+		codex_open = false
+		result_tab = "waves"
+		_pause_drag = ""
 		_clear_feedback_state()
 
 
@@ -241,7 +275,12 @@ func handle_click(pos: Vector2) -> bool:
 	_ensure_tutorial_loaded()
 	var state: String = game.state
 
-	# 0. 新手引导：只有“跳过引导”按钮消费点击，面板其余区域照常透传
+	# 0. v7 免疫手册打开时优先处理，绝不穿透到底层按钮/战场
+	if codex_open:
+		_handle_codex_click(pos)
+		return true
+
+	# 0b. 新手引导：只有“跳过引导”按钮消费点击，面板其余区域照常透传
 	if _tutorial_visible_for_state() and tutorial_skip_rect().has_point(pos):
 		skip_tutorial()
 		_flash_press("tutorial_skip")
@@ -268,16 +307,22 @@ func handle_click(pos: Vector2) -> bool:
 				_flash_press("mode_%d" % i)
 				_sfx("select")
 				return true
+		if codex_button_rect().has_point(pos):
+			_flash_press("codex_btn")
+			open_codex()
+			return true
 		if MENU_START_RECT.has_point(pos):
 			selected_tower = {}
 			selected_build_type = "neutrophil"
 			_boss_warn_t = 0.0
+			codex_open = false
+			result_tab = "waves"
 			_flash_press("start")
 			game.start_game()
 			_sfx("click")
 		return true
 
-	# 2. 结算页：整页消费（再来一局 / 更换地图·难度）
+	# 2. 结算页：整页消费（再来一局 / 更换地图·难度 / 标签切换）
 	if state == "won" or state == "lost":
 		if RESULT_RESTART_RECT.has_point(pos):
 			_flash_press("again")
@@ -285,9 +330,16 @@ func handle_click(pos: Vector2) -> bool:
 		elif RESULT_MENU_RECT.has_point(pos):
 			_flash_press("to_menu")
 			_back_to_menu()
+		else:
+			for i in range(2):
+				if result_tab_rect(i).has_point(pos):
+					result_tab = "waves" if i == 0 else "damage"
+					_flash_press("result_tab_%d" % i)
+					_sfx("select")
+					break
 		return true
 
-	# 3. 暂停：只响应暂停面板上的三个按钮，其余点击全部吞掉
+	# 3. 暂停：暂停面板按钮 / 手册入口 / 分轨音量滑条，其余点击全部吞掉
 	if game.paused:
 		if PAUSE_RESUME_RECT.has_point(pos):
 			_flash_press("resume")
@@ -298,6 +350,15 @@ func handle_click(pos: Vector2) -> bool:
 		elif PAUSE_BACK_RECT.has_point(pos):
 			_flash_press("pause_back")
 			_back_to_menu()
+		elif codex_button_rect().has_point(pos):
+			_flash_press("codex_btn")
+			open_codex()
+		elif pause_music_slider_rect().has_point(pos):
+			_pause_drag = "music"
+			_apply_volume_from_x("music", pos.x, false)
+		elif pause_sfx_slider_rect().has_point(pos):
+			_pause_drag = "sfx"
+			_apply_volume_from_x("sfx", pos.x, true)
 		return true
 
 	if state != "ready" and state != "fighting":
@@ -345,6 +406,8 @@ func handle_click(pos: Vector2) -> bool:
 func is_over_ui(pos: Vector2) -> bool:
 	if game == null:
 		return false
+	if codex_open:
+		return true
 	var state: String = game.state
 	if state == "menu" or state == "won" or state == "lost" or game.paused:
 		return true
@@ -479,6 +542,83 @@ func top_icon_tooltip_rect(btn_id: String) -> Rect2:
 	return Rect2(x, y, w, h)
 
 
+# ── v7：免疫手册公开 API 与几何 ─────────────────────────
+
+func is_codex_open() -> bool:
+	return codex_open
+
+
+## 打开免疫手册；tab_key 非空且有效时同时切到该标签（播 panel_open）
+func open_codex(tab_key: String = "") -> void:
+	if tab_key != "":
+		for t in Data.CODEX_TABS:
+			if str(t.get("key", "")) == tab_key:
+				codex_tab = tab_key
+				break
+	codex_open = true
+	_pause_drag = ""
+	_sfx("panel_open")
+
+
+func close_codex() -> void:
+	if not codex_open:
+		return
+	codex_open = false
+	_sfx("panel_close")
+
+
+func toggle_codex() -> void:
+	if codex_open:
+		close_codex()
+	else:
+		open_codex()
+
+
+## 手册入口按钮：标题页右上角；暂停时在暂停面板顶部右上角（不遮标题/按钮）
+func codex_button_rect() -> Rect2:
+	if game == null:
+		return Rect2()
+	if str(game.state) == "menu":
+		return Rect2(996, 18, 136, 34)
+	if bool(game.paused):
+		return Rect2(628, 146, 136, 30)
+	return Rect2()
+
+
+func codex_panel_rect() -> Rect2:
+	return Rect2(136, 62, 880, 524)
+
+
+func codex_tab_rect(index: int) -> Rect2:
+	var p: Rect2 = codex_panel_rect()
+	var i: int = clampi(index, 0, maxi(0, Data.CODEX_TABS.size() - 1))
+	return Rect2(p.position.x + 24.0 + float(i) * 168.0, p.position.y + 50.0, 160.0, 32.0)
+
+
+func codex_close_rect() -> Rect2:
+	var p: Rect2 = codex_panel_rect()
+	return Rect2(p.end.x - 42.0, p.position.y + 14.0, 28.0, 28.0)
+
+
+## v7：结算页标签（0 = 每波成绩，1 = 伤害构成）
+func result_tab_rect(index: int) -> Rect2:
+	var y: float = 340.0
+	var w0: float = _text_w("每波成绩", 10) + 18.0
+	if index <= 0:
+		return Rect2(Data.VIEW_SIZE.x * 0.5 - 252.0, y, w0, 17.0)
+	var w1: float = _text_w("伤害构成", 10) + 18.0
+	return Rect2(Data.VIEW_SIZE.x * 0.5 - 252.0 + w0 + 6.0, y, w1, 17.0)
+
+
+## v7：暂停页分轨音量滑条（可点击/拖动区域）
+func pause_music_slider_rect() -> Rect2:
+	return Rect2(490, 452, 190, 20)
+
+
+func pause_sfx_slider_rect() -> Rect2:
+	return Rect2(490, 482, 190, 20)
+
+
 func boss_warn_rect() -> Rect2:
 	return BOSS_WARN_RECT
 
@@ -517,6 +657,76 @@ func tutorial_panel_rect() -> Rect2:
 func tutorial_skip_rect() -> Rect2:
 	var p: Rect2 = tutorial_panel_rect()
 	return Rect2(p.position.x + p.size.x - 88.0, p.position.y + 8.0, 78.0, 22.0)
+
+
+# ── v7：免疫手册与音量交互内部处理 ──────────────────────
+
+func _codex_hover_at(pos: Vector2) -> String:
+	if codex_close_rect().has_point(pos):
+		return "codex_close"
+	for i in range(Data.CODEX_TABS.size()):
+		if codex_tab_rect(i).has_point(pos):
+			return "codex_tab_%d" % i
+	return ""
+
+
+## 手册打开时的点击：切标签 / 关闭按钮 / 点面板外遮罩关闭；面板内消费点击
+func _handle_codex_click(pos: Vector2) -> void:
+	if codex_close_rect().has_point(pos):
+		_flash_press("codex_close")
+		close_codex()
+		_sfx("click")
+		return
+	for i in range(Data.CODEX_TABS.size()):
+		if codex_tab_rect(i).has_point(pos):
+			var key: String = str(Data.CODEX_TABS[i].get("key", "towers"))
+			codex_tab = key
+			_flash_press("codex_tab_%d" % i)
+			_sfx("select")
+			return
+	if not codex_panel_rect().has_point(pos):
+		close_codex()
+		return
+	# 面板空白处：只消费
+
+
+## 由滑条水平位置换算音量（两端 4px 吸附 0/1，中间保留 2 位小数）并发出对应信号
+func _apply_volume_from_x(kind: String, x: float, preview_sfx: bool) -> void:
+	var rect: Rect2 = pause_music_slider_rect() if kind == "music" else pause_sfx_slider_rect()
+	var v: float = clampf((x - rect.position.x) / maxf(1.0, rect.size.x), 0.0, 1.0)
+	if x <= rect.position.x + 4.0:
+		v = 0.0
+	elif x >= rect.end.x - 4.0:
+		v = 1.0
+	else:
+		v = snappedf(v, 0.01)
+	if kind == "music":
+		music_volume = v
+		music_volume_changed.emit(music_volume)
+	else:
+		sfx_volume = v
+		sfx_volume_changed.emit(sfx_volume)
+		if preview_sfx:
+			_sfx("click")
+
+
+## 按住音量滑条拖动调节（松开左键 / 离开暂停页自动结束拖动）
+func _input(event: InputEvent) -> void:
+	if _pause_drag == "":
+		return
+	if event is InputEventMouseButton and not event.pressed:
+		if event.button_index == MOUSE_BUTTON_LEFT:
+			_pause_drag = ""
+		return
+	if event is InputEventMouseMotion:
+		if (event.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0:
+			_pause_drag = ""
+			return
+		if game == null or not bool(game.paused):
+			_pause_drag = ""
+			return
+		var kind: String = _pause_drag
+		_apply_volume_from_x(kind, float(event.position.x), false)
 
 
 # ── 点击内部处理 ────────────────────────────────────────
@@ -605,6 +815,9 @@ func _back_to_menu() -> void:
 	selected_tower = {}
 	selected_build_type = "neutrophil"
 	_boss_warn_t = 0.0
+	codex_open = false
+	result_tab = "waves"
+	_pause_drag = ""
 	_clear_feedback_state()
 	if game.has_method("back_to_menu"):
 		game.back_to_menu()
@@ -657,6 +870,8 @@ func _process(delta: float) -> void:
 		_prev_selected_ref = selected_tower
 	else:
 		_prev_selected_ref = null
+	if not bool(game.paused):
+		_pause_drag = ""
 	_update_panel_transitions(delta)
 	_sync_hud_feedback(delta)
 	_update_hover()
@@ -735,6 +950,8 @@ func _update_panel_transitions(delta: float) -> void:
 		if now_on:
 			if not was_on:
 				_panel_anim_t[key] = 0.0
+				if key == "result":
+					result_tab = "waves"
 				any_opened = true
 			else:
 				_panel_anim_t[key] = minf(UI.DUR_PANEL, float(_panel_anim_t.get(key, 0.0)) + delta)
@@ -765,6 +982,8 @@ func hover_at(pos: Vector2) -> String:
 	if game == null:
 		return ""
 	_ensure_tutorial_loaded()
+	if codex_open:
+		return _codex_hover_at(pos)
 	var state: String = game.state
 	if _tutorial_visible_for_state() and tutorial_skip_rect().has_point(pos):
 		return "tutorial_skip"
@@ -778,12 +997,17 @@ func hover_at(pos: Vector2) -> String:
 		for i in range(Data.MODES.size()):
 			if mode_rect(i).has_point(pos):
 				return "mode_%d" % i
+		if codex_button_rect().has_point(pos):
+			return "codex_btn"
 		return "start" if MENU_START_RECT.has_point(pos) else ""
 	if state == "won" or state == "lost":
 		if RESULT_RESTART_RECT.has_point(pos):
 			return "again"
 		if RESULT_MENU_RECT.has_point(pos):
 			return "to_menu"
+		for i in range(2):
+			if result_tab_rect(i).has_point(pos):
+				return "result_tab_%d" % i
 		return ""
 	if game.paused:
 		if PAUSE_RESUME_RECT.has_point(pos):
@@ -792,6 +1016,12 @@ func hover_at(pos: Vector2) -> String:
 			return "pause_restart"
 		if PAUSE_BACK_RECT.has_point(pos):
 			return "pause_back"
+		if codex_button_rect().has_point(pos):
+			return "codex_btn"
+		if pause_music_slider_rect().has_point(pos):
+			return "music_slider"
+		if pause_sfx_slider_rect().has_point(pos):
+			return "sfx_slider"
 		return ""
 	if state != "ready" and state != "fighting":
 		return ""
@@ -881,6 +1111,8 @@ func _draw() -> void:
 			_draw_pause_overlay()
 	if _tutorial_visible_for_state():
 		_draw_tutorial()
+	if codex_open:
+		_draw_codex()
 
 
 # ── 基础绘制工具 ────────────────────────────────────────
@@ -2326,6 +2558,14 @@ func _draw_branch_badge(pos: Vector2, text: String, col: Color, _acc: Color) -> 
 
 # ── v4：升级前数值对比（当前 → 升级后，取 Data.tower_config 字段）──────
 
+## v7：累计伤害格式化 —— <1000 显示整数，>=1000 显示 1.2k
+func format_damage_value(v: float) -> String:
+	var n: float = maxf(0.0, v)
+	if n < 1000.0:
+		return "%d" % int(round(n))
+	return "%.1fk" % (n / 1000.0)
+
+
 func _cfg_dmg_str(v: float) -> String:
 	if absf(v - round(v)) < 0.05:
 		return "%d" % int(round(v))
@@ -2637,7 +2877,19 @@ func _draw_selected_panel() -> void:
 	else:
 		desc_text = "已达最高等级"
 		desc_col = _a(pal.gold, 0.85)
-	_draw_text_fit(Vector2(rect.position.x + 14.0, rect.position.y + 97.0), desc_text, 10, desc_col, rect.size.x - 28.0)
+	# v7：非光环塔普通属性态在说明行右侧展示累计伤害胶囊「输出 1.2k」
+	var show_dmg_pill: bool = (not is_aura) and compare_rows.is_empty()
+	var desc_max_w: float = rect.size.x - 28.0
+	if show_dmg_pill:
+		var dmg_val: float = float(t.get("damage_dealt", 0.0))
+		var dmg_txt: String = "输出 " + format_damage_value(dmg_val)
+		var pill_w: float = _text_w(dmg_txt, 10) + 16.0
+		var pill_h: float = 17.0
+		var out_pill := Rect2(rect.end.x - 14.0 - pill_w, rect.position.y + 84.0, pill_w, pill_h)
+		_chip(out_pill, acc, false, false, false, 8)
+		_text_center_mid(out_pill.position.x + pill_w * 0.5, out_pill.position.y + pill_h * 0.5, dmg_txt, 10, acc.lerp(Color(1, 1, 1, 1), 0.45), true)
+		desc_max_w = maxf(60.0, rect.size.x - 28.0 - pill_w - 8.0)
+	_draw_text_fit(Vector2(rect.position.x + 14.0, rect.position.y + 97.0), desc_text, 10, desc_col, desc_max_w)
 
 	# 操作区
 	if level <= 1:
@@ -2698,9 +2950,14 @@ func branch_hotkey_text(index: int) -> String:
 	return "U" if index == 0 else ""
 
 
-func branch_button_title(index: int, name: String) -> String:
-	var hk: String = branch_hotkey_text(index)
-	return "%s (%s)" % [name, hk] if hk != "" else name
+## v7：分支按钮右上角紧凑快捷键角标（左 U / 右 I）；与 branch_hotkey_text 分开以兼容旧断言
+func branch_badge_text(index: int) -> String:
+	return "U" if index == 0 else "I"
+
+
+## v7：分支标题统一只显示分支名，快捷键改由右上角 [U] / [I] 角标呈现（避免 “连发 (U) [U]” 重复）
+func branch_button_title(_index: int, name: String) -> String:
+	return name
 
 
 func upgrade_hotkey_text() -> String:
@@ -2736,16 +2993,25 @@ func _draw_branch_button(index: int, key: String, col: Color, acc: Color, t: Dic
 	if _is_shaking(branch_id):
 		_draw_shake_highlight(vr, 10)
 	var cx: float = vr.position.x + vr.size.x * 0.5
+	# v7：右上角紧凑快捷键角标 [U] / [I]（标题区让出角标宽度，确保不与分支名/造价重叠）
+	var badge_txt: String = branch_badge_text(index)
+	var badge_w: float = maxf(21.0, _text_w("[%s]" % badge_txt, 8) + 8.0)
+	var badge_rect := Rect2(vr.end.x - badge_w - 5.0, vr.position.y + 4.0, badge_w, 14.0)
+	var title_x0: float = vr.position.x + 6.0
+	var title_x1: float = badge_rect.position.x - 3.0
+	var title_cx: float = (title_x0 + title_x1) * 0.5
 	var title: String = branch_button_title(index, str(b.get("name", bkey)))
 	var title_col: Color = Color(0.62, 0.68, 0.78, 0.85) if not afford else (acc.lerp(Color(1, 1, 1, 1), 0.30) if (hovered or state == "pressed") else Color(0.96, 0.99, 1.0))
-	_draw_text_fit_center(cx, vr.position.y + 14.0, title, 12, title_col, vr.size.x - 8.0, true)
+	_draw_text_fit_center(title_cx, vr.position.y + 15.0, title, 12, title_col, maxf(30.0, title_x1 - title_x0), true)
+	_chip(badge_rect, acc if afford else UI.a(acc, 0.45), false, false, false, 5)
+	_text_center_mid(badge_rect.position.x + badge_w * 0.5, badge_rect.position.y + badge_rect.size.y * 0.5, "[%s]" % badge_txt, 8, Color(0.94, 0.99, 1.0, 0.95 if afford else 0.55), true)
 	var cost_txt: String = ("Lv.2 · %d 金" % cost) if cost >= 0 else "Lv.2"
 	var cost_col: Color = UI.C.gold if afford else Color(1.0, 0.42, 0.45, 0.90)
-	_draw_text_fit_center(cx, vr.position.y + 27.0, cost_txt, 10, cost_col, vr.size.x - 8.0)
+	_draw_text_fit_center(cx, vr.position.y + 28.0, cost_txt, 10, cost_col, vr.size.x - 8.0)
 	if bkey != "":
 		var micro: String = compact_compare_text(key, 1, "", bkey, vr.size.x - 10.0)
 		if micro != "":
-			_draw_text_fit_center(cx, vr.position.y + 39.0, micro, 9, UI.a(acc, 0.95 if afford else 0.6), vr.size.x - 10.0)
+			_draw_text_fit_center(cx, vr.position.y + 40.0, micro, 9, UI.a(acc, 0.95 if afford else 0.6), vr.size.x - 10.0)
 
 
 func _draw_upgrade_button(key: String, branch_key: String, t: Dictionary) -> void:
@@ -3075,6 +3341,29 @@ func _draw_menu() -> void:
 	_draw_text_fit_center(cx, 514, "12 波入侵 · 超级细菌首领 · 树突细胞提供光环强化 · 防御塔 Lv.2 可选分支升级", 11, hint_col, 820.0)
 	_glass_panel(Rect2(cx - 238.0, 531.0, 476.0, 23.0), {"radius": 12, "level": 1, "accent": pal.accent, "glow": false})
 	_draw_text_fit_center(cx, 547, "按 空格 或 点击「开始防御」进入战场 · 器官失守即失败", 10, UI.a(UI.C.text_sub, 0.95), 456.0)
+	# v7：右上角免疫手册入口
+	_draw_codex_button(codex_button_rect())
+
+
+## v7：免疫手册入口按钮（书本图标 + 名称 + [H] 角标）
+func _draw_codex_button(rect: Rect2) -> void:
+	if rect.size.x <= 0.0:
+		return
+	var hovered: bool = _hover_id == "codex_btn"
+	var state: String = _btn_state("codex_btn", hovered)
+	var acc: Color = UI.C.cyan
+	var vr: Rect2 = rect
+	if state == "pressed":
+		vr.position.y += UI.PRESS_SINK
+	_chip(vr, acc, false, hovered, hovered, 10)
+	var cy: float = vr.position.y + vr.size.y * 0.5
+	var icol: Color = Color(0.96, 0.99, 1.0, 0.98) if not hovered else Color(1, 1, 1, 1)
+	UI.draw_icon(self, "book", Vector2(vr.position.x + 17.0, cy), 14.0, UI.a(acc.lerp(Color(1, 1, 1, 1), 0.25), 0.98))
+	_text_left_mid(vr.position.x + 28.0, cy, "免疫手册", 11, icol, true)
+	var hk: String = "[H]"
+	var hkw: float = _text_w(hk, 9)
+	if hkw > 0.0 and vr.size.x > 28.0 + _text_w("免疫手册", 11) + hkw + 10.0:
+		_text_right(vr.end.x - 8.0, cy + 3.0, hk, 9, UI.a(acc, 0.90), true)
 
 
 func _draw_map_card(index: int) -> void:
@@ -3258,12 +3547,41 @@ func _draw_pause_overlay() -> void:
 	_text_center(cx, py + 58, "已暂停", UI.FONT_SIZE.panel_title + 10, Color(0.93, 0.98, 1.0), true)
 	_text_center(cx, py + 82, "游戏已停止 · 随时可以继续", 12, UI.a(UI.C.text_sub, 0.92))
 	UI.draw_icon(self, "pause", Vector2(cx - 70, py + 48), 18.0, UI.a(UI.C.cyan, 0.55))
+	_draw_codex_button(codex_button_rect())
 	_draw_action_button(PAUSE_RESUME_RECT, "继续 (P)", _hover_id == "resume", true, 19, "resume", "play")
 	_draw_action_button(PAUSE_RESTART_RECT, "重新开始", _hover_id == "pause_restart", false, 19, "pause_restart", "restart")
 	_draw_action_button(PAUSE_BACK_RECT, "返回标题", _hover_id == "pause_back", false, 19, "pause_back", "home")
-	_draw_text_fit_center(cx, py + 300, PAUSE_HOTKEY_HINT, 11, UI.a(UI.C.text_dim, 0.86), PAUSE_PANEL_RECT.size.x - 40.0)
+	# v7：分轨音量滑条
+	_draw_volume_row(pause_music_slider_rect(), "背景音乐", music_volume, UI.C.cyan, "music", _pause_drag == "music")
+	_draw_volume_row(pause_sfx_slider_rect(), "战斗音效", sfx_volume, UI.C.gold, "sfx", _pause_drag == "sfx")
+	_draw_text_fit_center(cx, PAUSE_PANEL_RECT.end.y - 14.0, PAUSE_HOTKEY_HINT, 10, UI.a(UI.C.text_dim, 0.88), PAUSE_PANEL_RECT.size.x - 40.0)
 	draw_set_transform(Vector2.ZERO)
 	_cur_alpha = 1.0
+
+
+## v7：一行暂停页音量滑条（左侧标签 + 轨道/填充/圆钮 + 右侧百分比）
+func _draw_volume_row(rect: Rect2, label: String, value: float, accent: Color, slider_id: String, dragging: bool) -> void:
+	var hovered: bool = _hover_id == slider_id or dragging
+	var cy: float = rect.position.y + rect.size.y * 0.5
+	var v: float = clampf(value, 0.0, 1.0)
+	_text_left_mid(rect.position.x - 64.0, cy, label, 11, Color(0.86, 0.93, 1.0, 0.94), true)
+	var track_h: float = 8.0
+	var track := Rect2(rect.position.x, cy - track_h * 0.5, rect.size.x, track_h)
+	draw_style_box(_make_sb(Color(0.03, 0.05, 0.13, 0.90 * _cur_alpha), Color(0.49, 0.60, 0.78, 0.32 * _cur_alpha), 4, 1, Color(0, 0, 0, 0.25 * _cur_alpha), 2, Vector2(0, 1)), track)
+	if v > 0.001:
+		var fill_w: float = maxf(track_h, track.size.x * v)
+		var fill := Rect2(track.position.x, track.position.y + 1.0, fill_w, track.size.y - 2.0)
+		draw_style_box(_make_sb(Color(accent.r, accent.g, accent.b, 0.30 * _cur_alpha), Color(0, 0, 0, 0), 3, 0, _a(accent, 0.22 + (0.16 if hovered else 0.0)), 6, Vector2(0, 0)), fill)
+		draw_style_box(_make_sb(Color(accent.r, accent.g, accent.b, 0.88 * _cur_alpha), _a(accent.lerp(Color(1, 1, 1, 1), 0.35), 0.90), 3, 0), fill)
+		if fill.size.y > 4.0:
+			draw_line(Vector2(fill.position.x + 3.0, fill.position.y + 1.5), Vector2(fill.end.x - 3.0, fill.position.y + 1.5), Color(1, 1, 1, 0.30 * _cur_alpha), 1.0, true)
+	var knob := Vector2(track.position.x + track.size.x * v, cy)
+	var kr: float = 6.5 if hovered else 5.5
+	draw_circle(knob, kr + 4.0, _a(accent, 0.16 + (0.14 if hovered else 0.0)))
+	draw_circle(knob, kr, Color(0.96, 0.99, 1.0, 0.98 * _cur_alpha))
+	draw_arc(knob, kr, 0.0, TAU, 24, _a(accent, 0.95), 1.8, true)
+	var pct_txt: String = "%d%%" % int(round(v * 100.0))
+	_text_right(rect.end.x + 46.0, cy + 4.0, pct_txt, 11, accent.lerp(Color(1, 1, 1, 1), 0.30 if hovered else 0.0), true)
 
 
 # ── v4：新手三步引导（首次进入标题页/游戏时出现，可跳过，持久化到 tutorial_path）──
@@ -3525,13 +3843,160 @@ func _wave_log_window(log_arr: Array, max_n: int = 12) -> Array:
 	return items
 
 
+## v7：结算页 MVP / 伤害构成的原始数据解析（兼容缺失字段的旧 mock）
+func _result_mvp_raw(res: Dictionary, stats: Dictionary) -> Dictionary:
+	var raw = res.get("mvp_tower", null)
+	if raw is Dictionary and not (raw as Dictionary).is_empty():
+		return raw
+	var sv = stats.get("mvp_tower", null)
+	if sv is Dictionary and not (sv as Dictionary).is_empty():
+		return sv
+	return {}
+
+
+## MVP 塔详报：{} 表示无；否则含 type/name/branch_name/level/damage/kills/label
+func result_mvp_info(res: Dictionary, stats: Dictionary) -> Dictionary:
+	var raw: Dictionary = _result_mvp_raw(res, stats)
+	if raw.is_empty():
+		return {}
+	var key: String = str(raw.get("type", ""))
+	if not Data.TOWERS.has(key):
+		for k in ["type_key", "key", "kind"]:
+			if raw.has(k) and Data.TOWERS.has(str(raw[k])):
+				key = str(raw[k])
+				break
+	var def: Dictionary = Data.TOWERS.get(key, {})
+	var nm: String = str(def.get("name", key))
+	if nm == "":
+		nm = "未知塔"
+	var branch: String = str(raw.get("branch", ""))
+	var branch_name: String = ""
+	if branch != "":
+		var bdef: Dictionary = Data.tower_branch(key, branch) if Data.TOWERS.has(key) else {}
+		branch_name = str(bdef.get("name", branch)) if not bdef.is_empty() else branch
+	var level: int = clampi(int(raw.get("level", 1)), 1, Data.MAX_TOWER_LEVEL)
+	var label: String = nm
+	if branch_name != "":
+		label += "·" + branch_name
+	label += " Lv.%d" % level
+	return {
+		"type": key, "name": nm, "branch": branch, "branch_name": branch_name,
+		"level": level, "damage": float(raw.get("damage", 0.0)), "kills": int(raw.get("kills", 0)),
+		"label": label,
+	}
+
+
+func _compare_damage_rows(a, b) -> bool:
+	var da: float = float(a.get("damage", 0.0))
+	var db: float = float(b.get("damage", 0.0))
+	if absf(da - db) > 0.0001:
+		return da > db
+	return Data.TOWER_ORDER.find(str(a.get("key", ""))) < Data.TOWER_ORDER.find(str(b.get("key", "")))
+
+
+## 伤害构成行（按伤害降序；res.damage_by_tower 为空时回退 stats.damage_by_tower）
+func result_damage_rows(res: Dictionary, stats: Dictionary) -> Array:
+	var dbt: Dictionary = {}
+	var raw = res.get("damage_by_tower", null)
+	if raw is Dictionary and not (raw as Dictionary).is_empty():
+		dbt = raw
+	else:
+		var sv = stats.get("damage_by_tower", null)
+		if sv is Dictionary:
+			dbt = sv
+	var rows: Array = []
+	var total: float = 0.0
+	for k in dbt.keys():
+		var val = dbt[k]
+		var dmg: float = 0.0
+		if val is float or val is int:
+			dmg = maxf(0.0, float(val))
+		if dmg <= 0.0:
+			continue
+		var key: String = str(k)
+		var def: Dictionary = Data.TOWERS.get(key, {})
+		var nm: String = str(def.get("name", key))
+		var col: Color = def.get("color", UI.C.cyan)
+		rows.append({"key": key, "name": nm, "color": col, "damage": dmg})
+		total += dmg
+	rows.sort_custom(Callable(self, "_compare_damage_rows"))
+	for r in rows:
+		r["pct"] = (float(r["damage"]) / total * 100.0) if total > 0.0 else 0.0
+	return rows
+
+
+## 结算页中部两个紧凑标签：每波成绩（默认原样）/ 伤害构成
+func _draw_result_tabs(pal: Dictionary) -> void:
+	var r0: Rect2 = result_tab_rect(0)
+	var r1: Rect2 = result_tab_rect(1)
+	var acc: Color = pal.accent
+	var dmg_sel: bool = result_tab == "damage"
+	if not dmg_sel:
+		# 默认「每波成绩」保持原有 _badge 绘制不变
+		_badge(r0.position, "每波成绩", acc, 10, false, false, 9.0, 17.0)
+		var hov1: bool = _hover_id == "result_tab_1"
+		_chip(r1, acc, false, hov1, false, 9)
+		_text_center_mid(r1.position.x + r1.size.x * 0.5, r1.position.y + r1.size.y * 0.5, "伤害构成", 10, Color(acc.r, acc.g, acc.b, 1.0).lerp(Color(1, 1, 1, 1), 0.72 if hov1 else 0.55), hov1)
+	else:
+		var hov0: bool = _hover_id == "result_tab_0"
+		_chip(r0, acc, false, hov0, false, 9)
+		_text_center_mid(r0.position.x + r0.size.x * 0.5, r0.position.y + r0.size.y * 0.5, "每波成绩", 10, Color(acc.r, acc.g, acc.b, 1.0).lerp(Color(1, 1, 1, 1), 0.72 if hov0 else 0.55), hov0)
+		_chip(r1, acc, true, false, true, 9)
+		_text_center_mid(r1.position.x + r1.size.x * 0.5, r1.position.y + r1.size.y * 0.5, "伤害构成", 10, Color(0.97, 1.0, 1.0, 0.98), true)
+
+
+## 结算页「伤害构成」：按伤害降序的 6 种塔水平霓虹条形占比 + 右上角 MVP 详报
+func _draw_result_damage_section(cx: float, res: Dictionary, stats: Dictionary, pal: Dictionary) -> void:
+	var rows: Array = result_damage_rows(res, stats)
+	var mvp: Dictionary = result_mvp_info(res, stats)
+	if not mvp.is_empty():
+		var mvp_txt: String = "MVP：%s 造成 %s 伤害 / %d 击杀" % [str(mvp["label"]), format_damage_value(float(mvp["damage"])), int(mvp["kills"])]
+		_draw_text_fit(Vector2(cx - 120.0, 351.0), mvp_txt, 9, Color(1.0, 0.86, 0.50, 0.96), 372.0)
+	if rows.is_empty():
+		_text_center(cx, 386.0, "本局尚未产生伤害记录", 10, _a(pal.text_dim, 0.78))
+		return
+	var max_n: int = mini(rows.size(), 6)
+	var row_y0: float = 372.0
+	var row_step: float = 11.5
+	var track_x0: float = cx - 136.0
+	var track_w: float = 208.0
+	var pct_right: float = cx + 128.0
+	var dmg_right: float = cx + 252.0
+	var max_dmg: float = maxf(0.001, float(rows[0]["damage"]))
+	# 顶部细分隔线
+	draw_line(Vector2(cx - 252.0, 357.0), Vector2(cx + 252.0, 357.0), _a(UI.C.border, 0.25), 1.0)
+	for i in range(max_n):
+		var r: Dictionary = rows[i]
+		var cy: float = row_y0 + float(i) * row_step
+		var col: Color = r["color"]
+		var dmg: float = float(r["damage"])
+		var pct: float = float(r["pct"])
+		# 塔色点
+		draw_circle(Vector2(cx - 246.0, cy), 4.2, _a(col, 0.24))
+		draw_circle(Vector2(cx - 246.0, cy), 2.6, col)
+		# 塔名
+		_draw_text_fit(Vector2(cx - 236.0, cy + 3.5), str(r["name"]), 10, Color(0.90, 0.95, 1.0, 0.95), 92.0, true)
+		# 进度条轨道
+		var track := Rect2(track_x0, cy - 4.5, track_w, 9.0)
+		draw_style_box(_make_sb(Color(0.03, 0.05, 0.13, 0.86 * _cur_alpha), Color(0.49, 0.60, 0.78, 0.24 * _cur_alpha), 4, 1), track)
+		var ratio: float = clampf(dmg / max_dmg, 0.0, 1.0)
+		var fill_w: float = maxf(4.0, (track_w - 2.0) * ratio)
+		var fill := Rect2(track_x0 + 1.0, track.position.y + 1.0, fill_w, 7.0)
+		draw_style_box(_make_sb(_a(col, 0.26), Color(0, 0, 0, 0), 3, 0, _a(col, 0.30), 7, Vector2(0, 0)), fill)
+		draw_style_box(_make_sb(_a(col, 0.92), _a(col.lerp(Color(1, 1, 1, 1), 0.35), 0.95), 3, 0), fill)
+		if fill.size.x > 8.0:
+			draw_line(Vector2(fill.position.x + 2.5, fill.position.y + 1.5), Vector2(fill.end.x - 2.5, fill.position.y + 1.5), Color(1, 1, 1, 0.32 * _cur_alpha), 1.0, true)
+		# 百分比 + 格式化伤害
+		_text_right(pct_right, cy + 3.5, "%d%%" % int(round(pct)), 9, Color(0.86, 0.93, 1.0, 0.92), true)
+		_text_right(dmg_right, cy + 3.5, format_damage_value(dmg), 10, col.lerp(Color(1, 1, 1, 1), 0.35), true)
+
+
 func _draw_result_wave_section(cx: float, log_arr: Array, is_endless: bool, pal: Dictionary) -> void:
 	var items: Array = _wave_log_window(log_arr, 12)
 	var total_count: int = 0
 	for e in log_arr:
 		if e is Dictionary:
 			total_count += 1
-	_badge(Vector2(cx - 252.0, 340.0), "每波成绩", pal.accent, 10, false, false, 9.0, 17.0)
 	var note: String = ""
 	if items.is_empty():
 		note = "暂无每波记录"
@@ -3731,8 +4196,25 @@ func _draw_result(state: String) -> void:
 			_text_left_mid(card.position.x + 8.0, mid_y, str(item[0]), 9, UI.a(pal.text_dim, 0.94))
 			_text_right(card.end.x - 7.0, mid_y + 12.0 * 0.36, str(item[1]), 12, item[2], true)
 
-	# 每波成绩条（普通 12 波；无尽取最后 12 波并标注）
-	_draw_result_wave_section(cx, wave_log_arr, is_endless, pal)
+	# v7：第 8 格（右下角 row=1, col=3）本局 MVP 塔
+	var mvp_info: Dictionary = result_mvp_info(res, stats)
+	var mvp_card := Rect2(grid_x0 + 3.0 * col_w, row_y0 + (row_h + row_gap), col_w - 6.0, row_h)
+	var mvp_mid: float = mvp_card.position.y + mvp_card.size.y * 0.5
+	if not mvp_info.is_empty():
+		_glass_panel(mvp_card, {"radius": 7, "level": 0, "accent": UI.a(UI.C.gold, 0.95), "glow": true})
+		UI.draw_icon(self, "crown", Vector2(mvp_card.position.x + 12.0, mvp_mid), 11.0, UI.a(UI.C.gold, 0.98))
+		_draw_text_fit(Vector2(mvp_card.position.x + 21.0, mvp_mid + 10.0 * 0.36), "MVP " + str(mvp_info["name"]), 10, Color(1.0, 0.90, 0.62, 0.98), mvp_card.size.x - 27.0, true)
+	else:
+		_glass_panel(mvp_card, {"radius": 7, "level": 0, "accent": UI.a(UI.C.gold, 0.45), "glow": false})
+		_text_left_mid(mvp_card.position.x + 8.0, mvp_mid, "MVP 暂无", 10, UI.a(pal.text_dim, 0.88))
+
+	# v7：中部标签切换（每波成绩 / 伤害构成）
+	_draw_result_tabs(pal)
+	if result_tab == "damage":
+		_draw_result_damage_section(cx, res, stats, pal)
+	else:
+		# 每波成绩条（普通 12 波；无尽取最后 12 波并标注）
+		_draw_result_wave_section(cx, wave_log_arr, is_endless, pal)
 
 	# 按钮：再来一局 / 更换地图·难度 + 小字提示
 	_draw_action_button(RESULT_RESTART_RECT, "再来一局", _hover_id == "again", true, 20, "again", "restart")
@@ -3740,3 +4222,172 @@ func _draw_result(state: String) -> void:
 	_text_center(cx, 512, "按 R 也可重新开始 · U 升级 · S 出售", 11, _a(pal.text_dim, 0.85))
 	draw_set_transform(Vector2.ZERO)
 	_cur_alpha = 1.0
+
+
+# ── v7：免疫手册 / 图鉴弹窗（标题页 & 暂停页入口 + H 键）──────────
+
+func _draw_codex() -> void:
+	var pal: Dictionary = Data.PALETTE
+	_cur_alpha = 1.0
+	draw_set_transform(Vector2.ZERO)
+	# 全屏遮罩（点击面板外关闭）
+	draw_rect(Rect2(0, 0, Data.VIEW_SIZE.x, Data.VIEW_SIZE.y), Color(0.012, 0.020, 0.055, 0.82))
+	var p: Rect2 = codex_panel_rect()
+	_glass_panel(p, {"radius": 16, "level": 1, "accent": UI.C.cyan, "glow": true})
+	# 顶部标题栏
+	var hx: float = p.position.x + 24.0
+	UI.draw_icon(self, "book", Vector2(hx + 8.0, p.position.y + 30.0), 18.0, UI.a(UI.C.cyan, 0.95))
+	_text_bold(Vector2(hx + 24.0, p.position.y + 37.0), "免疫手册", 20, Color(0.94, 0.98, 1.0), 1)
+	_text(Vector2(hx + 124.0, p.position.y + 36.0), "MICRO IMMUNE CODEX", 9, UI.a(UI.C.cyan, 0.62))
+	# 关闭按钮 [×]
+	var cr: Rect2 = codex_close_rect()
+	var c_hov: bool = _hover_id == "codex_close"
+	var c_state: String = _btn_state("codex_close", c_hov)
+	var cvr: Rect2 = cr
+	if c_state == "pressed":
+		cvr.position.y += UI.PRESS_SINK
+	_chip(cvr, UI.C.red, false, c_hov, c_hov, 8)
+	UI.draw_icon(self, "cross", Vector2(cvr.position.x + cvr.size.x * 0.5, cvr.position.y + cvr.size.y * 0.5), 10.0, Color(1.0, 0.86, 0.88, 0.98) if c_hov else Color(0.92, 0.95, 1.0, 0.92))
+	draw_line(Vector2(p.position.x + 20.0, p.position.y + 46.0), Vector2(p.end.x - 20.0, p.position.y + 46.0), _a(UI.C.border, 0.35), 1.0)
+	# 3 个标签
+	for i in range(Data.CODEX_TABS.size()):
+		var tab: Dictionary = Data.CODEX_TABS[i]
+		var tkey: String = str(tab.get("key", ""))
+		var trect: Rect2 = codex_tab_rect(i)
+		var selected: bool = tkey == codex_tab
+		var thov: bool = _hover_id == ("codex_tab_%d" % i)
+		_chip(trect, UI.C.cyan, selected, thov, selected, 10)
+		var tcol: Color = Color(0.97, 1.0, 1.0, 0.98) if selected else Color(0.78, 0.90, 1.0, 0.92 if thov else 0.78)
+		_text_center_mid(trect.position.x + trect.size.x * 0.5, trect.position.y + trect.size.y * 0.5, str(tab.get("name", tkey)), 12, tcol, selected or thov)
+	# 内容区
+	match codex_tab:
+		"enemies":
+			_draw_codex_enemies(pal)
+		"mutations":
+			_draw_codex_mutations(pal)
+		_:
+			_draw_codex_towers(pal)
+
+
+func _codex_layout(p: Rect2, cols: int, rows: int) -> Dictionary:
+	var x0: float = p.position.x + 24.0
+	var y0: float = p.position.y + 96.0
+	var w: float = p.size.x - 48.0
+	var h: float = p.end.y - 12.0 - y0
+	var gap: float = 10.0
+	return {
+		"x0": x0, "y0": y0, "gap": gap,
+		"cw": (w - gap * float(cols - 1)) / float(cols),
+		"ch": (h - gap * float(rows - 1)) / float(rows),
+	}
+
+
+func _codex_card(rect: Rect2, accent: Color) -> void:
+	_glass_panel(rect, {"radius": 10, "level": 0, "accent": UI.a(accent, 0.72), "glow": false})
+	draw_style_box(_make_sb(_a(accent, 0.85), _a(accent, 0.0), 2, 0), Rect2(rect.position.x + 4.0, rect.position.y + 12.0, 3.0, rect.size.y - 24.0))
+
+
+func _draw_codex_towers(pal: Dictionary) -> void:
+	var p: Rect2 = codex_panel_rect()
+	var lay: Dictionary = _codex_layout(p, 2, 3)
+	for i in range(Data.TOWER_ORDER.size()):
+		var key: String = Data.TOWER_ORDER[i]
+		var def: Dictionary = Data.TOWERS.get(key, {})
+		var card: Rect2 = Rect2(
+			float(lay["x0"]) + float(i % 2) * (float(lay["cw"]) + float(lay["gap"])),
+			float(lay["y0"]) + float(i / 2) * (float(lay["ch"]) + float(lay["gap"])),
+			float(lay["cw"]), float(lay["ch"]))
+		var tcol: Color = def.get("color", pal.accent)
+		var acc: Color = def.get("accent", tcol)
+		_codex_card(card, tcol)
+		_draw_tower_avatar(Vector2(card.position.x + 34.0, card.position.y + 30.0), 15.0, key, 1.0, tcol)
+		_draw_text_fit(Vector2(card.position.x + 58.0, card.position.y + 26.0), str(def.get("name", key)), 14, Color(0.96, 0.99, 1.0, 0.98), card.size.x - 58.0 - 64.0, true)
+		_text_right(card.end.x - 12.0, card.position.y + 26.0, "%d 金" % int(def.get("cost", 0)), 11, UI.C.gold, true)
+		_draw_text_fit(Vector2(card.position.x + 58.0, card.position.y + 44.0), str(def.get("desc", "")), 10, _a(pal.text_dim, 0.95), card.size.x - 58.0 - 12.0)
+		_draw_text_fit(Vector2(card.position.x + 58.0, card.position.y + 60.0), _tower_special_text(def), 9, Color(acc.r, acc.g, acc.b, 0.95), card.size.x - 58.0 - 12.0)
+		draw_line(Vector2(card.position.x + 12.0, card.position.y + 72.0), Vector2(card.end.x - 12.0, card.position.y + 72.0), _a(UI.C.border, 0.25), 1.0)
+		var branches: Array = def.get("branches", [])
+		for bi in range(mini(2, branches.size())):
+			var b: Dictionary = branches[bi]
+			var by: float = card.position.y + 91.0 + float(bi) * 21.0
+			draw_circle(Vector2(card.position.x + 18.0, by - 3.5), 2.6, tcol)
+			var line: String = "Lv.2「%s」：%s" % [str(b.get("name", b.get("key", ""))), str(b.get("desc", ""))]
+			_draw_text_fit(Vector2(card.position.x + 26.0, by), line, 10, Color(0.86, 0.93, 1.0, 0.92), card.size.x - 38.0)
+
+
+func _draw_codex_enemies(pal: Dictionary) -> void:
+	var p: Rect2 = codex_panel_rect()
+	var lay: Dictionary = _codex_layout(p, 3, 3)
+	for i in range(Data.ENEMY_ORDER.size()):
+		var kind: String = Data.ENEMY_ORDER[i]
+		var def: Dictionary = Data.ENEMIES.get(kind, {})
+		var card: Rect2 = Rect2(
+			float(lay["x0"]) + float(i % 3) * (float(lay["cw"]) + float(lay["gap"])),
+			float(lay["y0"]) + float(i / 3) * (float(lay["ch"]) + float(lay["gap"])),
+			float(lay["cw"]), float(lay["ch"]))
+		var col: Color = def.get("color", pal.danger)
+		var acc: Color = def.get("accent", col)
+		_codex_card(card, col)
+		# 代表色徽章（圆底 + 外环 + 高光）
+		var ec := Vector2(card.position.x + 28.0, card.position.y + 27.0)
+		draw_circle(ec, 15.0, _a(col, 0.18))
+		draw_circle(ec, 9.5, _a(col, 0.95))
+		draw_arc(ec, 9.5, 0.0, TAU, 24, _a(acc, 0.78), 1.4, true)
+		draw_circle(ec + Vector2(-3.0, -3.0), 2.4, Color(1, 1, 1, 0.45))
+		_draw_text_fit(Vector2(card.position.x + 50.0, card.position.y + 25.0), str(def.get("name", kind)), 14, Color(0.96, 0.99, 1.0, 0.98), card.size.x - 50.0 - 12.0, true)
+		# 核心数值：血 / 速 /（盾）/ 赏金
+		var sp: Array = ["血 %d" % int(round(float(def.get("hp", 0.0)))), "速 %d" % int(round(float(def.get("speed", 0.0))))]
+		if float(def.get("shield", 0.0)) > 0.0:
+			sp.append("盾 %d" % int(round(float(def.get("shield", 0.0)))))
+		sp.append("赏 %d" % int(def.get("reward", 0)))
+		_draw_text_fit(Vector2(card.position.x + 50.0, card.position.y + 43.0), " · ".join(sp), 10, _a(pal.text_dim, 0.95), card.size.x - 50.0 - 12.0)
+		# 能力白话标签（复用 enemy_ability_tags）
+		var tx: float = card.position.x + 12.0
+		var ty: float = card.position.y + 53.0
+		for tg in enemy_ability_tags(kind):
+			var tag_txt: String = str(tg)
+			var tag_w: float = _text_w(tag_txt, 9) + 14.0
+			if tx + tag_w > card.end.x - 12.0:
+				break
+			var br := Rect2(tx, ty, tag_w, 17.0)
+			_chip(br, col, false, false, false, 8)
+			_text_center_mid(tx + tag_w * 0.5, ty + 8.5, tag_txt, 9, Color(col.r, col.g, col.b, 1.0).lerp(Color(1, 1, 1, 1), 0.62), true)
+			tx += tag_w + 4.0
+		draw_line(Vector2(card.position.x + 12.0, card.position.y + 76.0), Vector2(card.end.x - 12.0, card.position.y + 76.0), _a(UI.C.border, 0.22), 1.0)
+		# 定位简评（最多 2 行）
+		var lines: Array = _wrap_text_lines(Data.enemy_role_desc(kind), 9, card.size.x - 24.0, 2)
+		for li in range(mini(2, lines.size())):
+			_draw_text_fit(Vector2(card.position.x + 12.0, card.position.y + 92.0 + float(li) * 14.0), str(lines[li]), 9, Color(0.82, 0.89, 0.98, 0.92), card.size.x - 24.0)
+
+
+func _draw_codex_mutations(pal: Dictionary) -> void:
+	var p: Rect2 = codex_panel_rect()
+	var lay: Dictionary = _codex_layout(p, 2, 3)
+	for i in range(Data.MUTATION_ORDER.size()):
+		var key: String = Data.MUTATION_ORDER[i]
+		var mdef: Dictionary = Data.mutation_def(key)
+		if mdef.is_empty():
+			continue
+		var card: Rect2 = Rect2(
+			float(lay["x0"]) + float(i % 2) * (float(lay["cw"]) + float(lay["gap"])),
+			float(lay["y0"]) + float(i / 2) * (float(lay["ch"]) + float(lay["gap"])),
+			float(lay["cw"]), float(lay["ch"]))
+		var col: Color = mdef.get("color", pal.accent)
+		_codex_card(card, col)
+		var mc := Vector2(card.position.x + 26.0, card.position.y + 27.0)
+		draw_circle(mc, 12.0, _a(col, 0.20))
+		draw_circle(mc, 7.5, _a(col, 0.95))
+		draw_circle(mc + Vector2(-2.4, -2.4), 2.0, Color(1, 1, 1, 0.50))
+		_draw_text_fit(Vector2(card.position.x + 48.0, card.position.y + 26.0), str(mdef.get("name", key)), 14, Color(0.96, 0.99, 1.0, 0.98), card.size.x - 48.0 - 150.0, true)
+		_text_right(card.end.x - 12.0, card.position.y + 26.0, str(mdef.get("short", "")), 11, col.lerp(Color(1, 1, 1, 1), 0.35), true)
+		# 详细规则（最多 2 行）
+		var dlines: Array = _wrap_text_lines(str(mdef.get("desc", "")), 10, card.size.x - 24.0, 2)
+		for li in range(mini(2, dlines.size())):
+			_draw_text_fit(Vector2(card.position.x + 12.0, card.position.y + 54.0 + float(li) * 15.0), str(dlines[li]), 10, Color(0.86, 0.92, 1.0, 0.94), card.size.x - 24.0)
+		# 应对提示（薄荷绿）
+		var ccol: Color = Color(0.42, 0.94, 0.78, 0.96)
+		draw_circle(Vector2(card.position.x + 18.0, card.position.y + 92.0), 3.0, _a(ccol, 0.85))
+		var ctxt: String = "应对：" + str(mdef.get("counter", ""))
+		var clines: Array = _wrap_text_lines(ctxt, 9, card.size.x - 42.0, 2)
+		for li in range(mini(2, clines.size())):
+			_draw_text_fit(Vector2(card.position.x + 27.0, card.position.y + 95.0 + float(li) * 14.0), str(clines[li]), 9, ccol, card.size.x - 39.0)
