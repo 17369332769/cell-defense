@@ -410,8 +410,9 @@ func _run() -> void:
 	await _test_v5_draw_and_anim()
 	await _test_v6_ui()
 	await _test_v7_ui()
+	await _test_v8_avatars()
 
-	print("=== test_ui v7 结束：PASS=%d FAIL=%d ===" % [_pass_count, _fail_count])
+	print("=== test_ui v8 结束：PASS=%d FAIL=%d ===" % [_pass_count, _fail_count])
 	root.remove_child(_ui)
 	_ui.queue_free()
 	if FileAccess.file_exists(tut_path):
@@ -3900,4 +3901,140 @@ func _test_v7_ui() -> void:
 	_ui._pause_drag = ""
 	_ui.fake_mouse = Vector2(-1, -1)
 	_ui._clear_feedback_state()
+	await _wait_frames(2)
+
+
+func _test_v8_avatars() -> void:
+	print("-- v8：3D 透明头像接入（免疫手册敌人页 / 塔头像圆形玻璃衬底 / 缺图回退）--")
+	_ui.tutorial_done = true
+	_ui.tutorial_active = false
+	_ui.tutorial_step = 0
+	_ui.fake_mouse = Vector2(-1, -1)
+	_ui.codex_open = false
+	_ui.result_tab = "waves"
+
+	# 契约与几何不变
+	_check(_ui.has_method("_draw_enemy_avatar"), "新增 _draw_enemy_avatar 辅助绘制函数")
+	_eq(Data.ENEMY_ORDER.size(), 9, "Data.ENEMY_ORDER 含 9 种敌人")
+	_check(Data.ENEMY_ORDER.has("boss"), "ENEMY_ORDER 含 boss")
+	_eq(_ui.card_rect(0), Rect2(57, 568, 168, 72), "v8 后建造卡 0 矩形不变")
+	_eq(_ui.selected_panel_rect(), Rect2(860, 66, 280, 196), "v8 后详情面板矩形不变")
+	_eq(_ui.codex_panel_rect(), Rect2(136, 62, 880, 524), "v8 后手册面板矩形不变")
+	_eq(_ui.pause_resume_rect(), Rect2(426, 270, 300, 48), "v8 后暂停按钮矩形不变")
+	_eq(_ui.result_restart_rect(), Rect2(369, 444, 200, 46), "v8 后结算按钮矩形不变")
+
+	# 纹理加载状态统计（无缓存 CI 环境可为 0，全部合法回退）
+	var tower_tex_n: int = 0
+	for key in Data.TOWER_ORDER:
+		var tt = UITheme.tower_art(key)
+		if tt is Texture2D:
+			tower_tex_n += 1
+		_check(tt == null or tt is Texture2D, "塔 %s 头像纹理加载安全（null 或 Texture2D）" % key)
+	var enemy_tex_n: int = 0
+	for kind in Data.ENEMY_ORDER:
+		var et = UITheme.enemy_art(kind)
+		if et is Texture2D:
+			enemy_tex_n += 1
+		_check(et == null or et is Texture2D, "敌人 %s 头像纹理加载安全（null 或 Texture2D）" % kind)
+	_check(tower_tex_n == 0 or tower_tex_n == Data.TOWER_ORDER.size(), "6 张塔头像纹理加载状态一致（%d/6）" % tower_tex_n)
+	_check(enemy_tex_n == 0 or enemy_tex_n == Data.ENEMY_ORDER.size(), "9 张敌人头像纹理加载状态一致（%d/9）" % enemy_tex_n)
+
+	# 1) 免疫手册「入侵病原体」页：正常纹理状态下全部 9 种（含 Boss）绘制
+	_mock.state = "menu"
+	_mock.paused = false
+	_mock.towers.clear()
+	_ui.selected_tower = {}
+	await _wait_frames(2)
+	_ui.open_codex("enemies")
+	_eq(_ui.codex_tab, "enemies", "手册切到入侵病原体页")
+	await _wait_frames(3)
+	_check(_ui.is_codex_open(), "敌人图鉴多帧绘制无报错（正常纹理路径）")
+	# 悬停移动 + 绘制
+	_ui.fake_mouse = _ui.codex_tab_rect(0).get_center()
+	await _wait_frames(2)
+	_ui.fake_mouse = _ui.codex_close_rect().get_center()
+	await _wait_frames(2)
+	_ui.fake_mouse = Vector2(-1, -1)
+
+	# 强制回退路径：清缓存并注入 null（模拟无 .godot 缓存 / 缺图 CI 环境）
+	for kind in Data.ENEMY_ORDER:
+		UITheme._art_cache[UITheme.art_path("enemy:" + kind)] = null
+	_eq(UITheme.enemy_art("boss"), null, "注入空缓存后 enemy_art(boss) 返回 null")
+	UITheme.clear_art_cache()
+	for kind in Data.ENEMY_ORDER:
+		UITheme._art_cache[UITheme.art_path("enemy:" + kind)] = null
+	await _wait_frames(3)
+	_check(_ui.is_codex_open(), "敌人图鉴多帧绘制无报错（缺图程序化徽章回退路径）")
+	# 混合：仅 Boss 有纹理、其余回退
+	UITheme._art_cache.erase(UITheme.art_path("enemy:boss"))
+	await _wait_frames(2)
+	UITheme.clear_art_cache()
+	_ui.close_codex()
+	_eq(_ui.is_codex_open(), false, "关闭手册")
+
+	# 2) 全部 6 种塔头像：建造栏 / 详情面板（Lv.1~3）/ 免疫手册防塔页，正常纹理路径
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.gold = 999
+	_mock.wave = 1
+	_mock.towers.clear()
+	_ui.selected_tower = {}
+	await _wait_frames(3)
+	for key in Data.TOWER_ORDER:
+		var bdefs: Array = Data.TOWERS[key].get("branches", [])
+		var bkey: String = str(bdefs[0].get("key", "")) if bdefs.size() > 0 else ""
+		for lvl in [1, 2, 3]:
+			_mock.towers.clear()
+			var tw: Dictionary = _spawn_tower(key, lvl, bkey if lvl >= 2 else "")
+			tw["damage_dealt"] = 1234.0
+			_ui.selected_tower = tw
+			await _wait_frames(1)
+		_eq(_ui._tower_key(_ui.selected_tower), key, "塔 %s 详情面板多帧绘制无报错" % key)
+	# 免疫手册防塔页（正常纹理路径）
+	_mock.towers.clear()
+	_ui.selected_tower = {}
+	_ui.open_codex("towers")
+	_eq(_ui.codex_tab, "towers", "手册切回免疫防塔页")
+	await _wait_frames(3)
+	_check(_ui.is_codex_open(), "防塔图鉴多帧绘制无报错（正常纹理路径）")
+	# 悬停塔卡 + 详情面板动画帧
+	_ui.fake_mouse = _ui.codex_tab_rect(2).get_center()
+	await _wait_frames(2)
+	_ui.fake_mouse = Vector2(-1, -1)
+	_ui.close_codex()
+
+	# 强制回退路径：全部塔头像注入 null
+	for key in Data.TOWER_ORDER:
+		UITheme._art_cache[UITheme.art_path("tower:" + key)] = null
+	_eq(UITheme.tower_art("neutrophil"), null, "注入空缓存后 tower_art 返回 null")
+	_mock.state = "ready"
+	_mock.towers.clear()
+	_ui.selected_tower = {}
+	_ui.open_codex("towers")
+	await _wait_frames(3)
+	_check(_ui.is_codex_open(), "防塔图鉴多帧绘制无报错（缺图回退路径）")
+	_ui.close_codex()
+	for key in Data.TOWER_ORDER:
+		_mock.towers.clear()
+		var tw2: Dictionary = _spawn_tower(key, 1, "")
+		_ui.selected_tower = tw2
+		await _wait_frames(2)
+	_eq(_ui._tower_key(_ui.selected_tower), str(Data.TOWER_ORDER[Data.TOWER_ORDER.size() - 1]), "全部塔详情面板多帧绘制无报错（缺图回退路径）")
+	# 恢复缓存（下次访问自动重新加载真实纹理）
+	UITheme.clear_art_cache()
+	for key in Data.TOWER_ORDER:
+		var t_after = UITheme.tower_art(key)
+		_check(t_after == null or t_after is Texture2D, "清缓存后塔 %s 纹理重新加载安全" % key)
+
+	# 恢复初始态
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.gold = 150
+	_mock.wave = 0
+	_mock.towers.clear()
+	_mock.enemies.clear()
+	_ui.selected_tower = {}
+	_ui.selected_build_type = "neutrophil"
+	_ui.codex_open = false
+	_ui.fake_mouse = Vector2(-1, -1)
 	await _wait_frames(2)
