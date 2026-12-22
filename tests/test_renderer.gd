@@ -8,6 +8,7 @@ extends SceneTree
 ## 全部旧事件、boss_spawn/enrage/首领击破、预览各 reason、脏数据、game=null。
 ## v6：hit(heavy/execute) 分级打击感、combo_milestone 演出、target_mode 反馈与塔角标、boss_skill 荧光脉冲。
 ## v7：MVP 塔皇冠标记（含平手/阈值/缺字段/脏数据）、Boss 高压氛围透明度平滑与暗角绘制。
+## v8：3D 6 帧精灵资产（塔/敌/障碍/入口/器官/光效）、流体通道、Additive 发光层与全贴图缺失回退。
 
 const Data := preload("res://scripts/data.gd")
 const RendererScript := preload("res://scripts/renderer.gd")
@@ -345,13 +346,14 @@ class DirtyTowerStub extends RefCounted:
 	var towers: Array = []
 
 
-enum Phase { PETRI_MENU, PETRI_PLAY, VESSEL_MENU, VESSEL_PLAY, MARROW_MENU, MARROW_PLAY, LYMPH_MENU, LYMPH_PLAY, DIRTY, ENDED, V4_PLAY, V5_PLAY, V6_PLAY, V7_PLAY }
+enum Phase { PETRI_MENU, PETRI_PLAY, VESSEL_MENU, VESSEL_PLAY, MARROW_MENU, MARROW_PLAY, LYMPH_MENU, LYMPH_PLAY, DIRTY, ENDED, V4_PLAY, V5_PLAY, V6_PLAY, V7_PLAY, V8_PLAY }
 
 const V4_START_FRAME := 86
 const V4_END_FRAME := 106
 const V5_END_FRAME := 122
 const V6_END_FRAME := 138
 const V7_END_FRAME := 152
+const V8_END_FRAME := 172
 
 var renderer
 var mock
@@ -675,6 +677,8 @@ func _process(delta: float) -> bool:
 			_v6_frame()
 		Phase.V7_PLAY:
 			_v7_frame()
+		Phase.V8_PLAY:
+			_v8_frame()
 
 	if phase == Phase.V4_PLAY and frames >= V4_END_FRAME:
 		_v4_checks()
@@ -693,6 +697,11 @@ func _process(delta: float) -> bool:
 
 	if phase == Phase.V7_PLAY and frames >= V7_END_FRAME:
 		_v7_checks()
+		_start_v8()
+		phase = Phase.V8_PLAY
+
+	if phase == Phase.V8_PLAY and frames >= V8_END_FRAME:
+		_v8_checks()
 		var avg_ms: float = _perf_sum_ms / float(maxi(_perf_n, 1))
 		print("[test] perf avg_ms=%.2f max_ms=%.2f samples=%d" % [avg_ms, _perf_max_ms, _perf_n])
 		print("[test] PASS frames=", frames, " fails=", fails)
@@ -1690,7 +1699,7 @@ func _v7_frame() -> void:
 			_check(r._mvp_tower_id == int(t_pool.id), "v7 mvp highest non-aura tower: " + str(r._mvp_tower_id))
 			_check(r._mvp_crown_drawn, "v7 mvp crown drawn")
 			_check(absf(r._mvp_crown_pos.x - float(t_pool.pos.x)) < 0.01, "v7 crown x centered on tower")
-			_check(r._mvp_crown_pos.y >= float(t_pool.pos.y) - 23.5 and r._mvp_crown_pos.y <= float(t_pool.pos.y) - 18.5, "v7 crown floats above tower top")
+			_check(r._mvp_crown_pos.y >= float(t_pool.pos.y) - 31.0 and r._mvp_crown_pos.y <= float(t_pool.pos.y) - 27.0, "v7 crown floats above tower top")
 			_check(r._mvp_tower_id != int(t_dend.id), "v7 aura tower excluded from mvp")
 			_check(r._find_mvp_tower().get("id", -1) == int(t_pool.id), "v7 find_mvp_tower returns pool")
 			_check(r._boss_aura_alpha == 0.0 and not r._boss_aura_drawn, "v7 no boss aura when no boss")
@@ -1812,3 +1821,203 @@ func _v7_checks() -> void:
 	# v5/v6 既有契约保持
 	_check(r._format_preview_stats({"valid": true, "delta_length": 3.2, "delta_bonus": 0.08}) == "路线 +3.2 格 · 击杀金币 +8%", "v7 preview format preserved")
 	_check(r._target_mode_badge_char("flying") == "空" and r._combo_milestone_text(10, 1.25) == "10 连击! ×1.25", "v7 v6 helpers preserved")
+
+
+# ══════════════════════════════════════════════════════════
+# v8 新增覆盖：Additive 发光层子节点/材质、6 种塔 × Lv1~3、9 种敌人、4 张地图障碍、
+# 入口/器官/流体通道/区域/光束/爆炸特效 —— 有纹理与强制回退（null）双模式渲染，
+# 全贴图缓存清空重载，以及平均帧耗时 <= 9.5ms 验收
+# ══════════════════════════════════════════════════════════
+
+func _v8_all_towers_want() -> Array:
+	var want: Array = []
+	for tk in ["neutrophil", "macrophage", "plasma", "killer_t", "nk", "dendritic"]:
+		want.append([tk, "", 1])
+		want.append([tk, "", 2])
+		want.append([tk, "", 3])
+	return want
+
+
+func _v8_map_setup(idx: int) -> void:
+	var r = renderer
+	mock.towers.clear()
+	mock.enemies.clear()
+	mock.zones.clear()
+	mock.state = "fighting"
+	mock.gold = 9999
+	mock.health = 20
+	mock.wave = 9
+	mock.wave_mutation = ""
+	mock.wave_mutation_info = {}
+	mock.route_gold_bonus = 0.0
+	mock.set_map(idx)
+	mock.auto_towers(_v8_all_towers_want())
+	_spawn_all()
+	_add_zones()
+	# 追加毒雾区域，覆盖多种 zone 色
+	if mock.route.size() > 10:
+		mock.zones.append({"pos": Data.cell_center(mock.route[int(mock.route.size() * 0.5)]) + Vector2(-24, 14), "radius": 46.0, "ttl": 2.0, "ttl_max": 2.6, "kind": "toxin", "color": Color(0.80, 0.98, 0.40), "dps": 12.0})
+	var n: int = mock.towers.size()
+	if n > 0:
+		mock.towers[0]["damage_dealt"] = 500.0
+		mock.towers[0]["kills"] = 12
+		mock.towers[0]["target_mode"] = "flying"
+		mock.towers[n - 1]["target_mode"] = "weak"
+	r.hover_enabled = false
+	r.selected_tower = {}
+	r.build_type = "nk"
+	r.mouse_pos = Vector2(420, 250)
+	r.on_event("restart", {})
+	for i in range(8):
+		r._process(0.05)
+
+
+func _start_v8() -> void:
+	_v8_map_setup(0)
+	_check(mock.towers.size() >= 6, "v8 setup towers placed: " + str(mock.towers.size()))
+	var kinds: Dictionary = {}
+	for t in mock.towers:
+		kinds[str(t.type)] = true
+	for tk in ["neutrophil", "macrophage", "plasma", "killer_t", "nk", "dendritic"]:
+		_check(kinds.has(tk), "v8 setup has tower type " + tk)
+	_check(r_fade_zero(), "v8 fade drained at start")
+
+
+func r_fade_zero() -> bool:
+	return renderer._fade_alpha() == 0.0
+
+
+func _v8_frame() -> void:
+	var r = renderer
+	var f: int = frames - V7_END_FRAME
+	match f:
+		1:
+			# Additive 层结构与材质
+			_check(r._add_layer != null and is_instance_valid(r._add_layer), "v8 additive layer exists")
+			_check(r._add_layer is Node2D, "v8 additive layer is Node2D")
+			_check(r._add_layer.get_parent() == r, "v8 additive layer is child of renderer")
+			_check(r._add_layer.is_inside_tree(), "v8 additive layer in tree")
+			_check(r._add_layer.z_index == 0, "v8 additive layer z_index == 0 (below UI)")
+			_check(r._add_layer.material is CanvasItemMaterial, "v8 additive layer has CanvasItemMaterial")
+			var mat: CanvasItemMaterial = r._add_layer.material
+			_check(mat.blend_mode == CanvasItemMaterial.BLEND_MODE_ADD, "v8 additive blend_mode == ADD")
+			_check(r._add_mat != null and mat == r._add_mat, "v8 additive material cached/reused")
+			_check(r._add_layer_draws > 5, "v8 additive layer drew glows: " + str(r._add_layer_draws))
+			# 安全加载器可用（有素材时返回贴图；无缓存 CI 返回 null 不报错）
+			var has_assets: bool = Data.UI_THEME.tower_sheet_art("neutrophil") != null
+			if has_assets:
+				_check(r._tower_sheet_tex("neutrophil") != null, "v8 tower sheet loaded with textures")
+				_check(r._enemy_sheet_tex("boss") != null, "v8 enemy sheet loaded with textures")
+				_check(r._prop_art_tex("obstacle_petri") != null, "v8 obstacle art loaded with textures")
+				_check(r._prop_sheet_tex("entry_portal") != null and r._prop_sheet_tex("organ_core") != null, "v8 prop sheets loaded with textures")
+				_check(r._fx_tex("glow_soft") != null and r._fx_tex("ring_soft") != null and r._fx_tex("noise_cloud") != null, "v8 fx textures loaded with textures")
+				_check(Data.UI_THEME.sheet_frame_count(Data.UI_THEME.tower_sheet_art("neutrophil")) == 6, "v8 tower sheet has 6 frames")
+			else:
+				_check(r._tower_sheet_tex("neutrophil") == null and r._fx_tex("glow_soft") == null, "v8 null textures in no-cache env")
+			# 未知 key 安全回退
+			_check(r._tower_sheet_tex("unknown_type") == null and r._enemy_sheet_tex("unknown_kind") == null, "v8 unknown tower/enemy keys null")
+			_check(r._prop_art_tex("obstacle_unknown") == null and r._fx_tex("unknown_fx") == null, "v8 unknown prop/fx keys null")
+		2:
+			# 全量战斗特效：所有塔开火、区域、爆炸、处决、连击、Boss 技能（有纹理模式）
+			_shots_all()
+			_common_fx()
+			var ep: Vector2 = mock.enemies[1].pos if mock.enemies.size() > 1 else Vector2(500, 300)
+			r.on_event("hit", {"pos": ep, "amount": 320.0, "color": Data.TOWERS["killer_t"].color, "heavy": true, "execute": true})
+			r.on_event("combo_milestone", {"combo": 20, "mult": 1.5, "pos": ep + Vector2(20, 0)})
+			var bpos: Vector2 = mock.enemies[6].pos if mock.enemies.size() > 6 else Vector2(600, 300)
+			r.on_event("boss_skill", {"skill": "enrage", "pos": bpos})
+		3:
+			_check(r._add_layer_draws > 12, "v8 additive layer draws fx with textures: " + str(r._add_layer_draws))
+			# 切到强制回退模式（模拟全部贴图缺失）
+			r._art_force_fallback = true
+			_check(r._tower_sheet_tex("neutrophil") == null and r._enemy_sheet_tex("virus") == null, "v8 force fallback returns null")
+			_check(r._prop_art_tex("obstacle_petri") == null and r._prop_sheet_tex("organ_core") == null and r._fx_tex("ring_soft") == null, "v8 force fallback props/fx null")
+			_shots_all()
+			_common_fx()
+			r.on_event("combo_milestone", {"combo": 10, "mult": 1.25, "pos": Vector2(530, 310)})
+		4:
+			# 强制回退模式下渲染另一张地图（vessel）障碍/入口/器官/塔敌
+			_v8_map_setup(1)
+			_shots_all()
+			_common_fx()
+		5:
+			_check(r._add_layer_draws > 5, "v8 additive layer draws in fallback mode: " + str(r._add_layer_draws))
+			_check(r._prop_art_tex("obstacle_vessel") == null, "v8 vessel obstacle fallback active")
+			_v8_map_setup(2)
+			_shots_all()
+			_common_fx()
+		6:
+			_v8_map_setup(3)
+			_shots_all()
+			_common_fx()
+			r.on_event("hit", {"pos": Vector2(520, 300), "amount": 150.0, "color": Data.TOWERS["nk"].color, "heavy": true})
+		7:
+			# 恢复纹理模式 + 清空素材缓存重载，确认仍可安全读取/绘制
+			r._art_force_fallback = false
+			Data.UI_THEME.clear_art_cache()
+			var has_assets2: bool = Data.UI_THEME.tower_sheet_art("neutrophil") != null
+			if has_assets2:
+				_check(r._tower_sheet_tex("nk") != null and r._fx_tex("noise_cloud") != null, "v8 reload after clear_art_cache works")
+			_check(r._tower_sheet_tex("unknown_type") == null, "v8 reload keeps unknown safety")
+		8:
+			# 回到 petri：全敌人种类（含飞行/冲刺/Boss/变异）+ 全部特效再走一轮
+			_v8_map_setup(0)
+			mock.wave_mutation = "frenzy"
+			mock.wave_mutation_info = Data.mutation_def("frenzy")
+			_v4_spawn_mutants()
+			_shots_all()
+			_common_fx()
+			var bp2: Vector2 = mock.enemies[6].pos if mock.enemies.size() > 6 else Vector2(600, 300)
+			r.on_event("boss_skill", {"skill": "summon", "pos": bp2, "kind": "bacteria"})
+			r.on_event("kill", {"pos": bp2, "kind": "boss", "reward": 90})
+			r.on_event("hit", {"pos": bp2, "amount": 260.0, "color": Data.TOWERS["killer_t"].color, "heavy": true, "execute": true})
+		9:
+			_check(r._add_layer != null and is_instance_valid(r._add_layer) and r._add_layer.is_inside_tree(), "v8 additive layer survives restart/reset")
+			_check(r._add_layer.material == r._add_mat, "v8 additive material still reused")
+			_check(r._add_layer_draws > 8, "v8 additive draws after full battle: " + str(r._add_layer_draws))
+			_check(r._mvp_crown_drawn, "v8 mvp crown still drawn over 3D sprite")
+			_check(r._target_badges_drawn.size() >= 1, "v8 target badges still drawn")
+			# 菜单态 / 空敌人 / 无塔时安全绘制
+			mock.enemies.clear()
+			mock.zones.clear()
+		10:
+			# 菜单态渲染（含空塔列表的防御性检查）
+			mock.state = "menu"
+			mock.towers.clear()
+		11:
+			mock.state = "fighting"
+			mock.towers.clear()
+			_check(r._add_layer_draws >= 2, "v8 additive layer draws entry/organ even without towers")
+		12:
+			_v8_map_setup(0)
+		13:
+			pass
+		14:
+			pass
+		15:
+			pass
+		16:
+			pass
+		17:
+			pass
+		18:
+			pass
+		19:
+			pass
+
+
+func _v8_checks() -> void:
+	var r = renderer
+	_check(r._fade_alpha() == 0.0, "v8 fade drained at end")
+	_check_builtin_font(r, "v8 builtin font compat at end")
+	_check(r._add_layer != null and is_instance_valid(r._add_layer), "v8 additive layer valid at end")
+	_check(r._add_layer.material is CanvasItemMaterial and r._add_layer.material.blend_mode == CanvasItemMaterial.BLEND_MODE_ADD, "v8 additive blend ADD at end")
+	_check(r._art_force_fallback == false, "v8 fallback override restored")
+	_check(r._add_layer_draws > 0, "v8 additive layer active at end: " + str(r._add_layer_draws))
+	_check(r._rings.size() <= r.MAX_RINGS and r._particles.size() <= r.MAX_PARTICLES and r._floaters.size() <= r.MAX_FLOATERS, "v8 fx pools bounded at end")
+	var avg_chk: float = _perf_sum_ms / float(maxi(_perf_n, 1))
+	_check(avg_chk <= 9.5, "v8 avg frame ms <= 9.5: " + str(avg_chk))
+	# 旧契约保持
+	_check(r._format_preview_stats({"valid": true, "delta_length": 3.2, "delta_bonus": 0.08}) == "路线 +3.2 格 · 击杀金币 +8%", "v8 preview format preserved")
+	_check(r._target_mode_badge_char("strong") == "硬" and r._combo_milestone_text(10, 1.25) == "10 连击! ×1.25", "v8 v6 helpers preserved")
+	_check(r._boss_aura_alpha >= 0.0 and r._boss_aura_alpha <= 1.0, "v8 boss aura alpha in range at end")
