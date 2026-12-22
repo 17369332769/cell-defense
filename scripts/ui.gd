@@ -1339,11 +1339,30 @@ func _draw_tex_cover(tex: Texture2D, rect: Rect2, tint: Color = Color(1, 1, 1, 1
 
 
 ## 方形头像：优先 assets/art/towers/*.png，缺图回退程序化 _draw_tower_icon
-func _draw_tower_avatar(center: Vector2, radius: float, key: String, alpha: float = 1.0, frame_col: Color = Color(0, 0, 0, 0)) -> void:
+func _draw_tower_avatar(center: Vector2, radius: float, key: String, alpha: float = 1.0, frame_col: Color = Color(0, 0, 0, 0), branch_key: String = "", level: int = 1) -> void:
 	var def: Dictionary = Data.TOWERS.get(key, Data.TOWERS["neutrophil"])
 	var col: Color = frame_col if frame_col.a > 0.0 else def.color
 	var acc: Color = def.get("accent", col)
 	var r: float = maxf(radius, 4.0)
+	# v9：Lv.2 / Lv.3 且已选分支时，优先使用 6 帧进化序列图的第 0 帧作为高清进化头像
+	var evo_tex: Texture2D = null
+	if level >= 2 and branch_key != "":
+		evo_tex = UI.tower_evo_sheet_art(key, branch_key, level)
+	if evo_tex != null:
+		var evo_ring: Color = acc.lerp(Color(1.0, 0.86, 0.45), 0.42)
+		# 分支进化形态：圆形玻璃托底 + 分支强调色/金色柔晕
+		draw_circle(center, r * 1.44, _a(evo_ring, 0.11 * alpha))
+		draw_circle(center, r * 1.23, _a(evo_ring, 0.18 * alpha))
+		draw_circle(center, r * 1.05, Color(0.024, 0.040, 0.105, 0.92 * alpha * _cur_alpha))
+		draw_circle(center + Vector2(-r * 0.20, -r * 0.28), r * 0.62, Color(0.50, 0.78, 1.0, 0.06 * alpha * _cur_alpha))
+		var se: float = r * 2.04
+		var erect := Rect2(center.x - se * 0.5, center.y - se * 0.5, se, se)
+		UI.draw_sheet_frame(self, evo_tex, erect, 0, Color(1.10, 1.08, 1.10, alpha * _cur_alpha))
+		# 进化圆框：强化描边（Lv.3 略粗）+ 顶部高光弧
+		var ring_w: float = 2.0 if level >= 3 else 1.7
+		draw_arc(center, r * 1.03, 0.0, TAU, 32, _a(evo_ring, 0.92 * alpha), ring_w, true)
+		draw_arc(center, r * 1.03, PI * 1.08, PI * 1.72, 12, Color(1, 1, 1, 0.36 * alpha * _cur_alpha), 1.2, true)
+		return
 	var tex: Texture2D = UI.tower_art(key)
 	if tex != null:
 		# v8：透明 RGBA 3D 细胞头像 → 深蓝荧光圆形玻璃托底（塔色柔晕 + 细腻描边），不再用方形底框
@@ -2815,7 +2834,7 @@ func _draw_selected_panel() -> void:
 	draw_rect(Rect2(rect.position.x + 16, rect.position.y, rect.size.x - 32, 2), _a(col, 0.85))
 
 	# 标题行：头像（素材/程序化回退） + 名称 + 分支徽章 + 等级
-	_draw_tower_avatar(Vector2(rect.position.x + 25, rect.position.y + 21), 12.5, key, 1.0, col)
+	_draw_tower_avatar(Vector2(rect.position.x + 25, rect.position.y + 21), 12.5, key, 1.0, col, branch_key, level)
 	var name_x: float = rect.position.x + 44.0
 	var name_base: float = rect.position.y + 27.0
 	var tower_name: String = str(def.name)
@@ -3100,6 +3119,76 @@ func _draw_sell_button(t: Dictionary) -> void:
 
 # ── 准备阶段：波次预告横幅（支持无尽波次与 6 种敌人自适应）──
 
+## v9：波次预告敌人构成行 —— 迷你头像直径（普通 15px / Boss 17px）
+func _banner_enemy_icon_size(is_boss: bool) -> float:
+	return 17.0 if is_boss else 15.0
+
+
+## v9：波次预告敌人构成行自适应布局（绘制与测试共用；总宽始终 ≤ 492，落在 520 宽横幅内）
+func banner_enemy_layout(segs: Array) -> Dictionary:
+	var max_w: float = 492.0
+	var cfgs: Array = [[13, 14, 22.0], [13, 14, 10.0], [11, 12, 8.0]]
+	var fs: int = 13
+	var bfs: int = 14
+	var gap: float = 22.0
+	var total_w: float = 0.0
+	var fit_found: bool = false
+	var last_ci: int = cfgs.size() - 1
+	for ci in range(cfgs.size()):
+		var c: Array = cfgs[ci]
+		fs = int(c[0])
+		bfs = int(c[1])
+		gap = float(c[2])
+		total_w = 0.0
+		for sgi in segs:
+			var boss: bool = bool(sgi.get("boss", false))
+			total_w += _banner_enemy_icon_size(boss) + 5.0 + _text_w(str(sgi.get("text", "")), bfs if boss else fs)
+		total_w += gap * maxf(0.0, float(segs.size() - 1))
+		if total_w <= max_w or ci == last_ci:
+			fit_found = total_w <= max_w
+			break
+	var n_show: int = segs.size()
+	if not fit_found:
+		total_w = 0.0
+		n_show = 0
+		for sgi in segs:
+			var boss2: bool = bool(sgi.get("boss", false))
+			var sw: float = _text_w(str(sgi.get("text", "")), bfs if boss2 else fs)
+			var add_w: float = _banner_enemy_icon_size(boss2) + 5.0 + sw + (gap if n_show > 0 else 0.0)
+			if total_w + add_w + gap + _text_w("…", fs) > max_w:
+				break
+			total_w += add_w
+			n_show += 1
+		if n_show == 0:
+			n_show = 1
+			var s0: Dictionary = segs[0]
+			var b0: bool = bool(s0.get("boss", false))
+			total_w = _banner_enemy_icon_size(b0) + 5.0 + _text_w(str(s0.get("text", "")), bfs if b0 else fs)
+		total_w += gap + _text_w("…", fs)
+	return {"total_w": minf(total_w, max_w), "n_show": n_show, "fs": fs, "bfs": bfs, "gap": gap, "fit": fit_found}
+
+
+## v9：波次预告迷你 3D 敌人头像（深色圆托底 + 主题色细边 + 透明精灵；缺图回退彩色圆点）
+func _draw_banner_enemy_icon(center: Vector2, radius: float, kind: String, col: Color, is_boss: bool = false) -> void:
+	var r: float = maxf(radius, 4.0)
+	if is_boss:
+		# Boss：品红微光
+		draw_circle(center, r * 1.48, Color(1.0, 0.30, 0.42, 0.20 * _cur_alpha))
+		draw_circle(center, r * 1.20, Color(1.0, 0.30, 0.42, 0.20 * _cur_alpha))
+	draw_circle(center, r * 1.06, Color(0.024, 0.040, 0.100, 0.92 * _cur_alpha))
+	var tex: Texture2D = UI.enemy_art(kind)
+	if tex != null:
+		var s: float = r * 2.2
+		var trect := Rect2(center.x - s * 0.5, center.y - s * 0.5, s, s)
+		draw_texture_rect(tex, trect, false, Color(1.08, 1.08, 1.12, _cur_alpha))
+		draw_arc(center, r * 1.04, 0.0, TAU, 24, _a(col, 0.86), 1.2, true)
+	else:
+		# 缺图 / 无缓存环境：回退原彩色小圆点
+		draw_circle(center, r * 0.62, _a(col, 0.96))
+		draw_circle(center + Vector2(-r * 0.22, -r * 0.22), r * 0.22, Color(1, 1, 1, 0.55 * _cur_alpha))
+		draw_arc(center, r * 1.04, 0.0, TAU, 24, _a(col, 0.68), 1.2, true)
+
+
 func _draw_ready_banner() -> void:
 	var pal: Dictionary = Data.PALETTE
 	var pv: Dictionary = _next_wave_preview()
@@ -3185,64 +3274,34 @@ func _draw_ready_banner() -> void:
 			var ecol: Color = edef.get("color", pal.text)
 			if is_boss:
 				ecol = pal.danger
-			segs.append({"text": "%s ×%d" % [nm, int(counts[kind2])], "color": ecol, "boss": is_boss})
+			segs.append({"kind": kind2, "text": "%s ×%d" % [nm, int(counts[kind2])], "color": ecol, "boss": is_boss})
 
-		# 自适应布局：依次尝试正常 / 压缩间距 / 缩小字号；仍超宽则截断并加省略号
-		var max_w: float = 492.0
-		var cfgs: Array = [[13, 14, 22.0, 4.0], [13, 14, 10.0, 4.0], [11, 12, 8.0, 3.5]]
-		var fs: int = 13
-		var bfs: int = 14
-		var gap: float = 22.0
-		var dot_r: float = 4.0
-		var total_w: float = 0.0
-		var fit_found: bool = false
-		for ci in range(cfgs.size()):
-			var c: Array = cfgs[ci]
-			fs = int(c[0])
-			bfs = int(c[1])
-			gap = float(c[2])
-			dot_r = float(c[3])
-			total_w = 0.0
-			for sgi in segs:
-				total_w += dot_r * 2.0 + 6.0 + _text_w(str(sgi["text"]), bfs if bool(sgi["boss"]) else fs)
-			total_w += gap * maxf(0.0, float(segs.size() - 1))
-			if total_w <= max_w or ci == cfgs.size() - 1:
-				fit_found = total_w <= max_w
-				break
-		var n_show: int = segs.size()
-		if not fit_found:
-			total_w = 0.0
-			n_show = 0
-			for sgi in segs:
-				var sw: float = _text_w(str(sgi["text"]), bfs if bool(sgi["boss"]) else fs)
-				var add_w: float = dot_r * 2.0 + 6.0 + sw + (gap if n_show > 0 else 0.0)
-				if total_w + add_w + gap + _text_w("…", fs) > max_w:
-					break
-				total_w += add_w
-				n_show += 1
-			if n_show == 0:
-				n_show = 1
-				var s0: Dictionary = segs[0]
-				total_w = dot_r * 2.0 + 6.0 + _text_w(str(s0["text"]), bfs if bool(s0["boss"]) else fs)
-			total_w += gap + _text_w("…", fs)
+		# v9：自适应布局（迷你 3D 头像替代纯色圆点）：依次尝试正常 / 压缩间距 / 缩小字号；仍超宽则截断加省略号
+		var lay: Dictionary = banner_enemy_layout(segs)
+		var fs: int = int(lay["fs"])
+		var bfs: int = int(lay["bfs"])
+		var gap: float = float(lay["gap"])
+		var total_w: float = float(lay["total_w"])
+		var n_show: int = int(lay["n_show"])
 
 		var x: float = cx - total_w * 0.5
 		var base_y: float = cursor + 15.0
 		for i in range(n_show):
 			var sgi: Dictionary = segs[i]
-			var sfs: int = bfs if bool(sgi["boss"]) else fs
+			var sboss: bool = bool(sgi.get("boss", false))
+			var sfs: int = bfs if sboss else fs
 			var scol: Color = sgi["color"]
 			var stxt: String = str(sgi["text"])
 			var sw2: float = _text_w(stxt, sfs)
 			var cy: float = base_y - float(sfs) * 0.34
-			draw_circle(Vector2(x + dot_r, cy), dot_r, scol)
-			draw_circle(Vector2(x + dot_r - 1.2, cy - 1.2), dot_r * 0.38, Color(1, 1, 1, 0.55))
-			var tx: float = x + dot_r * 2.0 + 6.0
-			if bool(sgi["boss"]):
+			var icon_d: float = _banner_enemy_icon_size(sboss)
+			_draw_banner_enemy_icon(Vector2(x + icon_d * 0.5, cy), icon_d * 0.5, str(sgi.get("kind", "")), scol, sboss)
+			var tx: float = x + icon_d + 5.0
+			if sboss:
 				_text_bold(Vector2(tx, base_y), stxt, sfs, scol, 1)
 			else:
 				_text(Vector2(tx, base_y), stxt, sfs, scol)
-			x += dot_r * 2.0 + 6.0 + sw2 + gap
+			x += icon_d + 5.0 + sw2 + gap
 		if n_show < segs.size():
 			_text(Vector2(x, base_y), "…", fs, pal.text_dim)
 		cursor += 22.0

@@ -643,6 +643,26 @@ static func tower_sheet_art(key: String) -> Texture2D:
 	return art_tex("tower_sheet:" + key)
 
 
+## v9：按塔种 + 分支 + 等级（Lv.2 / Lv.3）加载专属 3D 进化 6 帧序列图；
+## Lv.1 或无分支或素材缺失时自动回退至基础 tower_sheet_art(key)（再回退 tower_art(key)）。
+static func tower_evo_sheet_art(type_key: String, branch_key: String = "", level: int = 1) -> Texture2D:
+	if level >= 2 and branch_key != "":
+		var lv: int = clampi(level, 2, 3)
+		var evo_rel: String = "towers/evo/%s_%s_lv%d_sheet.png" % [type_key, branch_key, lv]
+		var evo_tex: Texture2D = art_tex(evo_rel)
+		if evo_tex != null:
+			return evo_tex
+		# 若 Lv.3 缺失则顺延回退 Lv.2 进化图
+		if lv == 3:
+			var lv2_tex: Texture2D = art_tex("towers/evo/%s_%s_lv2_sheet.png" % [type_key, branch_key])
+			if lv2_tex != null:
+				return lv2_tex
+	var base_sheet: Texture2D = tower_sheet_art(type_key)
+	if base_sheet != null:
+		return base_sheet
+	return tower_art(type_key)
+
+
 static func enemy_art(kind: String) -> Texture2D:
 	return art_tex("enemy:" + kind)
 

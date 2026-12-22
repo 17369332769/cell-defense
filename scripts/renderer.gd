@@ -134,6 +134,7 @@ var _add_layer: Node2D = null
 var _add_mat: CanvasItemMaterial = null
 var _art_force_fallback: bool = false       # 测试/调试：强制 v8 贴图返回 null，验证程序化回退
 var _add_layer_draws: int = 0               # 本帧加法层绘制次数（测试/调试）
+var _preview_ghost_used_tex: bool = false   # 本帧悬停预览塔幽灵是否走了 3D 贴图路径（测试/调试）
 
 
 class AddGlowLayer extends Node2D:
@@ -172,6 +173,13 @@ func _tower_sheet_tex(type_key: String) -> Texture2D:
 	if tex == null:
 		tex = UITheme.tower_art(type_key)
 	return tex
+
+
+# v9：分支进化 3D 形态（Lv.2/3 且带分支时返回专属进化序列；否则 UITheme 内自动回退基础图）
+func _tower_evo_tex(type_key: String, branch_key: String, level: int) -> Texture2D:
+	if _art_force_fallback:
+		return null
+	return UITheme.tower_evo_sheet_art(type_key, branch_key, level)
 
 
 func _enemy_sheet_tex(kind: String) -> Texture2D:
@@ -2461,7 +2469,7 @@ func _draw_one_tower(info: Dictionary) -> void:
 	var fire: float = clampf(float(t.get("fire_flash", 0.0)) / FLASH_TIME, 0.0, 1.0)
 	var tid: int = int(t.get("id", 0))
 	var phase: float = _time * 1.7 + float(tid) * 0.93
-	var lv_scale: float = 1.0 + 0.055 * float(level - 1)
+	var lv_scale: float = 1.0 + 0.08 * float(level - 1)
 	var breath: float = 0.5 + 0.5 * sin(_time * AURA_BREATH_SPEED)
 	var buffed: bool = info.has("buff_col")
 	var buff_col: Color = info.get("buff_col", Color(1.0, 0.84, 0.40))
@@ -2472,7 +2480,7 @@ func _draw_one_tower(info: Dictionary) -> void:
 		accent = accent.lerp(Color(1.0, 1.0, 1.0), 0.05 + 0.15 * breath)
 	var sc: float = lv_scale * (1.0 + 0.035 * sin(phase) + 0.14 * fire + (0.035 * breath if buffed else 0.0))
 
-	# v8：地面投影 + 旋转全息科技底座（按等级 1/2/3 与分支配色区分）
+	# v8：地面投影 + 旋转全息科技底座（v9：半径避让精灵主体、透明度收敛，不抢 3D 进化细节）
 	draw_set_transform(pos + Vector2(1.5, 5.5) + _shake, 0.0, Vector2(1.0, 0.42))
 	draw_circle(Vector2.ZERO, 21.0, Color(0.0, 0.01, 0.03, 0.38))
 	_reset_local()
@@ -2480,85 +2488,101 @@ func _draw_one_tower(info: Dictionary) -> void:
 	var holo_col: Color = accent.lerp(base_col, 0.35)
 	var glow_k: float = 0.5 + 0.5 * sin(phase * 0.9)
 	var glow_col: Color = accent.lerp(base_col, 0.45)
-	# 底层柔和荧光底晕（呼吸）
-	draw_circle(pos, 23.0, _with_a(glow_col, 0.05 + 0.03 * glow_k + (0.05 * breath if buffed else 0.0)))
+	# 底层柔和荧光底晕（呼吸，克制）
+	draw_circle(pos, 23.0, _with_a(glow_col, 0.04 + 0.025 * glow_k + (0.04 * breath if buffed else 0.0)))
 	if level >= 2:
 		# Lv.2+：分支配色荧光底晕
-		draw_circle(pos, 25.5 + 1.5 * glow_k, _with_a(bcol, 0.10 if level == 2 else 0.15 + 0.06 * breath))
+		draw_circle(pos, 26.0 + 1.5 * glow_k, _with_a(bcol, 0.075 if level == 2 else 0.10 + 0.05 * breath))
 	if level <= 1:
 		# Lv.1：单层细腻旋转全息刻度环
-		var r1: float = 22.5
+		var r1: float = 23.5
 		var a1: float = _time * 0.55 + float(tid) * 0.7
-		draw_arc(pos, r1, a1, a1 + PI * 1.35, 18, _with_a(holo_col, 0.40), 1.4, true)
-		draw_arc(pos, r1, a1 + PI, a1 + PI + PI * 0.65, 10, _with_a(holo_col, 0.22), 1.1, true)
+		draw_arc(pos, r1, a1, a1 + PI * 1.35, 18, _with_a(holo_col, 0.32), 1.3, true)
+		draw_arc(pos, r1, a1 + PI, a1 + PI + PI * 0.65, 10, _with_a(holo_col, 0.17), 1.0, true)
 		for i in range(6):
 			var ta: float = a1 + float(i) * TAU / 6.0
 			var tdv := Vector2(cos(ta), sin(ta))
-			draw_line(pos + tdv * (r1 - 1.6), pos + tdv * (r1 + 1.8), _with_a(holo_col, 0.42), 1.2, true)
+			draw_line(pos + tdv * (r1 - 1.6), pos + tdv * (r1 + 1.8), _with_a(holo_col, 0.32), 1.1, true)
 	elif level == 2:
-		# Lv.2：双层反向旋转能量弧段 + 分支配色荧光
+		# Lv.2：双层反向旋转能量弧段 + 分支配色荧光（半径让出 3D 精灵）
 		var a2: float = _time * 0.75 + float(tid) * 0.9
-		draw_arc(pos, 24.5, a2, a2 + PI * 1.15, 16, _with_a(bcol, 0.62), 1.9, true)
-		draw_arc(pos, 24.5, a2 + PI, a2 + PI + PI * 1.15, 16, _with_a(holo_col, 0.50), 1.7, true)
+		draw_arc(pos, 27.5, a2, a2 + PI * 1.15, 16, _with_a(bcol, 0.46), 1.7, true)
+		draw_arc(pos, 27.5, a2 + PI, a2 + PI + PI * 1.15, 16, _with_a(holo_col, 0.36), 1.5, true)
 		var b2: float = -_time * 0.95 + float(tid) * 0.4
-		draw_arc(pos, 19.5, b2, b2 + PI * 0.85, 12, _with_a(bcol.lightened(0.25), 0.52), 1.5, true)
-		draw_arc(pos, 19.5, b2 + PI, b2 + PI + PI * 0.85, 12, _with_a(holo_col, 0.44), 1.4, true)
+		draw_arc(pos, 22.0, b2, b2 + PI * 0.85, 12, _with_a(bcol.lightened(0.25), 0.34), 1.3, true)
+		draw_arc(pos, 22.0, b2 + PI, b2 + PI + PI * 0.85, 12, _with_a(holo_col, 0.28), 1.2, true)
 		for i in range(4):
 			var ta2: float = a2 + float(i) * PI * 0.5
-			draw_circle(pos + Vector2(cos(ta2), sin(ta2)) * 24.5, 1.7, _with_a(bcol.lightened(0.3), 0.65))
+			draw_circle(pos + Vector2(cos(ta2), sin(ta2)) * 27.5, 1.6, _with_a(bcol.lightened(0.3), 0.50))
 	else:
-		# Lv.3：三层脉冲星环 + 外围旋转荧光卫星光点 + 强能量光晕
+		# Lv.3：三层脉冲星环 + 外围旋转荧光卫星光点 + 能量光晕（更外侧，突出满级 3D 细节）
 		var a3: float = _time * 0.85 + float(tid) * 0.6
 		var p3: float = 0.5 + 0.5 * sin(_time * 3.2 + float(tid))
-		draw_circle(pos, 29.0 + 2.0 * p3, _with_a(bcol, 0.12 + 0.06 * p3))
-		draw_arc(pos, 28.5 + 0.8 * p3, a3, a3 + PI * 1.25, 18, _with_a(bcol.lightened(0.15), 0.72), 2.0, true)
-		draw_arc(pos, 28.5 + 0.8 * p3, a3 + PI, a3 + PI + PI * 1.25, 18, _with_a(accent, 0.55), 1.8, true)
-		draw_arc(pos, 24.0, -a3 * 1.2, -a3 * 1.2 + PI * 1.0, 14, _with_a(PALETTE.gold, 0.55 + 0.2 * p3), 1.7, true)
-		draw_arc(pos, 24.0, -a3 * 1.2 + PI, -a3 * 1.2 + PI + PI * 1.0, 14, _with_a(holo_col, 0.46), 1.5, true)
-		draw_arc(pos, 19.5, a3 * 0.8, a3 * 0.8 + PI * 0.9, 12, _with_a(bcol.lightened(0.35), 0.50), 1.4, true)
+		draw_circle(pos, 32.0 + 2.0 * p3, _with_a(bcol, 0.08 + 0.04 * p3))
+		draw_arc(pos, 31.0 + 0.8 * p3, a3, a3 + PI * 1.25, 18, _with_a(bcol.lightened(0.15), 0.52), 1.8, true)
+		draw_arc(pos, 31.0 + 0.8 * p3, a3 + PI, a3 + PI + PI * 1.25, 18, _with_a(accent, 0.40), 1.6, true)
+		draw_arc(pos, 26.5, -a3 * 1.2, -a3 * 1.2 + PI * 1.0, 14, _with_a(PALETTE.gold, 0.40 + 0.15 * p3), 1.5, true)
+		draw_arc(pos, 26.5, -a3 * 1.2 + PI, -a3 * 1.2 + PI + PI * 1.0, 14, _with_a(holo_col, 0.32), 1.3, true)
+		draw_arc(pos, 21.5, a3 * 0.8, a3 * 0.8 + PI * 0.9, 12, _with_a(bcol.lightened(0.35), 0.34), 1.2, true)
 		for i in range(4):
 			var sa3: float = a3 * 1.1 + float(i) * TAU / 4.0
-			var sp3: Vector2 = pos + Vector2(cos(sa3), sin(sa3)) * 31.5
-			draw_circle(sp3, 4.2, _with_a(bcol, 0.22))
-			draw_circle(sp3, 2.1, _with_a(bcol.lightened(0.45), 0.95))
-			draw_circle(sp3, 1.0, Color(1.0, 1.0, 1.0, 0.9))
+			var sp3: Vector2 = pos + Vector2(cos(sa3), sin(sa3)) * 35.0
+			draw_circle(sp3, 3.8, _with_a(bcol, 0.18))
+			draw_circle(sp3, 1.9, _with_a(bcol.lightened(0.45), 0.90))
+			draw_circle(sp3, 0.9, Color(1.0, 1.0, 1.0, 0.85))
 	# 被增益发光光晕（暖金呼吸节律）
 	if buffed:
-		draw_circle(pos, 23.0 + 3.0 * breath, _with_a(buff_col, 0.07 + 0.13 * breath))
-		draw_arc(pos, 24.5 + 1.6 * breath, 0.0, TAU, 28, _with_a(buff_col, 0.26 + 0.36 * breath), 2.0, true)
+		draw_circle(pos, 24.0 + 3.0 * breath, _with_a(buff_col, 0.05 + 0.10 * breath))
+		draw_arc(pos, 26.0 + 1.6 * breath, 0.0, TAU, 28, _with_a(buff_col, 0.20 + 0.28 * breath), 1.8, true)
 
 	# 升级上升光环
 	var mem: Dictionary = _tower_mem.get(tid, {})
 	var up: float = float(mem.get("up", 0.0))
+	var uk: float = clampf(up / 0.7, 0.0, 1.0)
 	if up > 0.0:
-		var uk: float = clampf(up / 0.7, 0.0, 1.0)
 		var uy: float = -22.0 * (1.0 - uk)
 		var ucol = mem.get("col", _branch_color(type_key, branch))
 		if not (ucol is Color):
 			ucol = accent
-		draw_arc(pos + Vector2(0.0, uy), 26.0 + 10.0 * (1.0 - uk), 0.0, TAU, 28, Color(1.0, 0.85, 0.40, 0.8 * uk), 2.5, true)
-		draw_arc(pos + Vector2(0.0, uy * 0.5), 20.0 + 6.0 * (1.0 - uk), 0.0, TAU, 24, _with_a(ucol, 0.7 * uk), 2.0, true)
+		draw_arc(pos + Vector2(0.0, uy), 28.0 + 10.0 * (1.0 - uk), 0.0, TAU, 28, Color(1.0, 0.85, 0.40, 0.8 * uk), 2.5, true)
+		draw_arc(pos + Vector2(0.0, uy * 0.5), 22.0 + 6.0 * (1.0 - uk), 0.0, TAU, 24, _with_a(ucol, 0.7 * uk), 2.0, true)
 
 	# 悬停提亮
 	if hovered:
-		draw_arc(pos, 27.0 + 1.5 * sin(_time * 5.0), 0.0, TAU, 32, _with_a(accent, 0.55), 1.8, true)
+		draw_arc(pos, 29.0 + 1.5 * sin(_time * 5.0), 0.0, TAU, 32, _with_a(accent, 0.50), 1.8, true)
 
-	# 主体：v8 3D 6 帧动画精灵 / 缺失时回退程序化塔身
-	var ttex: Texture2D = _tower_sheet_tex(type_key)
+	# 主体：v9 分支进化 3D 6 帧动画精灵（Lv.2/3 自动切换专属形态）/ 缺失时回退程序化塔身
+	var ttex: Texture2D = _tower_evo_tex(type_key, branch, level)
 	if ttex != null:
 		var tsize: float = V8_TOWER_SPRITE_SIZE * sc
 		var half: float = tsize * 0.5
 		var fidx: int = int(floor(_time * V8_TOWER_FPS + float(tid) * 1.37))
-		# 开火后坐力：瞬间膨胀 + 亮白增亮；树突光环加成：暖金微辉光
+		# 开火后坐力：瞬间膨胀 + 亮白增亮；树突光环加成：暖金微辉光；进化瞬间：白金过曝闪烁
 		var bright: float = 1.0 + 0.55 * fire
 		var mod_col := Color(bright, bright, bright, 1.0)
 		if buffed:
 			mod_col = mod_col.lerp(Color(1.25, 1.12, 0.86, 1.0), 0.18 + 0.10 * breath)
+		if uk > 0.0:
+			var white_k: float = pow(uk, 1.6) * 0.62
+			mod_col = mod_col.lerp(Color(1.9, 1.82, 1.55, 1.0), white_k)
 		Data.UI_THEME.draw_sheet_frame(self, ttex, Rect2(pos.x - half, pos.y - half, tsize, tsize), fidx, mod_col)
 	else:
 		_set_local(pos, 0.0, Vector2(sc, sc))
 		_draw_tower_body(type_key, branch, level, aim, base_col, accent, fire, phase, 1.0)
 		_reset_local()
+	# v9：进化瞬间高能白金闪烁脉冲（覆盖在 3D 精灵之上，强化 Lv.1→2→3 变身爽感）
+	if up > 0.0:
+		var wg := Color(1.0, 0.95, 0.80)
+		var fl_in: float = pow(uk, 2.0)
+		draw_circle(pos, 30.0 + 16.0 * (1.0 - uk), _with_a(wg, 0.28 * fl_in))
+		draw_circle(pos, 21.0 + 9.0 * (1.0 - uk), Color(1.0, 1.0, 1.0, 0.34 * fl_in))
+		draw_arc(pos, 30.0 + 16.0 * (1.0 - uk), 0.0, TAU, 36, _with_a(wg, 0.85 * fl_in), 3.0, true)
+		draw_arc(pos, 20.0 + 24.0 * (1.0 - uk), 0.0, TAU, 28, Color(1.0, 1.0, 1.0, 0.55 * fl_in), 2.0, true)
+		for i in range(4):
+			var fa2: float = float(i) * PI * 0.25 + PI * 0.25
+			var fdv := Vector2(cos(fa2), sin(fa2))
+			var flen: float = (28.0 + 16.0 * (1.0 - uk)) * fl_in
+			draw_line(pos - fdv * flen, pos + fdv * flen, _with_a(wg, 0.55 * fl_in), 2.0, true)
 	# 瞄准发射口能量光点（非光环塔，清晰指示朝向）
 	if str(td.get("shape", "")) != "aura":
 		var adir := Vector2(cos(aim), sin(aim))
@@ -2567,13 +2591,6 @@ func _draw_one_tower(info: Dictionary) -> void:
 		draw_circle(mp, 4.2 + 2.8 * fire, _with_a(mcol, 0.24 + 0.28 * fire))
 		draw_circle(mp, 2.0 + 1.2 * fire, Color(1.0, 1.0, 1.0, 0.78))
 		draw_arc(mp, 5.2 + 3.0 * fire, aim - 0.9, aim + 0.9, 8, _with_a(mcol, 0.55), 1.3, true)
-
-	# 等级外环（2 级起，3 级双环）
-	if level >= 2:
-		draw_arc(pos, 27.5 * lv_scale, 0.0, TAU, 36, Color(accent.r, accent.g, accent.b, 0.22 + 0.10 * float(level - 2)), 1.6, true)
-		if level >= 3:
-			draw_arc(pos, 30.5, _time * 0.7, _time * 0.7 + PI * 0.7, 12, _with_a(bcol, 0.65), 2.0, true)
-			draw_arc(pos, 30.5, _time * 0.7 + PI, _time * 0.7 + PI * 1.7, 12, _with_a(bcol, 0.65), 2.0, true)
 
 	# 等级星点（塔下方）
 	var py: float = pos.y + 25.0
@@ -4491,6 +4508,7 @@ func _preview_capsule_pending(state: String) -> bool:
 
 func _draw_preview(state: String) -> void:
 	_preview_capsule_drawn = false
+	_preview_ghost_used_tex = false
 	if state != "ready" and state != "fighting":
 		return
 	if game == null or bool(game.get("paused")):
@@ -4610,12 +4628,34 @@ func _draw_preview(state: String) -> void:
 	if not removing:
 		# 射程圈
 		_draw_range(ctr, float(td.get("range", 100.0)), col, 0.06 if ok else 0.045, true)
-		# 塔幽灵
+		# 塔幽灵（v9：与落地一致的 3D 精灵；缺图/强制回退时才回退程序化塔身）
 		var bob: float = 1.0 + 0.03 * sin(_time * 5.0)
 		var ghost_aim: float = -PI * 0.5 + 0.28 * sin(_time * 2.0)
-		draw_set_transform(ctr - _shake, 0.0, Vector2(bob, bob))
-		_draw_tower_body(build_type, "", 1, ghost_aim, col, accent, 0.0, _time * 1.7, 0.68)
-		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+		var gtex: Texture2D = _tower_evo_tex(build_type, "", 1)
+		if gtex != null:
+			_preview_ghost_used_tex = true
+			# 清晰幽灵态染色：可放=半透明原色 / 缺金=琥珀金 / 禁放=警示红
+			var gmod := Color(1.05, 1.08, 1.15, 0.72)
+			if reason == "gold":
+				gmod = Color(1.12, 0.90, 0.48, 0.62)
+			elif not ok:
+				gmod = Color(1.15, 0.48, 0.50, 0.58)
+			# 脚下淡淡的 Lv.1 旋转全息预览环
+			var ring_r: float = 23.5 + 0.8 * sin(_time * 3.0)
+			var ra0: float = _time * 0.9
+			draw_arc(ctr, ring_r, ra0, ra0 + PI * 1.4, 18, _with_a(accent, 0.34), 1.6, true)
+			draw_arc(ctr, ring_r, ra0 + PI, ra0 + PI + PI * 0.7, 10, _with_a(col, 0.20), 1.2, true)
+			for i in range(4):
+				var ga: float = ra0 + float(i) * PI * 0.5
+				draw_circle(ctr + Vector2(cos(ga), sin(ga)) * ring_r, 1.5, _with_a(accent, 0.48))
+			var gsize: float = V8_TOWER_SPRITE_SIZE * bob
+			var ghalf: float = gsize * 0.5
+			var gfidx: int = int(floor(_time * V8_TOWER_FPS))
+			Data.UI_THEME.draw_sheet_frame(self, gtex, Rect2(ctr.x - ghalf, ctr.y - ghalf, gsize, gsize), gfidx, gmod)
+		else:
+			draw_set_transform(ctr - _shake, 0.0, Vector2(bob, bob))
+			_draw_tower_body(build_type, "", 1, ghost_aim, col, accent, 0.0, _time * 1.7, 0.68)
+			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 		# 状态徽标 / 原因标签
 		var bx: float = clampf(ctr.x, 44.0, VIEW_W - 44.0)
 		var by: float = cr.position.y - 10.0

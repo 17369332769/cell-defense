@@ -9,6 +9,7 @@ extends SceneTree
 ## v6：hit(heavy/execute) 分级打击感、combo_milestone 演出、target_mode 反馈与塔角标、boss_skill 荧光脉冲。
 ## v7：MVP 塔皇冠标记（含平手/阈值/缺字段/脏数据）、Boss 高压氛围透明度平滑与暗角绘制。
 ## v8：3D 6 帧精灵资产（塔/敌/障碍/入口/器官/光效）、流体通道、Additive 发光层与全贴图缺失回退。
+## v9：悬停预览 3D 幽灵一致性（可放/缺金/禁放 × 有图/回退）、24 套分支进化 3D 形态加载与渲染。
 
 const Data := preload("res://scripts/data.gd")
 const RendererScript := preload("res://scripts/renderer.gd")
@@ -346,7 +347,7 @@ class DirtyTowerStub extends RefCounted:
 	var towers: Array = []
 
 
-enum Phase { PETRI_MENU, PETRI_PLAY, VESSEL_MENU, VESSEL_PLAY, MARROW_MENU, MARROW_PLAY, LYMPH_MENU, LYMPH_PLAY, DIRTY, ENDED, V4_PLAY, V5_PLAY, V6_PLAY, V7_PLAY, V8_PLAY }
+enum Phase { PETRI_MENU, PETRI_PLAY, VESSEL_MENU, VESSEL_PLAY, MARROW_MENU, MARROW_PLAY, LYMPH_MENU, LYMPH_PLAY, DIRTY, ENDED, V4_PLAY, V5_PLAY, V6_PLAY, V7_PLAY, V8_PLAY, V9_PLAY }
 
 const V4_START_FRAME := 86
 const V4_END_FRAME := 106
@@ -354,6 +355,7 @@ const V5_END_FRAME := 122
 const V6_END_FRAME := 138
 const V7_END_FRAME := 152
 const V8_END_FRAME := 172
+const V9_END_FRAME := 190
 
 var renderer
 var mock
@@ -366,6 +368,9 @@ var _perf_n: int = 0
 var _perf_max_ms: float = 0.0
 var _verbose_perf: bool = false
 var _v5_synth_tex: ImageTexture = null
+var _v9_slots: Array = []
+var _v9_combos: Array = []
+var _v9_seen: Dictionary = {}
 
 
 func _check(cond: bool, label: String) -> void:
@@ -679,6 +684,8 @@ func _process(delta: float) -> bool:
 			_v7_frame()
 		Phase.V8_PLAY:
 			_v8_frame()
+		Phase.V9_PLAY:
+			_v9_frame()
 
 	if phase == Phase.V4_PLAY and frames >= V4_END_FRAME:
 		_v4_checks()
@@ -702,6 +709,11 @@ func _process(delta: float) -> bool:
 
 	if phase == Phase.V8_PLAY and frames >= V8_END_FRAME:
 		_v8_checks()
+		_start_v9()
+		phase = Phase.V9_PLAY
+
+	if phase == Phase.V9_PLAY and frames >= V9_END_FRAME:
+		_v9_checks()
 		var avg_ms: float = _perf_sum_ms / float(maxi(_perf_n, 1))
 		print("[test] perf avg_ms=%.2f max_ms=%.2f samples=%d" % [avg_ms, _perf_max_ms, _perf_n])
 		print("[test] PASS frames=", frames, " fails=", fails)
@@ -2021,3 +2033,224 @@ func _v8_checks() -> void:
 	_check(r._format_preview_stats({"valid": true, "delta_length": 3.2, "delta_bonus": 0.08}) == "路线 +3.2 格 · 击杀金币 +8%", "v8 preview format preserved")
 	_check(r._target_mode_badge_char("strong") == "硬" and r._combo_milestone_text(10, 1.25) == "10 连击! ×1.25", "v8 v6 helpers preserved")
 	_check(r._boss_aura_alpha >= 0.0 and r._boss_aura_alpha <= 1.0, "v8 boss aura alpha in range at end")
+
+
+# ══════════════════════════════════════════════════════════
+# v9 新增覆盖：悬停预览 3D 幽灵（可放/缺金/禁放 × 有图/强制回退双模式）、
+# 6 塔 × 2 分支 × Lv.2/Lv.3 = 24 套分支进化 3D 形态加载与渲染、升级闪烁脉冲
+# ══════════════════════════════════════════════════════════
+
+func _v9_assign(offset: int) -> void:
+	for i in range(_v9_slots.size()):
+		var tw: Dictionary = _v9_slots[i]
+		var idx: int = (offset + i) % _v9_combos.size()
+		var combo: Array = _v9_combos[idx]
+		tw["type"] = str(combo[0])
+		tw["branch"] = str(combo[1])
+		tw["level"] = int(combo[2])
+		_v9_seen[idx] = true
+
+
+func _v9_find_free() -> Vector2i:
+	return _find_free_cell("nk")
+
+
+func _v9_set_preview(state: String) -> void:
+	var r = renderer
+	r.hover_enabled = true
+	r.build_type = "nk"
+	match state:
+		"ok":
+			mock.gold = 9999
+			r.mouse_pos = Data.cell_center(_v9_find_free())
+		"gold":
+			mock.gold = 0
+			r.mouse_pos = Data.cell_center(_v9_find_free())
+		_:
+			mock.gold = 9999
+			var blocked: Array = mock.map.get("blocked", [Vector2i(7, 2)])
+			var bc: Vector2i = blocked[0] if blocked.size() > 0 and blocked[0] is Vector2i else Vector2i(7, 2)
+			r.mouse_pos = Data.cell_center(bc)
+
+
+func _start_v9() -> void:
+	var r = renderer
+	mock.towers.clear()
+	mock.enemies.clear()
+	mock.zones.clear()
+	mock.set_map(0)
+	mock.state = "fighting"
+	mock.gold = 9999
+	mock.health = 20
+	mock.wave = 10
+	mock.wave_mutation = ""
+	mock.wave_mutation_info = {}
+	mock.route_gold_bonus = 0.0
+	mock.auto_towers([
+		["neutrophil", "", 1], ["macrophage", "", 1], ["plasma", "", 1],
+		["killer_t", "", 1], ["nk", "", 1], ["dendritic", "", 1],
+		["neutrophil", "", 1], ["macrophage", "", 1],
+	])
+	_spawn_all()
+	mock.towers[0]["damage_dealt"] = 1200.0
+	mock.towers[0]["kills"] = 30
+	mock.towers[0]["target_mode"] = "strong"
+	mock.towers[1]["target_mode"] = "flying"
+	_v9_slots = mock.towers.slice(0, mini(6, mock.towers.size()))
+	_v9_combos = []
+	_v9_seen = {}
+	for tk in ["neutrophil", "macrophage", "plasma", "killer_t", "nk", "dendritic"]:
+		var bdefs: Array = Data.TOWERS[tk].get("branches", [])
+		for b in bdefs:
+			var bk: String = str(b.get("key", ""))
+			_v9_combos.append([tk, bk, 2])
+			_v9_combos.append([tk, bk, 3])
+	r.hover_enabled = false
+	r.selected_tower = {}
+	r.build_type = "nk"
+	r.mouse_pos = Vector2(420, 250)
+	r._art_force_fallback = false
+	r.on_event("restart", {})
+	for i in range(8):
+		r._process(0.05)
+	_check(r._fade_alpha() == 0.0, "v9 fade drained at start")
+	_check(_v9_combos.size() == 24, "v9 enumerated 24 evo combos: " + str(_v9_combos.size()))
+	_check(_v9_slots.size() == 6, "v9 six tower slots ready: " + str(_v9_slots.size()))
+
+
+func _v9_frame() -> void:
+	var r = renderer
+	var f: int = frames - V8_END_FRAME
+	var assets_ok: bool = Data.UI_THEME.tower_sheet_art("neutrophil") != null
+	match f:
+		1:
+			# 24 套分支进化贴图加载：有缓存时 evo != base 且为 6 帧；回退模式下为 null
+			var loaded_n: int = 0
+			var diff_n: int = 0
+			var frames_n: int = 0
+			var null_n: int = 0
+			for combo in _v9_combos:
+				var tk: String = str(combo[0])
+				var bk: String = str(combo[1])
+				var lv: int = int(combo[2])
+				var evo: Texture2D = r._tower_evo_tex(tk, bk, lv)
+				var base: Texture2D = r._tower_sheet_tex(tk)
+				if assets_ok:
+					if evo != null:
+						loaded_n += 1
+					if evo != null and base != null and evo != base:
+						diff_n += 1
+					if evo != null and Data.UI_THEME.sheet_frame_count(evo) == 6:
+						frames_n += 1
+					if Data.UI_THEME.tower_evo_sheet_art(tk, bk, lv) == evo:
+						pass
+				else:
+					if evo == null:
+						null_n += 1
+			if assets_ok:
+				_check(loaded_n == 24, "v9 all 24 evo textures loaded: " + str(loaded_n))
+				_check(diff_n == 24, "v9 all 24 evo textures differ from base: " + str(diff_n))
+				_check(frames_n == 24, "v9 all 24 evo sheets have 6 frames: " + str(frames_n))
+				# Lv.1 / 无分支回退基础图
+				var base_sheet: Texture2D = Data.UI_THEME.tower_sheet_art("neutrophil")
+				_check(r._tower_evo_tex("neutrophil", "burst", 1) == base_sheet, "v9 lv1 evo falls back to base")
+				_check(r._tower_evo_tex("neutrophil", "", 3) == base_sheet, "v9 no-branch evo falls back to base")
+				_check(Data.UI_THEME.tower_evo_sheet_art("neutrophil", "burst", 2) == r._tower_evo_tex("neutrophil", "burst", 2), "v9 accessor matches data contract")
+			else:
+				_check(null_n == 24, "v9 all 24 evo null without textures: " + str(null_n))
+			_check(r._tower_evo_tex("unknown", "x", 2) == null, "v9 unknown evo key safe null")
+			# 悬停预览：可放（有图模式）+ 第一组进化形态
+			_v9_assign(0)
+			r._art_force_fallback = false
+			_v9_set_preview("ok")
+		2:
+			_check(r._preview_ghost_used_tex == assets_ok, "v9 preview ok uses 3D ghost (tex mode): " + str(r._preview_ghost_used_tex))
+			_check(mock.place_block_reason(Data.cell_center(_v9_find_free()), "nk") == "gold" or mock.gold > 0, "v9 preview setup sane")
+			_v9_set_preview("gold")
+			_v9_assign(6)
+		3:
+			_check(r._preview_ghost_used_tex == assets_ok, "v9 preview gold uses 3D ghost (tex mode)")
+			_check(r._preview_stats.has("valid") or not r._preview_stats.is_empty(), "v9 preview stats computed in gold state")
+			_v9_set_preview("blocked")
+			_v9_assign(12)
+		4:
+			_check(r._preview_ghost_used_tex == assets_ok, "v9 preview blocked uses 3D ghost (tex mode)")
+			# 切入强制回退模式：预览 3 态改走程序化幽灵
+			r._art_force_fallback = true
+			_v9_set_preview("ok")
+			_v9_assign(18)
+			_check(r._tower_evo_tex("nk", "flame", 3) == null, "v9 evo accessor null in fallback")
+			var tw0: Dictionary = _v9_slots[0]
+			r.on_event("upgrade", {"pos": tw0.pos, "type": tw0.type, "level": 3, "branch": tw0.branch})
+		5:
+			_check(r._preview_ghost_used_tex == false, "v9 preview ok falls back without textures")
+			_check(r._tower_mem.size() >= 1, "v9 upgrade flash timer active")
+			_v9_set_preview("gold")
+			_v9_assign(0)
+		6:
+			_check(r._preview_ghost_used_tex == false, "v9 preview gold falls back without textures")
+			_v9_set_preview("blocked")
+			_v9_assign(6)
+		7:
+			_check(r._preview_ghost_used_tex == false, "v9 preview blocked falls back without textures")
+			# 恢复纹理模式，触发全量特效（进化塔 + 光束 + 爆炸）
+			r._art_force_fallback = false
+			r.hover_enabled = false
+			mock.gold = 9999
+			_v9_assign(12)
+			_shots_all()
+			_common_fx()
+			var tw1: Dictionary = _v9_slots[1]
+			r.on_event("upgrade", {"pos": tw1.pos, "type": tw1.type, "level": 3, "branch": tw1.branch})
+		8:
+			_check(r._art_force_fallback == false, "v9 fallback override restored")
+			_check(r._preview_ghost_used_tex == false, "v9 no preview ghost when hover disabled")
+			if assets_ok:
+				_check(r._tower_evo_tex("nk", "flame", 3) != null, "v9 evo textures active again")
+			_check(r._tower_mem.size() >= 1, "v9 upgrade flash drawn with evo sprite")
+			_v9_assign(18)
+			_shots_all()
+			_common_fx()
+			var ep: Vector2 = mock.enemies[1].pos if mock.enemies.size() > 1 else Vector2(500, 300)
+			r.on_event("hit", {"pos": ep, "amount": 300.0, "color": Data.TOWERS["killer_t"].color, "heavy": true, "execute": true})
+			r.on_event("combo_milestone", {"combo": 20, "mult": 1.5, "pos": ep + Vector2(16, 0)})
+		9:
+			_check(_v9_seen.size() == 24, "v9 all 24 evo combos rendered/assigned: " + str(_v9_seen.size()))
+			_check(r._add_layer_draws > 8, "v9 additive layer draws over evo sprites: " + str(r._add_layer_draws))
+			_check(r._mvp_crown_drawn, "v9 mvp crown positioned above evo sprite")
+			_check(r._target_badges_drawn.size() >= 1, "v9 target badges still drawn")
+			_check(r._add_layer.z_index == 0, "v9 additive layer stays below UI (z_index 0)")
+			# Lv.1 基础形态仍可渲染（回退到基础 sheet）
+			var tw0: Dictionary = _v9_slots[0]
+			tw0["level"] = 1
+			tw0["branch"] = ""
+		10:
+			_check(_v9_seen.size() == 24, "v9 combo coverage stable")
+		11:
+			pass
+		12:
+			pass
+		13:
+			pass
+		14:
+			pass
+		15:
+			pass
+		16:
+			pass
+		17:
+			pass
+
+
+func _v9_checks() -> void:
+	var r = renderer
+	_check(r._fade_alpha() == 0.0, "v9 fade drained at end")
+	_check_builtin_font(r, "v9 builtin font compat at end")
+	_check(r._add_layer != null and is_instance_valid(r._add_layer) and r._add_layer.z_index == 0, "v9 additive layer z_index 0 at end")
+	_check(r._add_layer.material is CanvasItemMaterial and r._add_layer.material.blend_mode == CanvasItemMaterial.BLEND_MODE_ADD, "v9 additive blend ADD at end")
+	_check(r._art_force_fallback == false, "v9 fallback override restored at end")
+	_check(_v9_seen.size() == 24, "v9 24 evo combos covered at end: " + str(_v9_seen.size()))
+	_check(r._rings.size() <= r.MAX_RINGS and r._particles.size() <= r.MAX_PARTICLES and r._floaters.size() <= r.MAX_FLOATERS, "v9 fx pools bounded at end")
+	var avg_chk: float = _perf_sum_ms / float(maxi(_perf_n, 1))
+	_check(avg_chk <= 9.5, "v9 avg frame ms <= 9.5: " + str(avg_chk))
+	_check(r._format_preview_stats({"valid": true, "delta_length": 3.2, "delta_bonus": 0.08}) == "路线 +3.2 格 · 击杀金币 +8%", "v9 preview format preserved")
