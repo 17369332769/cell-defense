@@ -7,6 +7,7 @@ extends SceneTree
 ## 飞行敌人 aerosol/phage、灼烧/护盾/减速/中毒/易伤/狂暴、cone 扇形特效、
 ## 全部旧事件、boss_spawn/enrage/首领击破、预览各 reason、脏数据、game=null。
 ## v6：hit(heavy/execute) 分级打击感、combo_milestone 演出、target_mode 反馈与塔角标、boss_skill 荧光脉冲。
+## v7：MVP 塔皇冠标记（含平手/阈值/缺字段/脏数据）、Boss 高压氛围透明度平滑与暗角绘制。
 
 const Data := preload("res://scripts/data.gd")
 const RendererScript := preload("res://scripts/renderer.gd")
@@ -331,12 +332,26 @@ class MockGame extends RefCounted:
 				z.ttl = maxf(0.0, float(z.ttl) - dt)
 
 
-enum Phase { PETRI_MENU, PETRI_PLAY, VESSEL_MENU, VESSEL_PLAY, MARROW_MENU, MARROW_PLAY, LYMPH_MENU, LYMPH_PLAY, DIRTY, ENDED, V4_PLAY, V5_PLAY, V6_PLAY }
+class BossAliveStub extends RefCounted:
+	var state: String = "fighting"
+	var call_count: int = 0
+	var result: bool = true
+	func has_boss_alive() -> bool:
+		call_count += 1
+		return result
+
+
+class DirtyTowerStub extends RefCounted:
+	var towers: Array = []
+
+
+enum Phase { PETRI_MENU, PETRI_PLAY, VESSEL_MENU, VESSEL_PLAY, MARROW_MENU, MARROW_PLAY, LYMPH_MENU, LYMPH_PLAY, DIRTY, ENDED, V4_PLAY, V5_PLAY, V6_PLAY, V7_PLAY }
 
 const V4_START_FRAME := 86
 const V4_END_FRAME := 106
 const V5_END_FRAME := 122
 const V6_END_FRAME := 138
+const V7_END_FRAME := 152
 
 var renderer
 var mock
@@ -658,6 +673,8 @@ func _process(delta: float) -> bool:
 			_v5_frame()
 		Phase.V6_PLAY:
 			_v6_frame()
+		Phase.V7_PLAY:
+			_v7_frame()
 
 	if phase == Phase.V4_PLAY and frames >= V4_END_FRAME:
 		_v4_checks()
@@ -671,6 +688,11 @@ func _process(delta: float) -> bool:
 
 	if phase == Phase.V6_PLAY and frames >= V6_END_FRAME:
 		_v6_checks()
+		_start_v7()
+		phase = Phase.V7_PLAY
+
+	if phase == Phase.V7_PLAY and frames >= V7_END_FRAME:
+		_v7_checks()
 		var avg_ms: float = _perf_sum_ms / float(maxi(_perf_n, 1))
 		print("[test] perf avg_ms=%.2f max_ms=%.2f samples=%d" % [avg_ms, _perf_max_ms, _perf_n])
 		print("[test] PASS frames=", frames, " fails=", fails)
@@ -1601,3 +1623,192 @@ func _v6_checks() -> void:
 	# 旧契约/字段保持
 	_check(r._format_preview_stats({"valid": true, "delta_length": 3.2, "delta_bonus": 0.08}) == "路线 +3.2 格 · 击杀金币 +8%", "v6 preview format unchanged")
 	_check(Data.TARGET_PRIORITIES.size() == 4 and Data.target_priority_name("weak") == "残血", "v6 target priority data intact")
+
+
+# ══════════════════════════════════════════════════════════
+# v7 新增覆盖：战场 MVP 塔皇冠标记（阈值/平手/缺字段/脏数据/避让角标）、
+# Boss 高压氛围透明度平滑（has_boss_alive 优先 + enemies 回退）与暗角透明度上限
+# ══════════════════════════════════════════════════════════
+
+func _v7_badge_dist_ok(r, t: Dictionary) -> bool:
+	# 皇冠中心与右下角索敌角标中心 (pos + (12, 12), 半径 7.5) 之间留出足够间距
+	var badge_c: Vector2 = t.pos + Vector2(12.0, 12.0)
+	return r._mvp_crown_pos.distance_to(badge_c) > 7.5 + 6.0
+
+
+func _start_v7() -> void:
+	var r = renderer
+	mock.towers.clear()
+	mock.enemies.clear()
+	mock.zones.clear()
+	mock.set_map(0)
+	mock.state = "fighting"
+	mock.gold = 999
+	mock.health = 18
+	mock.wave = 8
+	mock.wave_mutation = ""
+	mock.wave_mutation_info = {}
+	mock.route_gold_bonus = 0.0
+	mock.auto_towers(_showcase_want(0))
+	var t_pool: Dictionary = _tower_by_branch("macrophage", "pool")
+	t_pool["damage_dealt"] = 420.0
+	t_pool["kills"] = 2
+	var t_storm: Dictionary = _tower_by_branch("plasma", "storm")
+	t_storm["target_mode"] = "flying"
+	t_storm["damage_dealt"] = 260.0
+	t_storm["kills"] = 4
+	var t_laser: Dictionary = _tower_by_branch("neutrophil", "laser")
+	t_laser["target_mode"] = "strong"
+	t_laser["damage_dealt"] = 260.0
+	t_laser["kills"] = 7
+	# 光环塔伤害遥遥领先也不得当选
+	var t_dend: Dictionary = _tower_by_branch("dendritic", "empower")
+	t_dend["damage_dealt"] = 99999.0
+	t_dend["kills"] = 999
+	# neutrophil/burst 不写 damage_dealt，验证缺字段安全回退 0.0
+	r.hover_enabled = false
+	r.selected_tower = {}
+	r.build_type = "nk"
+	r.mouse_pos = Vector2(420, 250)
+	r.on_event("restart", {})
+	for i in range(8):
+		r._process(0.05)
+	_check(r._fade_alpha() == 0.0, "v7 fade drained at start")
+	_check(r._boss_aura_alpha == 0.0, "v7 boss aura starts at 0")
+
+
+func _v7_frame() -> void:
+	var r = renderer
+	var f: int = frames - V6_END_FRAME
+	var t_pool: Dictionary = _tower_by_branch("macrophage", "pool")
+	var t_storm: Dictionary = _tower_by_branch("plasma", "storm")
+	var t_laser: Dictionary = _tower_by_branch("neutrophil", "laser")
+	var t_dend: Dictionary = _tower_by_branch("dendritic", "empower")
+	match f:
+		1:
+			# 伤害最高且非光环：pool（420）当选；光环塔 dend（99999）被排除
+			_check(r._mvp_tower_id == int(t_pool.id), "v7 mvp highest non-aura tower: " + str(r._mvp_tower_id))
+			_check(r._mvp_crown_drawn, "v7 mvp crown drawn")
+			_check(absf(r._mvp_crown_pos.x - float(t_pool.pos.x)) < 0.01, "v7 crown x centered on tower")
+			_check(r._mvp_crown_pos.y >= float(t_pool.pos.y) - 23.5 and r._mvp_crown_pos.y <= float(t_pool.pos.y) - 18.5, "v7 crown floats above tower top")
+			_check(r._mvp_tower_id != int(t_dend.id), "v7 aura tower excluded from mvp")
+			_check(r._find_mvp_tower().get("id", -1) == int(t_pool.id), "v7 find_mvp_tower returns pool")
+			_check(r._boss_aura_alpha == 0.0 and not r._boss_aura_drawn, "v7 no boss aura when no boss")
+			# 平手：storm 伤害追平 pool，但 kills 9 > 2
+			t_storm["damage_dealt"] = 420.0
+			t_storm["kills"] = 9
+		2:
+			_check(r._mvp_tower_id == int(t_storm.id), "v7 tie-break by higher kills: " + str(r._mvp_tower_id))
+			_check(r._target_badges_drawn.has("flying"), "v7 flying badge still drawn on mvp tower")
+			_check(_v7_badge_dist_ok(r, t_storm), "v7 crown avoids bottom-right target badge")
+			# 平手：laser 伤害与 kills 均追平 storm，id 更小者胜
+			t_laser["damage_dealt"] = 420.0
+			t_laser["kills"] = 9
+		3:
+			_check(r._mvp_tower_id == int(t_laser.id), "v7 tie-break by smaller id: " + str(r._mvp_tower_id))
+			_check(r._target_badges_drawn.has("strong"), "v7 strong badge still drawn on mvp tower")
+			_check(_v7_badge_dist_ok(r, t_laser), "v7 crown avoids badge on second mvp tower")
+			# 全部低于阈值 100 → 不选 MVP、不报错
+			t_laser["damage_dealt"] = 99.9
+			t_pool["damage_dealt"] = 99.9
+			t_storm["damage_dealt"] = 99.9
+		4:
+			_check(r._mvp_tower_id == -1 and not r._mvp_crown_drawn, "v7 no mvp when all below 100")
+			# 阈值边界：恰好 100.0 应入选
+			t_pool["damage_dealt"] = 100.0
+		5:
+			_check(r._mvp_tower_id == int(t_pool.id) and r._mvp_crown_drawn, "v7 damage exactly 100 qualifies")
+			# 脏数据：非字典条目、空字典、光环塔、null/字符串数值（用最小桩避免污染 MockGame）
+			var saved_game = r.game
+			var stub := DirtyTowerStub.new()
+			stub.towers = [
+				"not_a_tower", {},
+				{"id": 77777, "type": "dendritic", "damage_dealt": 8888.0, "kills": 88},
+				{"id": 5, "type": "neutrophil", "damage_dealt": null, "kills": 1},
+				{"id": 6, "type": "plasma", "damage_dealt": 150.0, "kills": 2, "pos": Vector2(100.0, 100.0)},
+			]
+			r.game = stub
+			_check(r._find_mvp_tower().get("id", -1) == 6, "v7 dirty tower entries handled safely")
+			_check(r._as_num_float(null, 0.0) == 0.0 and r._as_num_int("x", 0) == 0, "v7 defensive numeric readers")
+			r.game = saved_game
+		6:
+			_check(r._mvp_tower_id == int(t_pool.id) and r._mvp_crown_drawn, "v7 dirty tower data keeps mvp after restore")
+			_check(r._find_mvp_tower().get("id", -1) == int(t_pool.id), "v7 mvp stable before boss phase")
+			t_pool["damage_dealt"] = 0.0
+			# 放入存活 Boss：alpha 应按 1/0.6s 平滑上升
+			mock.enemies.clear()
+			mock.add_enemy("boss", 5, {"hp": 500.0})
+			_check(r._is_boss_alive(), "v7 boss alive via enemies fallback")
+			for i in range(4):
+				r._process(0.05)
+			_check(r._boss_aura_alpha > 0.30 and r._boss_aura_alpha < 0.42, "v7 boss aura rises smoothly toward 1.0: " + str(r._boss_aura_alpha))
+		7:
+			_check(r._mvp_tower_id == -1 and not r._mvp_crown_drawn, "v7 no mvp after damage cleared")
+			_check(r._boss_aura_drawn, "v7 boss aura edges drawn")
+			_check(r._boss_aura_draw_alpha > 0.0 and r._boss_aura_draw_alpha <= r.BOSS_AURA_MAX_ALPHA * r._boss_aura_alpha + 0.0001, "v7 boss aura draw alpha capped: " + str(r._boss_aura_draw_alpha))
+			for i in range(12):
+				r._process(0.05)
+			_check(r._boss_aura_alpha >= 0.999, "v7 boss aura reaches 1.0 in ~0.6s: " + str(r._boss_aura_alpha))
+		8:
+			_check(r._boss_aura_alpha >= 0.999, "v7 boss aura holds at 1.0 while boss alive")
+			_check(r._boss_aura_draw_alpha > 0.0 and r._boss_aura_draw_alpha <= r.BOSS_AURA_MAX_ALPHA + 0.0001, "v7 boss aura peak alpha <= 0.13")
+			# 移除 Boss：应按 1/0.9s 平滑淡出，不瞬灭
+			mock.enemies.clear()
+			_check(not r._is_boss_alive(), "v7 boss removed detected")
+			for i in range(9):
+				r._process(0.05)
+			_check(r._boss_aura_alpha > 0.38 and r._boss_aura_alpha < 0.62, "v7 boss aura fades smoothly: " + str(r._boss_aura_alpha))
+		9:
+			_check(r._boss_aura_alpha > 0.0 and r._boss_aura_alpha < 1.0, "v7 boss aura still fading across frames")
+			for i in range(10):
+				r._process(0.05)
+			_check(r._boss_aura_alpha == 0.0, "v7 boss aura fades to 0")
+		10:
+			_check(r._boss_aura_alpha == 0.0 and not r._boss_aura_drawn, "v7 boss aura stops drawing at 0")
+			# hp=0 的 Boss 不算存活
+			mock.enemies.clear()
+			var dead_boss: Dictionary = mock.add_enemy("boss", 5, {"hp": 0.0})
+			_check(str(dead_boss.get("kind", "")) == "boss" and not r._is_boss_alive(), "v7 dead boss (hp 0) not alive")
+			for i in range(4):
+				r._process(0.05)
+			_check(r._boss_aura_alpha == 0.0, "v7 dead boss keeps aura at 0")
+			# 非战斗状态不算存活
+			dead_boss["hp"] = 120.0
+			mock.state = "menu"
+			_check(not r._is_boss_alive(), "v7 menu state not boss-alive")
+			for i in range(4):
+				r._process(0.05)
+			_check(r._boss_aura_alpha == 0.0, "v7 non-fighting keeps aura at 0")
+			mock.state = "fighting"
+			mock.enemies.clear()
+		11:
+			# has_boss_alive() 优先路径（通过最小桩对象验证）
+			var saved_game = r.game
+			var stub := BossAliveStub.new()
+			r.game = stub
+			_check(r._is_boss_alive() and stub.call_count == 1, "v7 has_boss_alive preferred when present")
+			stub.result = false
+			_check(not r._is_boss_alive() and stub.call_count == 2, "v7 has_boss_alive false respected")
+			stub.state = "menu"
+			stub.result = true
+			_check(not r._is_boss_alive(), "v7 has_boss_alive ignored outside fighting")
+			r.game = saved_game
+			_check(r._is_boss_alive() == false, "v7 game restored without boss")
+		12:
+			pass
+		13:
+			pass
+		14:
+			pass
+
+
+func _v7_checks() -> void:
+	var r = renderer
+	_check(r._fade_alpha() == 0.0, "v7 fade drained at end")
+	_check_builtin_font(r, "v7 builtin font compat at end")
+	_check(r._boss_aura_alpha == 0.0 and not r._boss_aura_drawn, "v7 boss aura idle at end")
+	_check(r._mvp_crown_drawn == false and r._mvp_tower_id == -1, "v7 mvp idle at end")
+	_check(r._rings.size() <= r.MAX_RINGS and r._particles.size() <= r.MAX_PARTICLES and r._floaters.size() <= r.MAX_FLOATERS, "v7 fx pools bounded at end")
+	# v5/v6 既有契约保持
+	_check(r._format_preview_stats({"valid": true, "delta_length": 3.2, "delta_bonus": 0.08}) == "路线 +3.2 格 · 击杀金币 +8%", "v7 preview format preserved")
+	_check(r._target_mode_badge_char("flying") == "空" and r._combo_milestone_text(10, 1.25) == "10 连击! ×1.25", "v7 v6 helpers preserved")

@@ -106,6 +106,22 @@ const BOSS_PULSE_RADIUS := 520.0
 const TARGET_BADGE_RADIUS := 7.5
 var _target_badges_drawn: Array = []   # 本帧实际绘制的索敌角标 mode 列表（测试/调试用）
 
+# v7：战场 MVP 皇冠标记 / Boss 高压战场氛围联动
+const MVP_CROWN_MIN_DAMAGE := 100.0
+const MVP_CROWN_OFFSET_Y := -20.5
+const BOSS_AURA_IN_TIME := 0.6
+const BOSS_AURA_OUT_TIME := 0.9
+const BOSS_AURA_MAX_ALPHA := 0.13
+const BOSS_AURA_PULSE_PERIOD := 2.2
+const BOSS_AURA_BAND_LAYERS := 6
+const BOSS_AURA_BAND_WIDTH := 14.0
+var _boss_aura_alpha: float = 0.0
+var _mvp_tower_id: int = -1                 # 本帧选中的 MVP 塔 id（-1 = 未选出；测试/调试用）
+var _mvp_crown_drawn: bool = false          # 本帧是否绘制了皇冠
+var _mvp_crown_pos: Vector2 = Vector2.ZERO  # 本帧皇冠绘制中心
+var _boss_aura_drawn: bool = false          # 本帧是否绘制了 Boss 警报暗角
+var _boss_aura_draw_alpha: float = 0.0      # 本帧 Boss 警报暗角峰值透明度
+
 
 func _ready() -> void:
 	_ensure_init()
@@ -356,7 +372,104 @@ func _process(delta: float) -> void:
 		_warp_t = maxf(0.0, _warp_t - dt)
 	if _fade_t > 0.0:
 		_fade_t = maxf(0.0, _fade_t - dt)
+	# v7：Boss 高压氛围透明度平滑（存活约 0.6s 升到 1，离场/死亡/非战斗约 0.9s 淡出到 0）
+	if _is_boss_alive():
+		_boss_aura_alpha = minf(1.0, _boss_aura_alpha + dt / BOSS_AURA_IN_TIME)
+	else:
+		_boss_aura_alpha = maxf(0.0, _boss_aura_alpha - dt / BOSS_AURA_OUT_TIME)
 	queue_redraw()
+
+
+# v7：防御性数值读取（缺字段 / null / 非数字都回退默认值）
+func _as_num_float(v, fallback: float = 0.0) -> float:
+	if v is float or v is int:
+		return float(v)
+	return fallback
+
+
+func _as_num_int(v, fallback: int = 0) -> int:
+	if v is int or v is float:
+		return int(v)
+	return fallback
+
+
+# v7：场上是否存在存活 Boss（优先用 game.has_boss_alive()，否则回退遍历 enemies）
+func _is_boss_alive() -> bool:
+	if game == null:
+		return false
+	var st = game.get("state")
+	if str(st) != "fighting":
+		return false
+	if game.has_method("has_boss_alive"):
+		return bool(game.has_boss_alive())
+	var en = game.get("enemies")
+	if not (en is Array):
+		return false
+	for e in en:
+		if not (e is Dictionary):
+			continue
+		if str(e.get("kind", "")) == "boss" and _as_num_float(e.get("hp", 0.0)) > 0.0:
+			return true
+	return false
+
+
+# v7：选出本帧 MVP 塔（非光环塔、damage_dealt >= 100；伤害最高，平手比 kills 更高，再比 id 更小）
+func _find_mvp_tower() -> Dictionary:
+	if game == null:
+		return {}
+	var towers = game.get("towers")
+	if not (towers is Array):
+		return {}
+	var best: Dictionary = {}
+	var best_dmg: float = 0.0
+	var best_kills: int = 0
+	var best_id: int = 0
+	for t in towers:
+		if not (t is Dictionary):
+			continue
+		var type_key: String = str(t.get("type", ""))
+		var td: Dictionary = Data.TOWERS.get(type_key, {})
+		if str(td.get("shape", "")) == "aura":
+			continue
+		var dmg: float = _as_num_float(t.get("damage_dealt", 0.0), 0.0)
+		if dmg < MVP_CROWN_MIN_DAMAGE:
+			continue
+		var kills: int = _as_num_int(t.get("kills", 0), 0)
+		var tid: int = _as_num_int(t.get("id", 0), 0)
+		var better: bool = false
+		if best.is_empty():
+			better = true
+		elif dmg > best_dmg + 0.0001:
+			better = true
+		elif absf(dmg - best_dmg) <= 0.0001:
+			if kills > best_kills:
+				better = true
+			elif kills == best_kills and tid < best_id:
+				better = true
+		if better:
+			best = t
+			best_dmg = dmg
+			best_kills = kills
+			best_id = tid
+	return best
+
+
+# v7：MVP 塔顶部琥珀金荧光小皇冠（避让塔身、增益箭头与右下角索敌角标）
+func _draw_mvp_crown(pos: Vector2) -> void:
+	var cy: float = pos.y + MVP_CROWN_OFFSET_Y + sin(_time * 3.0) * 1.0
+	var cp := Vector2(pos.x, cy)
+	cp.y = maxf(cp.y, Data.FIELD_TOP + 10.0)
+	var breath: float = 0.5 + 0.5 * sin(_time * 3.4)
+	# 外层柔和琥珀金荧光晕 + 呼吸细环
+	draw_circle(cp, 12.5, Color(1.0, 0.76, 0.28, 0.08 + 0.05 * breath))
+	draw_circle(cp, 8.5, Color(1.0, 0.82, 0.36, 0.10 + 0.06 * breath))
+	draw_arc(cp, 11.5, 0.0, TAU, 20, Color(1.0, 0.82, 0.36, 0.26 + 0.14 * breath), 1.2, true)
+	# 皇冠矢量图标（内置 UI_THEME.draw_icon）
+	Data.UI_THEME.draw_icon(self, "crown", cp, 11.0, Color(1.0, 0.84, 0.34, 0.96))
+	# 左上亮白高光点
+	draw_circle(cp + Vector2(-2.1, -2.9), 1.2, Color(1.0, 0.99, 0.90, 0.88))
+	_mvp_crown_pos = cp
+	_mvp_crown_drawn = true
 
 
 # ══════════════════════════════════════════════════════════
@@ -942,6 +1055,11 @@ func _reset_fx() -> void:
 	_preview_valid = false
 	_preview_route.clear()
 	_target_badges_drawn.clear()
+	_boss_aura_alpha = 0.0
+	_mvp_tower_id = -1
+	_mvp_crown_drawn = false
+	_boss_aura_drawn = false
+	_boss_aura_draw_alpha = 0.0
 	# v5：重开/切场景淡入
 	_fade_t = _fade_dur
 
@@ -2082,7 +2200,10 @@ func _draw_auras(infos: Array) -> Dictionary:
 
 
 func _draw_towers(state: String) -> void:
-	var towers = game.towers
+	_mvp_tower_id = -1
+	_mvp_crown_drawn = false
+	var mvp_t: Dictionary = _find_mvp_tower()
+	var towers = game.get("towers")
 	if not (towers is Array):
 		return
 	var sel_id: int = -1
@@ -2154,6 +2275,12 @@ func _draw_towers(state: String) -> void:
 		])
 		draw_colored_polygon(arrow, _with_a(bcol, 0.58 + 0.36 * breath))
 		draw_rect(Rect2(pos2.x - 1.6, by + 1.5, 3.2, 4.4), _with_a(bcol, 0.50 + 0.38 * breath))
+	# ⑤ 战场 MVP 皇冠（绘于所有塔与增益标记之上；顶部居中，避开右下角索敌角标）
+	if not mvp_t.is_empty():
+		var mpos = mvp_t.get("pos", null)
+		if mpos is Vector2:
+			_mvp_tower_id = _as_num_int(mvp_t.get("id", -1), -1)
+			_draw_mvp_crown(mpos)
 
 
 func _draw_range(center: Vector2, radius: float, col: Color, fill_alpha: float, dash: bool) -> void:
@@ -4365,7 +4492,41 @@ func _fade_alpha() -> float:
 	return 0.92 * k * k * (3.0 - 2.0 * k)
 
 
+func _draw_boss_aura() -> void:
+	# v7：Boss 存活时的战场四边内缘警报暗角（品红/暗红呼吸脉动，低透明度不遮挡战场）
+	_boss_aura_drawn = false
+	_boss_aura_draw_alpha = 0.0
+	if _boss_aura_alpha <= 0.01:
+		return
+	_boss_aura_drawn = true
+	var pulse: float = 0.5 + 0.5 * sin(_time * TAU / BOSS_AURA_PULSE_PERIOD)
+	var peak: float = BOSS_AURA_MAX_ALPHA * _boss_aura_alpha * (0.72 + 0.28 * pulse)
+	_boss_aura_draw_alpha = peak
+	var fx: float = 0.0
+	var fy: float = Data.FIELD_TOP
+	var fw: float = Data.VIEW_SIZE.x
+	var fh: float = Data.FIELD_BOTTOM - Data.FIELD_TOP
+	var layers: int = BOSS_AURA_BAND_LAYERS
+	var band: float = BOSS_AURA_BAND_WIDTH
+	var edge_h: float = float(layers) * band
+	# 由外向内逐层衰减，四边各画一次不重叠，单像素透明度不超过 peak
+	for i in range(layers):
+		var k: float = 1.0 - float(i) / float(layers)
+		var a: float = peak * k * k
+		if a <= 0.001:
+			continue
+		var d0: float = float(i) * band
+		var col := Color(0.90, 0.16, 0.36, a)
+		draw_rect(Rect2(fx, fy + d0, fw, band), col)
+		draw_rect(Rect2(fx, fy + fh - d0 - band, fw, band), col)
+		if edge_h < fh * 0.5:
+			var vh: float = fh - edge_h * 2.0
+			draw_rect(Rect2(fx + d0, fy + edge_h, band, vh), col)
+			draw_rect(Rect2(fx + fw - d0 - band, fy + edge_h, band, vh), col)
+
+
 func _draw_overlays(state: String) -> void:
+	_draw_boss_aura()
 	_draw_vignette()
 
 	# v4：Boss 转阶段演出 —— 短暂全屏压暗 + 暗角脉冲 + 缓慢扭曲弧线（纯视觉，不改游戏速度）
