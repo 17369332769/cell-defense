@@ -412,8 +412,9 @@ func _run() -> void:
 	await _test_v7_ui()
 	await _test_v8_avatars()
 	await _test_v9_evo_and_banner()
+	await _test_v10_layout_no_overflow()
 
-	print("=== test_ui v9 结束：PASS=%d FAIL=%d ===" % [_pass_count, _fail_count])
+	print("=== test_ui v10 结束：PASS=%d FAIL=%d ===" % [_pass_count, _fail_count])
 	root.remove_child(_ui)
 	_ui.queue_free()
 	if FileAccess.file_exists(tut_path):
@@ -547,20 +548,20 @@ func _test_layout() -> void:
 
 	# 详情面板（沿用 v2 矩形）
 	var p: Rect2 = _ui.selected_panel_rect()
-	_eq(p, Rect2(860, 66, 280, 196), "详情面板矩形 == (860,66,280,196)")
-	_eq(p, Rect2(Data.VIEW_SIZE.x - 292.0, Data.FIELD_TOP + 10.0, 280.0, 196.0), "详情面板矩形符合公式")
+	_eq(p, Rect2(860, 66, 280, 216), "详情面板矩形 == (860,66,280,216)")
+	_eq(p, Rect2(Data.VIEW_SIZE.x - 292.0, Data.FIELD_TOP + 10.0, 280.0, 216.0), "详情面板矩形符合公式")
 	var b0: Rect2 = _ui.selected_branch_rect(0)
 	var b1: Rect2 = _ui.selected_branch_rect(1)
-	_eq(b0.size, Vector2(124, 44), "分支按钮 0 尺寸 124×44")
-	_eq(b1.size, Vector2(124, 44), "分支按钮 1 尺寸 124×44")
+	_eq(b0.size, Vector2(124, 54), "分支按钮 0 尺寸 124×54")
+	_eq(b1.size, Vector2(124, 54), "分支按钮 1 尺寸 124×54")
 	_check(p.encloses(b0) and p.encloses(b1), "两个分支按钮都在面板内")
 	_eq(b1.position.x - b0.end.x, 8.0, "分支按钮间距 8")
 	var up: Rect2 = _ui.selected_upgrade_rect()
 	var mx: Rect2 = _ui.selected_maxed_rect()
 	var sell: Rect2 = _ui.selected_sell_rect()
-	_eq(up.size, Vector2(160, 40), "2 级升级按钮 160×40")
-	_eq(mx.size, Vector2(256, 40), "3 级满级标签 256×40")
-	_eq(sell.size, Vector2(98, 28), "出售按钮 98×28")
+	_eq(up.size, Vector2(160, 44), "2 级升级按钮 160×44")
+	_eq(mx.size, Vector2(256, 44), "3 级满级标签 256×44")
+	_eq(sell.size, Vector2(98, 30), "出售按钮 98×30")
 	_check(p.encloses(up) and p.encloses(mx) and p.encloses(sell), "升级/满级/出售按钮都在面板内")
 	_check(not up.intersects(sell) and not mx.intersects(sell) and not b0.intersects(sell) and not b1.intersects(sell), "操作按钮与出售按钮互不重叠")
 	_check(sell.end.y <= p.end.y - 8.0, "出售按钮距面板底边有留白")
@@ -573,7 +574,7 @@ func _test_layout() -> void:
 	_check(not bw.intersects(p), "Boss 警告横幅不与详情面板重叠")
 
 	# 暂停面板（3 个按钮）
-	var pp: Rect2 = Rect2(376, 158, 400, 332)
+	var pp: Rect2 = UIScript.PAUSE_PANEL_RECT
 	var pr1: Rect2 = _ui.pause_resume_rect()
 	var pr2: Rect2 = _ui.pause_restart_rect()
 	var pr3: Rect2 = _ui.pause_back_rect()
@@ -584,15 +585,15 @@ func _test_layout() -> void:
 	_check(pr3.end.y <= pp.end.y - 20.0, "暂停面板底部留有提示空间")
 
 	# 结算面板（较大 + 两个按钮）
-	var rp: Rect2 = Rect2(296, 122, 560, 404)
+	var rp: Rect2 = UIScript.RESULT_PANEL_RECT
 	var rr: Rect2 = _ui.result_restart_rect()
 	var rm: Rect2 = _ui.result_menu_rect()
-	_eq(rr.size, Vector2(200, 46), "结算再来一局按钮 200×46")
-	_eq(rm.size, Vector2(200, 46), "结算更换地图/难度按钮 200×46")
+	_eq(rr.size, Vector2(204, 44), "结算再来一局按钮 204×44")
+	_eq(rm.size, Vector2(204, 44), "结算更换地图/难度按钮 204×44")
 	_eq(rp.position.x + rp.end.x, 1152.0, "结算面板水平居中")
 	_check(rp.encloses(rr) and rp.encloses(rm), "结算两个按钮都在面板内")
 	_check(not rr.intersects(rm), "结算两个按钮不重叠")
-	_eq(rm.position.x - rr.end.x, 14.0, "结算两个按钮间距 14")
+	_eq(rm.position.x - rr.end.x, 12.0, "结算两个按钮间距 12")
 	_check(rr.position.x + rm.end.x == 1152.0, "结算按钮组水平居中")
 	_check(rr.end.y <= rp.end.y - 14.0, "结算按钮下方留有提示空间")
 
@@ -2243,9 +2244,9 @@ func _test_v4_result() -> void:
 		"time": 125.0, "max_combo": 37, "wave_log": log12}
 	_ui.fake_mouse = Vector2(-1, -1)
 	await _wait_frames(3)
-	var rp := Rect2(296, 122, 560, 404)
-	_eq(_ui.result_restart_rect(), Rect2(369, 444, 200, 46), "结算再来一局矩形不变")
-	_eq(_ui.result_menu_rect(), Rect2(583, 444, 200, 46), "结算换图矩形不变")
+	var rp: Rect2 = UIScript.RESULT_PANEL_RECT
+	_eq(_ui.result_restart_rect(), Rect2(366, 484, 204, 44), "结算再来一局矩形（v10 舒展坐标）")
+	_eq(_ui.result_menu_rect(), Rect2(582, 484, 204, 44), "结算换图矩形（v10 舒展坐标）")
 	_check(rp.encloses(_ui.result_restart_rect()) and rp.encloses(_ui.result_menu_rect()), "结算按钮仍在面板内")
 	_check(not _ui.result_restart_rect().intersects(_ui.result_menu_rect()), "结算按钮不重叠")
 	_check(411.0 < _ui.result_restart_rect().position.y, "每波成绩条区域在按钮上方")
@@ -2301,7 +2302,7 @@ func _test_v5_logic() -> void:
 	var sr: Rect2 = _ui.speed_rect()
 	var pr: Rect2 = _ui.pause_rect()
 	var mr: Rect2 = _ui.mute_rect()
-	_eq(sr.size, Vector2(36, 36), "倍速按钮 36×36")
+	_eq(sr.size, Vector2(48, 36), "倍速按钮 48×36（v10 放宽防溢出）")
 	_eq(pr.size, Vector2(36, 36), "暂停按钮 36×36")
 	_eq(mr.size, Vector2(36, 36), "静音按钮 36×36")
 	_check(sr.end.x < pr.position.x and pr.end.x < mr.position.x and mr.end.x <= 1152.0, "三个图标按钮间距为正且在屏幕内")
@@ -2333,19 +2334,19 @@ func _test_v5_logic() -> void:
 	_check(_ui.upgrade_compare_rows("neutrophil", 2, "burst", "burst").size() > 0, "2 级升 3 对照行非空")
 
 	# 详情面板 / 引导 / 结算几何保持不变
-	_eq(_ui.selected_panel_rect(), Rect2(860, 66, 280, 196), "详情面板矩形不变")
-	_eq(_ui.selected_branch_rect(0), Rect2(872, 170, 124, 44), "分支按钮 0 矩形不变")
-	_eq(_ui.selected_branch_rect(1), Rect2(1004, 170, 124, 44), "分支按钮 1 矩形不变")
-	_eq(_ui.selected_branch_rect(0).size, Vector2(124, 44), "分支按钮 124×44")
-	_eq(_ui.selected_upgrade_rect(), Rect2(872, 172, 160, 40), "升级按钮矩形不变")
-	_eq(_ui.selected_maxed_rect(), Rect2(872, 172, 256, 40), "满级标签矩形不变")
-	_eq(_ui.selected_sell_rect(), Rect2(1030, 222, 98, 28), "出售按钮矩形不变")
+	_eq(_ui.selected_panel_rect(), Rect2(860, 66, 280, 216), "详情面板矩形（v10 加高 20px）")
+	_eq(_ui.selected_branch_rect(0), Rect2(872, 174, 124, 54), "分支按钮 0 矩形（v10 高 54）")
+	_eq(_ui.selected_branch_rect(1), Rect2(1004, 174, 124, 54), "分支按钮 1 矩形（v10 高 54）")
+	_eq(_ui.selected_branch_rect(0).size, Vector2(124, 54), "分支按钮 124×54")
+	_eq(_ui.selected_upgrade_rect(), Rect2(872, 176, 160, 44), "升级按钮矩形（v10 高 44）")
+	_eq(_ui.selected_maxed_rect(), Rect2(872, 176, 256, 44), "满级标签矩形（v10 高 44）")
+	_eq(_ui.selected_sell_rect(), Rect2(1030, 240, 98, 30), "出售按钮矩形（v10 30 高）")
 	_eq(_ui.boss_warn_rect(), Rect2(346, 76, 460, 60), "Boss 警告矩形不变")
 	_eq(_ui.pause_resume_rect(), Rect2(426, 270, 300, 48), "暂停继续按钮不变")
 	_eq(_ui.pause_restart_rect(), Rect2(426, 330, 300, 48), "暂停重开按钮不变")
 	_eq(_ui.pause_back_rect(), Rect2(426, 390, 300, 48), "暂停返回按钮不变")
-	_eq(_ui.result_restart_rect(), Rect2(369, 444, 200, 46), "结算再来一局不变")
-	_eq(_ui.result_menu_rect(), Rect2(583, 444, 200, 46), "结算更换地图不变")
+	_eq(_ui.result_restart_rect(), Rect2(366, 484, 204, 44), "结算再来一局（v10 坐标）")
+	_eq(_ui.result_menu_rect(), Rect2(582, 484, 204, 44), "结算更换地图（v10 坐标）")
 	var old_state: String = _mock.state
 	_mock.state = "menu"
 	_eq(_ui.tutorial_panel_rect(), Rect2(16, 464, 316, 108), "标题页引导面板矩形不变")
@@ -3083,9 +3084,9 @@ func _test_v6_ui() -> void:
 	# ── 1. 布局几何 ──────────────────────────────────
 	var p: Rect2 = _ui.selected_panel_rect()
 	var tr: Rect2 = _ui.selected_target_rect()
-	_eq(p, Rect2(860, 66, 280, 196), "v6 面板矩形仍为 (860,66,280,196)")
-	_eq(_ui.selected_sell_rect(), Rect2(1030, 222, 98, 28), "v6 出售按钮矩形不变")
-	_eq(tr, Rect2(872, 222, 148, 28), "selected_target_rect == (872,222,148,28)")
+	_eq(p, Rect2(860, 66, 280, 216), "v10 后详情面板矩形 (860,66,280,216)")
+	_eq(_ui.selected_sell_rect(), Rect2(1030, 240, 98, 30), "v10 后出售按钮矩形 (1030,240,98,30)")
+	_eq(tr, Rect2(872, 240, 148, 30), "selected_target_rect == (872,240,148,30)")
 	_check(p.encloses(tr), "目标按钮完全在面板内")
 	var sell: Rect2 = _ui.selected_sell_rect()
 	_eq(sell.position.x - tr.end.x, 10.0, "目标按钮与出售按钮间距 10")
@@ -3612,7 +3613,7 @@ func _test_v7_ui() -> void:
 	_mock.paused = true
 	await _wait_frames(2)
 	var pbtn: Rect2 = _ui.codex_button_rect()
-	_eq(pbtn, Rect2(628, 146, 136, 30), "暂停页手册按钮 (628,146,136,30)")
+	_eq(pbtn, Rect2(628, 134, 136, 28), "暂停页手册按钮 (628,134,136,28)")
 	_check(UIScript.PAUSE_PANEL_RECT.encloses(pbtn), "暂停页手册按钮在暂停面板内")
 	_check(not pbtn.intersects(_ui.pause_resume_rect()) and not pbtn.intersects(_ui.pause_restart_rect()) and not pbtn.intersects(_ui.pause_back_rect()), "暂停页手册按钮不与三个按钮重叠")
 	_eq(_ui.hover_at(pbtn.get_center()), "codex_btn", "暂停页: hover 手册按钮")
@@ -3669,7 +3670,7 @@ func _test_v7_ui() -> void:
 	var rt1: Rect2 = _ui.result_tab_rect(1)
 	var rp: Rect2 = UIScript.RESULT_PANEL_RECT
 	_check(rp.encloses(rt0) and rp.encloses(rt1), "结算标签都在结算面板内")
-	_check(rt0.position.y >= 340.0 and rt1.end.y <= 420.0, "结算标签位于 y≈340~420 区域")
+	_check(rt0.position.y >= 330.0 and rt1.end.y <= 360.0, "结算标签位于中部子容器顶部栏 (y≈332~354)")
 	_check(not rt0.intersects(rt1), "两个结算标签互不重叠")
 	_check(not rt0.intersects(_ui.result_restart_rect()) and not rt1.intersects(_ui.result_restart_rect()), "结算标签不与按钮重叠")
 	_check(rt0.end.x <= rt1.position.x, "两标签从左到右排列")
@@ -3873,14 +3874,14 @@ func _test_v7_ui() -> void:
 	_check(str(UIScript.PAUSE_HOTKEY_HINT).find("T 切目标") >= 0, "暂停页提示含 T 切目标")
 	_check(str(UIScript.PAUSE_HOTKEY_HINT).find("H 手册") >= 0, "暂停页提示含 H 手册")
 	_check(_ui._text_w(str(UIScript.PAUSE_HOTKEY_HINT), 10) <= UIScript.PAUSE_PANEL_RECT.size.x - 40.0, "暂停页快捷键提示在面板宽度内完整显示")
-	_eq(_ui.selected_panel_rect(), Rect2(860, 66, 280, 196), "v7 后详情面板矩形不变")
-	_eq(_ui.selected_branch_rect(0), Rect2(872, 170, 124, 44), "v7 后分支 0 矩形不变")
-	_eq(_ui.selected_branch_rect(1), Rect2(1004, 170, 124, 44), "v7 后分支 1 矩形不变")
+	_eq(_ui.selected_panel_rect(), Rect2(860, 66, 280, 216), "v10 后详情面板矩形 (860,66,280,216)")
+	_eq(_ui.selected_branch_rect(0), Rect2(872, 174, 124, 54), "v10 后分支 0 矩形 (872,174,124,54)")
+	_eq(_ui.selected_branch_rect(1), Rect2(1004, 174, 124, 54), "v10 后分支 1 矩形 (1004,174,124,54)")
 	_eq(_ui.pause_resume_rect(), Rect2(426, 270, 300, 48), "v7 后继续按钮矩形不变")
 	_eq(_ui.pause_restart_rect(), Rect2(426, 330, 300, 48), "v7 后重开按钮矩形不变")
 	_eq(_ui.pause_back_rect(), Rect2(426, 390, 300, 48), "v7 后返回按钮矩形不变")
-	_eq(_ui.result_restart_rect(), Rect2(369, 444, 200, 46), "v7 后再来一局矩形不变")
-	_eq(_ui.result_menu_rect(), Rect2(583, 444, 200, 46), "v7 后更换地图矩形不变")
+	_eq(_ui.result_restart_rect(), Rect2(366, 484, 204, 44), "v10 后再来一局矩形 (366,484,204,44)")
+	_eq(_ui.result_menu_rect(), Rect2(582, 484, 204, 44), "v10 后更换地图矩形 (582,484,204,44)")
 
 	# 恢复初始态
 	_mock.state = "ready"
@@ -3919,10 +3920,10 @@ func _test_v8_avatars() -> void:
 	_eq(Data.ENEMY_ORDER.size(), 9, "Data.ENEMY_ORDER 含 9 种敌人")
 	_check(Data.ENEMY_ORDER.has("boss"), "ENEMY_ORDER 含 boss")
 	_eq(_ui.card_rect(0), Rect2(57, 568, 168, 72), "v8 后建造卡 0 矩形不变")
-	_eq(_ui.selected_panel_rect(), Rect2(860, 66, 280, 196), "v8 后详情面板矩形不变")
+	_eq(_ui.selected_panel_rect(), Rect2(860, 66, 280, 216), "v10 后详情面板矩形 (860,66,280,216)")
 	_eq(_ui.codex_panel_rect(), Rect2(136, 62, 880, 524), "v8 后手册面板矩形不变")
 	_eq(_ui.pause_resume_rect(), Rect2(426, 270, 300, 48), "v8 后暂停按钮矩形不变")
-	_eq(_ui.result_restart_rect(), Rect2(369, 444, 200, 46), "v8 后结算按钮矩形不变")
+	_eq(_ui.result_restart_rect(), Rect2(366, 484, 204, 44), "v10 后结算按钮矩形 (366,484,204,44)")
 
 	# 纹理加载状态统计（无缓存 CI 环境可为 0，全部合法回退）
 	var tower_tex_n: int = 0
@@ -4125,8 +4126,8 @@ func _test_v9_evo_and_banner() -> void:
 				_ui.selected_tower = tw
 				await _wait_frames(1)
 		_eq(_ui._tower_key(_ui.selected_tower), key, "v9: %s Lv.1/2(双分支)/3(双分支) 详情面板绘制无报错（正常纹理）" % key)
-	_check(_ui.selected_panel_rect() == Rect2(860, 66, 280, 196), "v9: 详情面板矩形不变")
-	_check(_ui.selected_branch_rect(0) == Rect2(872, 170, 124, 44) and _ui.selected_branch_rect(1) == Rect2(1004, 170, 124, 44), "v9: 分支按钮矩形不变")
+	_check(_ui.selected_panel_rect() == Rect2(860, 66, 280, 216), "v10: 详情面板矩形 (860,66,280,216)")
+	_check(_ui.selected_branch_rect(0) == Rect2(872, 174, 124, 54) and _ui.selected_branch_rect(1) == Rect2(1004, 174, 124, 54), "v10: 分支按钮矩形 (124×54)")
 
 	# 强制空缓存回退：全部塔基础图 / 序列图 / 进化图注入 null
 	for key in Data.TOWER_ORDER:
@@ -4216,5 +4217,244 @@ func _test_v9_evo_and_banner() -> void:
 	_mock.enemies.clear()
 	_ui.selected_tower = {}
 	_ui.selected_build_type = "neutrophil"
+	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(2)
+
+
+func _test_v10_layout_no_overflow() -> void:
+	print("-- v10：布局舒展与按钮防溢出几何自检 --")
+	_ui.tutorial_done = true
+	_ui.tutorial_active = false
+	_ui.tutorial_step = 0
+	_ui.fake_mouse = Vector2(-1, -1)
+	_ui.codex_open = false
+	_ui.result_tab = "waves"
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.gold = 999
+	_mock.wave = 0
+	_mock.ready_timer = 4.0
+	_mock.towers.clear()
+	_mock.enemies.clear()
+	_ui.selected_tower = {}
+	_ui._boss_warn_t = 0.0
+
+	# ── 1. 顶栏按钮：倍速 48×36 不重叠、×N 文字不溢出 ──
+	var call_r: Rect2 = _ui.call_wave_rect()
+	var speed_r: Rect2 = _ui.speed_rect()
+	var pause_r: Rect2 = _ui.pause_rect()
+	var mute_r: Rect2 = _ui.mute_rect()
+	_eq(speed_r.size, Vector2(48, 36), "v10: 倍速按钮 48×36")
+	_check(not speed_r.intersects(pause_r) and not speed_r.intersects(call_r) and not speed_r.intersects(mute_r), "v10: 倍速按钮与召唤/暂停/静音均无重叠")
+	_check(call_r.end.x <= speed_r.position.x, "v10: 召唤按钮不压住倍速按钮")
+	_check(speed_r.end.x <= pause_r.position.x and pause_r.end.x <= mute_r.position.x, "v10: 顶栏按钮从左到右排列")
+	_eq(pause_r.position.x - speed_r.end.x, 8.0, "v10: 倍速与暂停间距 8px")
+	_eq(mute_r.position.x - pause_r.end.x, 8.0, "v10: 暂停与静音间距 8px")
+	_check(speed_r.position.y >= 0.0 and speed_r.end.y <= Data.TOP_BAR_HEIGHT, "v10: 倍速按钮在顶栏内")
+	_check(mute_r.end.x <= 1140.0, "v10: 最右静音按钮不超出 1140")
+	var max_extra_w: float = 0.0
+	for lbl in ["×1", "×2", "×3"]:
+		var ew: float = _ui.icon_button_extra_width(lbl)
+		max_extra_w = maxf(max_extra_w, ew)
+		_check(ew < speed_r.size.x - 6.0, "v10: 倍速按钮内「图标+%s」宽 %.1f < 48-6" % [lbl, ew])
+		_check((speed_r.size.x - ew) * 0.5 >= 5.0, "v10: 倍速按钮「图标+%s」左右留白 ≥5px（%.1f）" % [lbl, (speed_r.size.x - ew) * 0.5])
+	# 绘制 ×1 / ×2 / ×3 态多帧无报错
+	for sp in [1.0, 2.0, 3.0]:
+		_mock.speed = sp
+		await _wait_frames(2)
+	_mock.speed = 1.0
+
+	# 其他按钮文案自适应宽度自检（_fit_text 后严格落于按钮内边距）
+	_check(_ui._text_w("开始防御", 24) <= 240.0 - 24.0, "v10: 开始防御文字落在按钮内边距内")
+	var call_label: String = "召唤第 %d 波" % 12
+	_check(_ui._text_w(call_label, 16) <= call_r.size.x - 44.0, "v10: 召唤按钮文字落在按钮内边距内")
+	for lab in ["简单", "普通", "困难"]:
+		var f: Array = _ui._fit_text(lab, 12, 78.0 - 10.0)
+		_check(_ui._text_w(str(f[0]), int(f[1])) <= 78.0 - 10.0, "v10: 难度按钮「%s」不溢出" % lab)
+	for lab in ["普通模式", "无尽模式"]:
+		var f2: Array = _ui._fit_text(lab, 12, 104.0 - 10.0)
+		_check(_ui._text_w(str(f2[0]), int(f2[1])) <= 104.0 - 10.0, "v10: 模式按钮「%s」不溢出" % lab)
+	for lab in ["继续 (P)", "重新开始", "返回标题"]:
+		var f3: Array = _ui._fit_text(lab, 19, 300.0 - 20.0 - 9.0 - 24.0)
+		_check(_ui._text_w(str(f3[0]), int(f3[1])) <= 300.0 - 20.0 - 9.0 - 24.0, "v10: 暂停按钮「%s」不溢出" % lab)
+	for lab in ["再来一局", "更换地图/难度"]:
+		var f4: Array = _ui._fit_text(lab, 19, 204.0 - 20.0 - 9.0 - 24.0)
+		_check(_ui._text_w(str(f4[0]), int(f4[1])) <= 204.0 - 20.0 - 9.0 - 24.0, "v10: 结算按钮「%s」不溢出" % lab)
+	var sell_fit: Array = _ui._fit_text(_ui.sell_button_label(9999), 11, 98.0 - 12.0)
+	_check(_ui._text_w(str(sell_fit[0]), int(sell_fit[1])) <= 86.0, "v10: 高额返金出售按钮文字缩放后不溢出")
+	_check(_ui._text_w("免疫手册", 11) + _ui._text_w("[H]", 9) + 28.0 + 8.0 + 6.0 <= 136.0, "v10: 手册按钮文字与 [H] 角标留足间距")
+	_eq(_ui.card_rect(0), Rect2(57, 568, 168, 72), "v10: 建造栏 6 卡几何不变")
+
+	# ── 2. 结算页：舒展层次与严格防撞车 ───────────────
+	var rp: Rect2 = UIScript.RESULT_PANEL_RECT
+	_eq(rp, Rect2(276, 86, 600, 476), "v10: 结算面板 (276,86,600,476)")
+	_eq(rp.position.x + rp.end.x, 1152.0, "v10: 结算面板水平居中")
+	_eq(rp.position.y + rp.end.y, 648.0, "v10: 结算面板垂直居中")
+	var score_card: Rect2 = _ui.result_score_card_rect()
+	var rating_card: Rect2 = _ui.result_rating_card_rect()
+	var grid: Rect2 = _ui.result_stats_grid_rect()
+	var mid: Rect2 = _ui.result_mid_container_rect()
+	var rt0: Rect2 = _ui.result_tab_rect(0)
+	var rt1: Rect2 = _ui.result_tab_rect(1)
+	var bars_r: Rect2 = _ui.result_wave_bars_rect()
+	var mark_y: float = _ui.result_wave_marker_y()
+	var rr: Rect2 = _ui.result_restart_rect()
+	var rm: Rect2 = _ui.result_menu_rect()
+	_eq(rr, Rect2(366, 484, 204, 44), "v10: 再来一局 (366,484,204,44)")
+	_eq(rm, Rect2(582, 484, 204, 44), "v10: 更换地图/难度 (582,484,204,44)")
+	_check(rp.encloses(score_card) and rp.encloses(rating_card) and rp.encloses(grid) and rp.encloses(mid) and rp.encloses(rr) and rp.encloses(rm), "v10: 结算内部各层都在面板内")
+	_check(not score_card.intersects(rating_card), "v10: 得分卡与评级卡不重叠")
+	_eq(rating_card.position.x - score_card.end.x, 32.0, "v10: 得分卡与评级卡间距 32")
+	_check(score_card.end.y < grid.position.y, "v10: 得分/评级卡底边 < 统计网格顶边（%.0f < %.0f）" % [score_card.end.y, grid.position.y])
+	_check(rating_card.end.y < grid.position.y, "v10: 评级卡底边 < 统计网格顶边")
+	_check(grid.end.y < rt0.position.y, "v10: 统计网格底边 < 切换 tab 顶边（%.0f < %.0f）" % [grid.end.y, rt0.position.y])
+	_check(mid.encloses(rt0) and mid.encloses(rt1), "v10: 两个切换 tab 都在中部子容器内")
+	_eq(rt0.size, Vector2(84, 22), "v10: tab 0 尺寸 84×22")
+	_eq(rt1.size, Vector2(84, 22), "v10: tab 1 尺寸 84×22")
+	_eq(rt0.position.y, 332.0, "v10: tab 顶边 y=332")
+	_eq(rt1.position.x - rt0.end.x, 8.0, "v10: 两个 tab 间距 8")
+	_check(rt0.end.y + 8.0 <= mark_y, "v10: tab 底边 + 8 <= 变异圆点 y（%.0f+8 <= %.0f）" % [rt0.end.y, mark_y])
+	_check(mark_y < bars_r.position.y, "v10: 变异圆点行在柱状图区域上方（%.0f < %.0f）" % [mark_y, bars_r.position.y])
+	_eq(bars_r.end.y, 433.0, "v10: 柱状图区域底边 y=433（高 54）")
+	_check(bars_r.end.y < rr.position.y, "v10: 柱状图区底边 < 底部按钮顶边（%.0f < %.0f）" % [bars_r.end.y, rr.position.y])
+	_check(mid.end.y < rr.position.y, "v10: 中部子容器底边 < 底部按钮顶边（%.0f < %.0f）" % [mid.end.y, rr.position.y])
+	_check(rr.end.y < rp.end.y and rm.end.y < rp.end.y, "v10: 底部按钮底边 < 结算面板底边（%.0f < %.0f）" % [rr.end.y, rp.end.y])
+	_check(not rr.intersects(rm) and rm.position.x - rr.end.x == 12.0, "v10: 两个底部按钮不重叠且间距 12")
+	_check(rr.position.x + rm.end.x == 1152.0, "v10: 底部按钮组水平居中")
+	_check(mid.end.y + 10.0 <= rp.end.y - 16.0, "v10: 底部小字提示（面板底上方 16px）不与子容器重叠")
+	# 4×2 网格卡片几何（行高 24 / 行距 6 / 列宽 124 / 列距 8）
+	_eq(grid.position.x, 316.0, "v10: 统计网格 x0 = 316")
+	_eq(grid.size.x, 520.0, "v10: 统计网格宽 520（4×124 + 3×8）")
+	_eq(grid.size.y, 54.0, "v10: 统计网格高 54（2×24 + 6）")
+	_check(mid.position.x == grid.position.x and mid.size.x == grid.size.x, "v10: 统计网格与中部子容器左右对齐")
+	_check(mid.position.y - grid.end.y >= 10.0, "v10: 统计网格与中部子容器间留白 ≥10px")
+
+	# 结算渲染：每波成绩 + 伤害构成 + 长文案（正常/干净均零报错）
+	var log12: Array = []
+	for i in range(12):
+		var en: Dictionary = {"wave": i + 1, "score": 100 + i * 37, "kills": 8 + i, "leaks": 1 if i % 4 == 3 else 0, "mutation": "armored" if i == 2 else ("frenzy" if i == 5 else "")}
+		log12.append(en)
+	_mock.state = "won"
+	_mock.paused = false
+	_mock.mode = "normal"
+	_mock.wave = 12
+	_mock.health = 12
+	_mock.score = 123456
+	_mock.result = {"score": 123456, "stars": 3, "grade": "S", "new_record": true, "best_score": 123456, "best_wave": 12,
+		"map_id": "lymph", "map_name": "淋巴结要塞", "difficulty_key": "hard", "difficulty_name": "困难", "mode": "normal", "won": true,
+		"time": 745.0, "max_combo": 188, "wave_log": log12,
+		"damage_by_tower": {"neutrophil": 5400.0, "macrophage": 3200.0, "plasma": 1200.0, "killer_t": 800.0, "nk": 300.0, "dendritic": 50.0},
+		"mvp_tower": {"id": 3, "type": "killer_t", "branch": "execute", "level": 3, "damage": 5400.0, "kills": 122}}
+	_mock.stats = {"kills": 320, "gold_earned": 8800, "towers_built": 18, "damage_dealt": 10950.0, "leaks": 2, "max_combo": 188}
+	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(3)
+	_eq(_ui.result_tab, "waves", "v10: 进入结算默认每波成绩（12 柱 + 变异圆点）")
+	_check(_ui.handle_click(rt1.get_center()), "v10: 点击伤害构成 tab")
+	_eq(_ui.result_tab, "damage", "v10: 切到伤害构成（6 行条形）")
+	await _wait_frames(3)
+	_check(_ui.handle_click(rt0.get_center()), "v10: 切回每波成绩")
+	await _wait_frames(2)
+	# 无新纪录（最高分行内嵌）渲染
+	_mock.result["new_record"] = false
+	await _wait_frames(2)
+	# 空数据结算渲染
+	_mock.state = "lost"
+	_mock.result = {"score": 0, "stars": 0, "grade": "", "new_record": false, "best_score": 0, "best_wave": 0, "mode": "normal", "won": false, "wave_log": []}
+	_mock.stats = {"kills": 0, "gold_earned": 0, "towers_built": 0, "damage_dealt": 0.0, "leaks": 5}
+	await _wait_frames(3)
+	_check(_ui.handle_click(_ui.result_tab_rect(1).get_center()), "v10: 空数据切伤害构成")
+	await _wait_frames(2)
+
+	# ── 3. 塔详情面板：加高 + 子按钮全在面板内且不重叠 ──
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.gold = 999
+	_mock.towers.clear()
+	_mock.result = {}
+	_ui.result_tab = "waves"
+	await _wait_frames(2)
+	var p: Rect2 = _ui.selected_panel_rect()
+	_eq(p, Rect2(860, 66, 280, 216), "v10: 详情面板 (860,66,280,216)")
+	_check(p.position.y >= Data.FIELD_TOP and p.end.y < Data.FIELD_BOTTOM, "v10: 详情面板在战场可视区内（不碰顶栏/建造栏）")
+	var b0: Rect2 = _ui.selected_branch_rect(0)
+	var b1: Rect2 = _ui.selected_branch_rect(1)
+	var up: Rect2 = _ui.selected_upgrade_rect()
+	var mx: Rect2 = _ui.selected_maxed_rect()
+	var tgt: Rect2 = _ui.selected_target_rect()
+	var sell: Rect2 = _ui.selected_sell_rect()
+	_check(b0.size.y >= 52.0, "v10: 分支按钮高度 ≥52px（%.0f）" % b0.size.y)
+	_eq(b0.size.y, 54.0, "v10: 分支按钮高 54")
+	for rc in [b0, b1, up, mx, tgt, sell]:
+		_check(p.encloses(rc), "v10: 详情面板子按钮 %s 严格在面板内" % str(rc))
+	_check(not b0.intersects(b1), "v10: 左右分支按钮不重叠")
+	_eq(b1.position.x - b0.end.x, 8.0, "v10: 分支按钮间距 8")
+	_check(not tgt.intersects(sell), "v10: 索敌按钮与出售按钮不重叠")
+	_eq(sell.position.x - tgt.end.x, 10.0, "v10: 索敌与出售间距 10")
+	_check(sell.end.y <= p.end.y - 8.0, "v10: 出售按钮距面板底边留白 ≥8")
+	_check(b0.end.y < tgt.position.y and b1.end.y < tgt.position.y, "v10: 分支按钮底边 < 底行按钮顶边（%.0f < %.0f）" % [b0.end.y, tgt.position.y])
+	_check(up.end.y < tgt.position.y and mx.end.y < tgt.position.y, "v10: 升级/满级按钮底边 < 底行按钮顶边")
+	_check(not up.intersects(sell) and not up.intersects(tgt) and not mx.intersects(sell) and not mx.intersects(tgt), "v10: 升级/满级区与底行按钮不重叠")
+	_eq(up, Rect2(872, 176, 160, 44), "v10: 升级按钮 (872,176,160,44)")
+	_eq(mx, Rect2(872, 176, 256, 44), "v10: 满级标签 (872,176,256,44)")
+	_eq(tgt, Rect2(872, 240, 148, 30), "v10: 索敌按钮 (872,240,148,30)")
+	_eq(sell, Rect2(1030, 240, 98, 30), "v10: 出售按钮 (1030,240,98,30)")
+	# Lv.1 分支按钮三分行绘制 + 各种状态多帧无报错
+	for key in Data.TOWER_ORDER:
+		_mock.towers.clear()
+		var tw: Dictionary = _spawn_tower(key, 1, "")
+		_ui.selected_tower = tw
+		await _wait_frames(1)
+	_ui.fake_mouse = _ui.selected_target_rect().get_center()
+	await _wait_frames(2)
+	_ui.fake_mouse = Vector2(-1, -1)
+	_mock.towers.clear()
+	_ui.selected_tower = {}
+
+	# ── 4. 暂停弹窗：按钮 / 滑条 / 手册入口全部在面板内且互不重叠 ──
+	_mock.state = "ready"
+	_mock.paused = true
+	await _wait_frames(2)
+	var pp: Rect2 = UIScript.PAUSE_PANEL_RECT
+	_eq(pp, Rect2(376, 124, 400, 422), "v10: 暂停面板 (376,124,400,422)")
+	var pr1: Rect2 = _ui.pause_resume_rect()
+	var pr2: Rect2 = _ui.pause_restart_rect()
+	var pr3: Rect2 = _ui.pause_back_rect()
+	var ms: Rect2 = _ui.pause_music_slider_rect()
+	var ss: Rect2 = _ui.pause_sfx_slider_rect()
+	var cb: Rect2 = _ui.codex_button_rect()
+	for rc2 in [pr1, pr2, pr3, ms, ss, cb]:
+		_check(pp.encloses(rc2), "v10: 暂停弹窗控件 %s 严格在暂停面板内" % str(rc2))
+	var pause_ctrls: Array = [pr1, pr2, pr3, ms, ss, cb]
+	var overlap_ok: bool = true
+	for i in range(pause_ctrls.size()):
+		for j in range(i + 1, pause_ctrls.size()):
+			if (pause_ctrls[i] as Rect2).intersects(pause_ctrls[j]):
+				overlap_ok = false
+	_check(overlap_ok, "v10: 暂停页按钮/滑条/手册入口两两互不重叠")
+	_check(pr1.end.y < ms.position.y and ms.end.y < ss.position.y, "v10: 按钮区 → 音乐滑条 → 音效滑条 自上而下")
+	# 手册按钮与「已暂停」大标题清晰分离：按钮底边在标题字形顶部之上
+	var title_top_y: float = pp.position.y + 74.0 - float(UITheme.FONT_SIZE.panel_title + 10)
+	_check(cb.end.y <= title_top_y, "v10: 暂停页手册按钮底边 %.0f <= 标题字形顶 %.0f（清晰分离）" % [cb.end.y, title_top_y])
+	_check(ss.end.y < pp.end.y - 14.0 - 8.0, "v10: 音效滑条底边在底部快捷提示上方")
+	_ui.fake_mouse = cb.get_center()
+	await _wait_frames(2)
+	_eq(_ui._hover_id, "codex_btn", "v10: 暂停页手册按钮悬停正常")
+	_ui.fake_mouse = Vector2(-1, -1)
+	_mock.paused = false
+	await _wait_frames(2)
+
+	# 恢复初始态
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.gold = 150
+	_mock.wave = 0
+	_mock.speed = 1.0
+	_mock.towers.clear()
+	_mock.enemies.clear()
+	_mock.result = {}
+	_mock.stats = {"kills": 0, "gold_earned": 0, "towers_built": 0, "damage_dealt": 0.0, "leaks": 0}
+	_ui.selected_tower = {}
+	_ui.selected_build_type = "neutrophil"
+	_ui.result_tab = "waves"
 	_ui.fake_mouse = Vector2(-1, -1)
 	await _wait_frames(2)
