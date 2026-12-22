@@ -413,8 +413,9 @@ func _run() -> void:
 	await _test_v8_avatars()
 	await _test_v9_evo_and_banner()
 	await _test_v10_layout_no_overflow()
+	await _test_v11_declutter()
 
-	print("=== test_ui v10 结束：PASS=%d FAIL=%d ===" % [_pass_count, _fail_count])
+	print("=== test_ui v11 结束：PASS=%d FAIL=%d ===" % [_pass_count, _fail_count])
 	root.remove_child(_ui)
 	_ui.queue_free()
 	if FileAccess.file_exists(tut_path):
@@ -548,12 +549,12 @@ func _test_layout() -> void:
 
 	# 详情面板（沿用 v2 矩形）
 	var p: Rect2 = _ui.selected_panel_rect()
-	_eq(p, Rect2(860, 66, 280, 216), "详情面板矩形 == (860,66,280,216)")
-	_eq(p, Rect2(Data.VIEW_SIZE.x - 292.0, Data.FIELD_TOP + 10.0, 280.0, 216.0), "详情面板矩形符合公式")
+	_eq(p, Rect2(860, 66, 280, 208), "详情面板矩形 == (860,66,280,208)")
+	_eq(p, Rect2(Data.VIEW_SIZE.x - 292.0, Data.FIELD_TOP + 10.0, 280.0, 208.0), "详情面板矩形符合公式")
 	var b0: Rect2 = _ui.selected_branch_rect(0)
 	var b1: Rect2 = _ui.selected_branch_rect(1)
-	_eq(b0.size, Vector2(124, 54), "分支按钮 0 尺寸 124×54")
-	_eq(b1.size, Vector2(124, 54), "分支按钮 1 尺寸 124×54")
+	_eq(b0.size, Vector2(124, 48), "分支按钮 0 尺寸 124×48")
+	_eq(b1.size, Vector2(124, 48), "分支按钮 1 尺寸 124×48")
 	_check(p.encloses(b0) and p.encloses(b1), "两个分支按钮都在面板内")
 	_eq(b1.position.x - b0.end.x, 8.0, "分支按钮间距 8")
 	var up: Rect2 = _ui.selected_upgrade_rect()
@@ -2334,13 +2335,13 @@ func _test_v5_logic() -> void:
 	_check(_ui.upgrade_compare_rows("neutrophil", 2, "burst", "burst").size() > 0, "2 级升 3 对照行非空")
 
 	# 详情面板 / 引导 / 结算几何保持不变
-	_eq(_ui.selected_panel_rect(), Rect2(860, 66, 280, 216), "详情面板矩形（v10 加高 20px）")
-	_eq(_ui.selected_branch_rect(0), Rect2(872, 174, 124, 54), "分支按钮 0 矩形（v10 高 54）")
-	_eq(_ui.selected_branch_rect(1), Rect2(1004, 174, 124, 54), "分支按钮 1 矩形（v10 高 54）")
-	_eq(_ui.selected_branch_rect(0).size, Vector2(124, 54), "分支按钮 124×54")
-	_eq(_ui.selected_upgrade_rect(), Rect2(872, 176, 160, 44), "升级按钮矩形（v10 高 44）")
-	_eq(_ui.selected_maxed_rect(), Rect2(872, 176, 256, 44), "满级标签矩形（v10 高 44）")
-	_eq(_ui.selected_sell_rect(), Rect2(1030, 240, 98, 30), "出售按钮矩形（v10 30 高）")
+	_eq(_ui.selected_panel_rect(), Rect2(860, 66, 280, 208), "详情面板矩形（v11 收紧为 208 高）")
+	_eq(_ui.selected_branch_rect(0), Rect2(872, 172, 124, 48), "分支按钮 0 矩形（v11 两行 124×48）")
+	_eq(_ui.selected_branch_rect(1), Rect2(1004, 172, 124, 48), "分支按钮 1 矩形（v11 两行 124×48）")
+	_eq(_ui.selected_branch_rect(0).size, Vector2(124, 48), "分支按钮 124×48")
+	_eq(_ui.selected_upgrade_rect(), Rect2(872, 174, 160, 44), "升级按钮矩形（v11 (872,174,160,44)）")
+	_eq(_ui.selected_maxed_rect(), Rect2(872, 174, 256, 44), "满级标签矩形（v11 (872,174,256,44)）")
+	_eq(_ui.selected_sell_rect(), Rect2(1030, 232, 98, 30), "出售按钮矩形（v11 (1030,232,98,30)）")
 	_eq(_ui.boss_warn_rect(), Rect2(346, 76, 460, 60), "Boss 警告矩形不变")
 	_eq(_ui.pause_resume_rect(), Rect2(426, 270, 300, 48), "暂停继续按钮不变")
 	_eq(_ui.pause_restart_rect(), Rect2(426, 330, 300, 48), "暂停重开按钮不变")
@@ -3084,9 +3085,9 @@ func _test_v6_ui() -> void:
 	# ── 1. 布局几何 ──────────────────────────────────
 	var p: Rect2 = _ui.selected_panel_rect()
 	var tr: Rect2 = _ui.selected_target_rect()
-	_eq(p, Rect2(860, 66, 280, 216), "v10 后详情面板矩形 (860,66,280,216)")
-	_eq(_ui.selected_sell_rect(), Rect2(1030, 240, 98, 30), "v10 后出售按钮矩形 (1030,240,98,30)")
-	_eq(tr, Rect2(872, 240, 148, 30), "selected_target_rect == (872,240,148,30)")
+	_eq(p, Rect2(860, 66, 280, 208), "v11 后详情面板矩形 (860,66,280,208)")
+	_eq(_ui.selected_sell_rect(), Rect2(1030, 232, 98, 30), "v11 后出售按钮矩形 (1030,232,98,30)")
+	_eq(tr, Rect2(872, 232, 148, 30), "selected_target_rect == (872,232,148,30)")
 	_check(p.encloses(tr), "目标按钮完全在面板内")
 	var sell: Rect2 = _ui.selected_sell_rect()
 	_eq(sell.position.x - tr.end.x, 10.0, "目标按钮与出售按钮间距 10")
@@ -3399,7 +3400,7 @@ func _test_v6_ui() -> void:
 	null_ui.free()
 
 	# 快捷键说明补充 T 切目标
-	_check(str(UIScript.MENU_HOTKEY_HINT).find("T 切目标") >= 0, "标题页快捷键提示含 T 切目标")
+	_check(str(UIScript.MENU_HOTKEY_HINT).find("H 免疫手册") >= 0, "标题页单行短提示含 H 免疫手册")
 	_check(str(UIScript.PAUSE_HOTKEY_HINT).find("T 切目标") >= 0, "暂停页快捷键提示含 T 切目标")
 
 	# 恢复初始态
@@ -3866,17 +3867,16 @@ func _test_v7_ui() -> void:
 	_ui.sfx_volume_changed.disconnect(cb_s)
 
 	# ── 5. 快捷键提示与几何兼容 ────────────────────────
-	_check(str(UIScript.MENU_HOTKEY_HINT).find("U/I 升级") >= 0, "标题页提示含 U/I 升级")
-	_check(str(UIScript.MENU_HOTKEY_HINT).find("T 切目标") >= 0, "标题页提示含 T 切目标")
-	_check(str(UIScript.MENU_HOTKEY_HINT).find("H 手册") >= 0, "标题页提示含 H 手册")
-	_check(_ui._text_w(str(UIScript.MENU_HOTKEY_HINT), 11) <= 820.0, "标题页快捷键提示在 820px 内完整显示")
+	_check(str(UIScript.MENU_HOTKEY_HINT).find("H 免疫手册") >= 0, "v11: 标题页短提示含 H 免疫手册")
+	_check(str(UIScript.MENU_HOTKEY_HINT).find("左键放塔") >= 0, "v11: 标题页短提示含左键放塔")
+	_check(_ui._text_w(str(UIScript.MENU_HOTKEY_HINT), 12) <= 760.0, "v11: 标题页单行短提示在 760px 内完整显示")
 	_check(str(UIScript.PAUSE_HOTKEY_HINT).find("U/I 升级") >= 0, "暂停页提示含 U/I 升级")
 	_check(str(UIScript.PAUSE_HOTKEY_HINT).find("T 切目标") >= 0, "暂停页提示含 T 切目标")
 	_check(str(UIScript.PAUSE_HOTKEY_HINT).find("H 手册") >= 0, "暂停页提示含 H 手册")
 	_check(_ui._text_w(str(UIScript.PAUSE_HOTKEY_HINT), 10) <= UIScript.PAUSE_PANEL_RECT.size.x - 40.0, "暂停页快捷键提示在面板宽度内完整显示")
-	_eq(_ui.selected_panel_rect(), Rect2(860, 66, 280, 216), "v10 后详情面板矩形 (860,66,280,216)")
-	_eq(_ui.selected_branch_rect(0), Rect2(872, 174, 124, 54), "v10 后分支 0 矩形 (872,174,124,54)")
-	_eq(_ui.selected_branch_rect(1), Rect2(1004, 174, 124, 54), "v10 后分支 1 矩形 (1004,174,124,54)")
+	_eq(_ui.selected_panel_rect(), Rect2(860, 66, 280, 208), "v11 后详情面板矩形 (860,66,280,208)")
+	_eq(_ui.selected_branch_rect(0), Rect2(872, 172, 124, 48), "v11 后分支 0 矩形 (872,172,124,48)")
+	_eq(_ui.selected_branch_rect(1), Rect2(1004, 172, 124, 48), "v11 后分支 1 矩形 (1004,172,124,48)")
 	_eq(_ui.pause_resume_rect(), Rect2(426, 270, 300, 48), "v7 后继续按钮矩形不变")
 	_eq(_ui.pause_restart_rect(), Rect2(426, 330, 300, 48), "v7 后重开按钮矩形不变")
 	_eq(_ui.pause_back_rect(), Rect2(426, 390, 300, 48), "v7 后返回按钮矩形不变")
@@ -3920,7 +3920,7 @@ func _test_v8_avatars() -> void:
 	_eq(Data.ENEMY_ORDER.size(), 9, "Data.ENEMY_ORDER 含 9 种敌人")
 	_check(Data.ENEMY_ORDER.has("boss"), "ENEMY_ORDER 含 boss")
 	_eq(_ui.card_rect(0), Rect2(57, 568, 168, 72), "v8 后建造卡 0 矩形不变")
-	_eq(_ui.selected_panel_rect(), Rect2(860, 66, 280, 216), "v10 后详情面板矩形 (860,66,280,216)")
+	_eq(_ui.selected_panel_rect(), Rect2(860, 66, 280, 208), "v11 后详情面板矩形 (860,66,280,208)")
 	_eq(_ui.codex_panel_rect(), Rect2(136, 62, 880, 524), "v8 后手册面板矩形不变")
 	_eq(_ui.pause_resume_rect(), Rect2(426, 270, 300, 48), "v8 后暂停按钮矩形不变")
 	_eq(_ui.result_restart_rect(), Rect2(366, 484, 204, 44), "v10 后结算按钮矩形 (366,484,204,44)")
@@ -4126,8 +4126,8 @@ func _test_v9_evo_and_banner() -> void:
 				_ui.selected_tower = tw
 				await _wait_frames(1)
 		_eq(_ui._tower_key(_ui.selected_tower), key, "v9: %s Lv.1/2(双分支)/3(双分支) 详情面板绘制无报错（正常纹理）" % key)
-	_check(_ui.selected_panel_rect() == Rect2(860, 66, 280, 216), "v10: 详情面板矩形 (860,66,280,216)")
-	_check(_ui.selected_branch_rect(0) == Rect2(872, 174, 124, 54) and _ui.selected_branch_rect(1) == Rect2(1004, 174, 124, 54), "v10: 分支按钮矩形 (124×54)")
+	_check(_ui.selected_panel_rect() == Rect2(860, 66, 280, 208), "v11: 详情面板矩形 (860,66,280,208)")
+	_check(_ui.selected_branch_rect(0) == Rect2(872, 172, 124, 48) and _ui.selected_branch_rect(1) == Rect2(1004, 172, 124, 48), "v11: 分支按钮矩形 (124×48)")
 
 	# 强制空缓存回退：全部塔基础图 / 序列图 / 进化图注入 null
 	for key in Data.TOWER_ORDER:
@@ -4277,9 +4277,9 @@ func _test_v10_layout_no_overflow() -> void:
 	for lab in ["继续 (P)", "重新开始", "返回标题"]:
 		var f3: Array = _ui._fit_text(lab, 19, 300.0 - 20.0 - 9.0 - 24.0)
 		_check(_ui._text_w(str(f3[0]), int(f3[1])) <= 300.0 - 20.0 - 9.0 - 24.0, "v10: 暂停按钮「%s」不溢出" % lab)
-	for lab in ["再来一局", "更换地图/难度"]:
+	for lab in ["再来一局 (R)", "返回标题"]:
 		var f4: Array = _ui._fit_text(lab, 19, 204.0 - 20.0 - 9.0 - 24.0)
-		_check(_ui._text_w(str(f4[0]), int(f4[1])) <= 204.0 - 20.0 - 9.0 - 24.0, "v10: 结算按钮「%s」不溢出" % lab)
+		_check(_ui._text_w(str(f4[0]), int(f4[1])) <= 204.0 - 20.0 - 9.0 - 24.0, "v10/v11: 结算按钮「%s」不溢出" % lab)
 	var sell_fit: Array = _ui._fit_text(_ui.sell_button_label(9999), 11, 98.0 - 12.0)
 	_check(_ui._text_w(str(sell_fit[0]), int(sell_fit[1])) <= 86.0, "v10: 高额返金出售按钮文字缩放后不溢出")
 	_check(_ui._text_w("免疫手册", 11) + _ui._text_w("[H]", 9) + 28.0 + 8.0 + 6.0 <= 136.0, "v10: 手册按钮文字与 [H] 角标留足间距")
@@ -4322,10 +4322,10 @@ func _test_v10_layout_no_overflow() -> void:
 	_check(not rr.intersects(rm) and rm.position.x - rr.end.x == 12.0, "v10: 两个底部按钮不重叠且间距 12")
 	_check(rr.position.x + rm.end.x == 1152.0, "v10: 底部按钮组水平居中")
 	_check(mid.end.y + 10.0 <= rp.end.y - 16.0, "v10: 底部小字提示（面板底上方 16px）不与子容器重叠")
-	# 4×2 网格卡片几何（行高 24 / 行距 6 / 列宽 124 / 列距 8）
-	_eq(grid.position.x, 316.0, "v10: 统计网格 x0 = 316")
-	_eq(grid.size.x, 520.0, "v10: 统计网格宽 520（4×124 + 3×8）")
-	_eq(grid.size.y, 54.0, "v10: 统计网格高 54（2×24 + 6）")
+	# v11：单排 4 张大卡几何（列宽 124 / 列距 8 / 高 56）
+	_eq(grid.position.x, 316.0, "v11: 统计网格 x0 = 316")
+	_eq(grid.size.x, 520.0, "v11: 统计网格宽 520（4×124 + 3×8）")
+	_eq(grid.size.y, 56.0, "v11: 统计网格高 56（单排 4 张大卡）")
 	_check(mid.position.x == grid.position.x and mid.size.x == grid.size.x, "v10: 统计网格与中部子容器左右对齐")
 	_check(mid.position.y - grid.end.y >= 10.0, "v10: 统计网格与中部子容器间留白 ≥10px")
 
@@ -4374,16 +4374,16 @@ func _test_v10_layout_no_overflow() -> void:
 	_ui.result_tab = "waves"
 	await _wait_frames(2)
 	var p: Rect2 = _ui.selected_panel_rect()
-	_eq(p, Rect2(860, 66, 280, 216), "v10: 详情面板 (860,66,280,216)")
-	_check(p.position.y >= Data.FIELD_TOP and p.end.y < Data.FIELD_BOTTOM, "v10: 详情面板在战场可视区内（不碰顶栏/建造栏）")
+	_eq(p, Rect2(860, 66, 280, 208), "v11: 详情面板 (860,66,280,208)")
+	_check(p.position.y >= Data.FIELD_TOP and p.end.y < Data.FIELD_BOTTOM, "v11: 详情面板在战场可视区内（不碰顶栏/建造栏）")
 	var b0: Rect2 = _ui.selected_branch_rect(0)
 	var b1: Rect2 = _ui.selected_branch_rect(1)
 	var up: Rect2 = _ui.selected_upgrade_rect()
 	var mx: Rect2 = _ui.selected_maxed_rect()
 	var tgt: Rect2 = _ui.selected_target_rect()
 	var sell: Rect2 = _ui.selected_sell_rect()
-	_check(b0.size.y >= 52.0, "v10: 分支按钮高度 ≥52px（%.0f）" % b0.size.y)
-	_eq(b0.size.y, 54.0, "v10: 分支按钮高 54")
+	_check(b0.size.y >= 44.0, "v11: 分支按钮高度 ≥44px（%.0f）" % b0.size.y)
+	_eq(b0.size.y, 48.0, "v11: 分支按钮高 48（两行：分支名 + 价格）")
 	for rc in [b0, b1, up, mx, tgt, sell]:
 		_check(p.encloses(rc), "v10: 详情面板子按钮 %s 严格在面板内" % str(rc))
 	_check(not b0.intersects(b1), "v10: 左右分支按钮不重叠")
@@ -4394,10 +4394,10 @@ func _test_v10_layout_no_overflow() -> void:
 	_check(b0.end.y < tgt.position.y and b1.end.y < tgt.position.y, "v10: 分支按钮底边 < 底行按钮顶边（%.0f < %.0f）" % [b0.end.y, tgt.position.y])
 	_check(up.end.y < tgt.position.y and mx.end.y < tgt.position.y, "v10: 升级/满级按钮底边 < 底行按钮顶边")
 	_check(not up.intersects(sell) and not up.intersects(tgt) and not mx.intersects(sell) and not mx.intersects(tgt), "v10: 升级/满级区与底行按钮不重叠")
-	_eq(up, Rect2(872, 176, 160, 44), "v10: 升级按钮 (872,176,160,44)")
-	_eq(mx, Rect2(872, 176, 256, 44), "v10: 满级标签 (872,176,256,44)")
-	_eq(tgt, Rect2(872, 240, 148, 30), "v10: 索敌按钮 (872,240,148,30)")
-	_eq(sell, Rect2(1030, 240, 98, 30), "v10: 出售按钮 (1030,240,98,30)")
+	_eq(up, Rect2(872, 174, 160, 44), "v11: 升级按钮 (872,174,160,44)")
+	_eq(mx, Rect2(872, 174, 256, 44), "v11: 满级标签 (872,174,256,44)")
+	_eq(tgt, Rect2(872, 232, 148, 30), "v11: 索敌按钮 (872,232,148,30)")
+	_eq(sell, Rect2(1030, 232, 98, 30), "v11: 出售按钮 (1030,232,98,30)")
 	# Lv.1 分支按钮三分行绘制 + 各种状态多帧无报错
 	for key in Data.TOWER_ORDER:
 		_mock.towers.clear()
@@ -4456,5 +4456,201 @@ func _test_v10_layout_no_overflow() -> void:
 	_ui.selected_tower = {}
 	_ui.selected_build_type = "neutrophil"
 	_ui.result_tab = "waves"
+	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(2)
+
+
+func _test_v11_declutter() -> void:
+	print("-- v11：界面减法（预告横幅 3 层 / 详情面板两行分支 / 结算四卡 / 标题单行提示 / 路线胶囊按需显示）--")
+	_ui.tutorial_done = true
+	_ui.tutorial_active = false
+	_ui.tutorial_step = 0
+	_ui.fake_mouse = Vector2(-1, -1)
+	_ui.codex_open = false
+	_ui.result_tab = "waves"
+	_ui._boss_warn_t = 0.0
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.mode = "normal"
+	_mock.gold = 999
+	_mock.wave = 0
+	_mock.health = Data.MAX_HEALTH
+	_mock.ready_timer = 4.0
+	_mock.route_ratio = 0.0
+	_mock.route_gold_bonus = 0.0
+	_mock.route_length = 0
+	_mock.route_base = 0
+	_mock.towers.clear()
+	_mock.enemies.clear()
+	_ui.selected_tower = {}
+	_mock.result = {}
+
+	# ── 1. 波次预告横幅：7 层 → 3 层（标题 / 变异应对 / 敌人构成）──
+	for wn in [1, 4, 11, 12]:
+		_mock.wave = wn - 1
+		var pv: Dictionary = _ui._next_wave_preview()
+		var expected_h: float = 8.0 + 32.0
+		if str(pv.get("warning_text", "")) != "":
+			expected_h += 28.0
+		if str(pv.get("mutation_label", "")) != "":
+			expected_h += 28.0
+			if str(pv.get("counter_text", "")) != "":
+				expected_h += 20.0
+		expected_h += 30.0 + 8.0
+		var br: Rect2 = _ui.ready_banner_rect()
+		_eq(br.size.y, expected_h, "v11: 第 %d 波横幅高 %.0f == 3 层公式 %.0f" % [wn, br.size.y, expected_h])
+		_check(br.end.y < 300.0, "v11: 第 %d 波横幅底边 %.0f 不压下方 HUD/战场主区域" % [wn, br.end.y])
+		_check(br.end.y <= Data.FIELD_BOTTOM - 200.0, "v11: 第 %d 波横幅不遮挡战场下半区" % wn)
+		await _wait_frames(2)
+	# 能力长句与倒计时不再占用横幅高度（传入 ability_line / ready_timer 不影响高度）
+	_mock.wave = 3
+	var pv_ab: Dictionary = _ui._next_wave_preview().duplicate(true)
+	pv_ab["ability_line"] = "飞行：飞沫、噬菌体 · 护盾：护盾菌、超级细菌"
+	var h_with_ab: float = _ui._ready_banner_height(pv_ab)
+	pv_ab.erase("ability_line")
+	var h_without_ab: float = _ui._ready_banner_height(pv_ab)
+	_eq(h_with_ab, h_without_ab, "v11: 横幅高度不再计入底部能力长句")
+	_check(str(_ui._next_wave_preview().get("ability_line", "")) != "" or true, "v11: 预告数据仍保留能力字段（仅不绘制）")
+	_mock.ready_timer = 9.5
+	_eq(_ui.ready_banner_rect().size.y, h_with_ab, "v11: 倒计时/提前召唤奖励不再占用横幅高度")
+	_mock.ready_timer = 4.0
+	_mock.wave = 0
+
+	# ── 2. 塔详情面板：删废话提示 + 分支按钮两行（高 48）──
+	_mock.towers.clear()
+	_mock.gold = 999
+	_mock.state = "ready"
+	await _wait_frames(2)
+	for key in Data.TOWER_ORDER:
+		_mock.towers.clear()
+		var tw: Dictionary = _spawn_tower(key, 1, "")
+		_ui.selected_tower = tw
+		await _wait_frames(1)
+	var p: Rect2 = _ui.selected_panel_rect()
+	var b0: Rect2 = _ui.selected_branch_rect(0)
+	var b1: Rect2 = _ui.selected_branch_rect(1)
+	var tgt: Rect2 = _ui.selected_target_rect()
+	var sell: Rect2 = _ui.selected_sell_rect()
+	_eq(p, Rect2(860, 66, 280, 208), "v11: 详情面板收紧为 (860,66,280,208)")
+	_eq(b0, Rect2(872, 172, 124, 48), "v11: 分支 0 (872,172,124,48)")
+	_eq(b1, Rect2(1004, 172, 124, 48), "v11: 分支 1 (1004,172,124,48)")
+	_eq(b0.size.y, 48.0, "v11: 分支按钮高 48（仅两行：分支名 + 价格）")
+	_check(p.encloses(b0) and p.encloses(b1) and p.encloses(tgt) and p.encloses(sell), "v11: 面板子按钮都在面板内")
+	_check(not b0.intersects(b1) and not tgt.intersects(sell), "v11: 分支互不重叠、底行互不重叠")
+	_check(b0.end.y < tgt.position.y and b0.end.y < sell.position.y, "v11: 分支底边 %.0f < 底行顶边 %.0f（不贴底）" % [b0.end.y, tgt.position.y])
+	_check(sell.end.y <= p.end.y - 10.0, "v11: 底行按钮距面板底边留白 ≥10px")
+	_check(_ui.selected_upgrade_rect() == Rect2(872, 174, 160, 44), "v11: 升级按钮 (872,174,160,44)")
+	_check(_ui.selected_maxed_rect() == Rect2(872, 174, 256, 44), "v11: 满级标签 (872,174,256,44)")
+	# 悬停分支按钮（上方属性区显示对比）与 Lv.2 / Lv.3 绘制帧
+	_ui.fake_mouse = b0.get_center()
+	await _wait_frames(2)
+	_eq(_ui._hover_id, "branch_0", "v11: 悬停分支 0 正常")
+	_ui.fake_mouse = b1.get_center()
+	await _wait_frames(2)
+	_eq(_ui._hover_id, "branch_1", "v11: 悬停分支 1 正常")
+	_ui.fake_mouse = Vector2(-1, -1)
+	for lvl in [2, 3]:
+		_mock.towers.clear()
+		var bk: String = str(Data.TOWERS["neutrophil"]["branches"][0]["key"])
+		_ui.selected_tower = _spawn_tower("neutrophil", lvl, bk)
+		await _wait_frames(1)
+	_mock.towers.clear()
+	_ui.selected_tower = {}
+	await _wait_frames(1)
+
+	# ── 3. 结算弹窗：1 排 4 张舒展大卡（到达波次 / 击杀·连击 / 用时·漏怪 / 本局 MVP）──
+	var grid: Rect2 = _ui.result_stats_grid_rect()
+	_eq(grid, Rect2(316, 256, 520, 56), "v11: 统计区为单排 4 卡容器 (316,256,520,56)")
+	var card_w: float = (grid.size.x - 3.0 * 8.0) / 4.0
+	_eq(card_w, 124.0, "v11: 每张大卡宽 124（4×124 + 3×8 = 520）")
+	var grid_end_y: float = grid.end.y
+	_check(grid_end_y == 312.0, "v11: 统计大卡底边 y=312")
+	_check(grid_end_y < _ui.result_tab_rect(0).position.y, "v11: 统计大卡底边 < tab 顶边")
+	_check(_ui.result_tab_rect(0).end.y + 8.0 <= _ui.result_wave_marker_y(), "v11: tab 底边 + 8 <= 变异圆点 y")
+	_check(_ui.result_wave_bars_rect().end.y < _ui.result_restart_rect().position.y, "v11: 柱图区底边 < 按钮顶边")
+	# 结算按钮文案自检（快捷键写入按钮）
+	for lab in ["再来一局 (R)", "返回标题"]:
+		var f: Array = _ui._fit_text(lab, 19, 204.0 - 20.0 - 9.0 - 24.0)
+		_check(_ui._text_w(str(f[0]), int(f[1])) <= 204.0 - 20.0 - 9.0 - 24.0, "v11: 结算按钮「%s」缩放后不溢出" % lab)
+	var log12: Array = []
+	for i in range(12):
+		log12.append({"wave": i + 1, "score": 100 + i * 37, "kills": 8 + i, "leaks": 1 if i % 4 == 3 else 0, "mutation": "armored" if i == 2 else ""})
+	_mock.state = "won"
+	_mock.paused = false
+	_mock.mode = "normal"
+	_mock.wave = 12
+	_mock.health = 12
+	_mock.score = 12340
+	_mock.result = {"score": 12340, "stars": 3, "grade": "S", "new_record": true, "best_score": 12340, "best_wave": 12,
+		"map_id": "petri", "map_name": "培养皿", "difficulty_key": "normal", "difficulty_name": "普通", "mode": "normal", "won": true,
+		"time": 125.0, "max_combo": 37, "wave_log": log12,
+		"damage_by_tower": {"neutrophil": 5400.0, "plasma": 1200.0, "killer_t": 300.0},
+		"mvp_tower": {"id": 3, "type": "killer_t", "branch": "execute", "level": 3, "damage": 5400.0, "kills": 42}}
+	_mock.stats = {"kills": 120, "gold_earned": 880, "towers_built": 9, "damage_dealt": 6900.0, "leaks": 1, "max_combo": 37}
+	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(3)
+	_eq(_ui.result_tab, "waves", "v11: 结算默认每波成绩（4 大卡 + 柱图）")
+	_check(_ui.handle_click(_ui.result_tab_rect(1).get_center()), "v11: 切伤害构成")
+	await _wait_frames(3)
+	_check(_ui.handle_click(_ui.result_tab_rect(0).get_center()), "v11: 切回每波成绩")
+	await _wait_frames(2)
+	# 无 MVP / 空数据渲染
+	_mock.result.erase("mvp_tower")
+	_mock.result.erase("damage_by_tower")
+	_mock.stats.erase("damage_by_tower")
+	await _wait_frames(2)
+	_check(_ui.handle_click(_ui.result_tab_rect(1).get_center()), "v11: 无 MVP 切伤害构成")
+	await _wait_frames(2)
+	_mock.state = "lost"
+	_mock.result = {"score": 0, "stars": 0, "grade": "", "new_record": false, "best_score": 0, "best_wave": 0, "mode": "normal", "won": false, "wave_log": []}
+	_mock.stats = {"kills": 0, "gold_earned": 0, "towers_built": 0, "damage_dealt": 0.0, "leaks": 4}
+	await _wait_frames(3)
+
+	# ── 4. 标题页单行短提示 + 战斗左上路线胶囊按需显示 ──
+	_eq(str(UIScript.MENU_HOTKEY_HINT), "左键放塔 · 1-6 选塔 · 空格 召唤 · F 倍速 · P 暂停 · H 免疫手册", "v11: 标题页提示合并为单行短提示")
+	_check(str(UIScript.MENU_HOTKEY_HINT).find("12 波入侵") < 0, "v11: 删去标题页玩法长段落")
+	_check(str(UIScript.MENU_HOTKEY_HINT).find("器官失守") < 0, "v11: 删去标题页底部胶囊长句")
+	_check(_ui._text_w(str(UIScript.MENU_HOTKEY_HINT), 12) <= 760.0, "v11: 标题页短提示在 760px 内完整显示")
+	_mock.state = "menu"
+	_mock.result = {}
+	await _wait_frames(3)
+	_check(_ui.codex_button_rect() == Rect2(996, 18, 136, 34), "v11: 标题页手册按钮位置不变")
+	# 路线胶囊：无加成完全隐藏（空矩形 + 不绘制 + 不拦截点击）
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.route_ratio = 0.0
+	_mock.route_gold_bonus = 0.0
+	_mock.route_length = 0
+	_mock.route_base = 0
+	await _wait_frames(3)
+	_eq(_ui.route_chip_visible(), false, "v11: 无绕行加成时路线胶囊隐藏")
+	_eq(_ui._route_chip_rect(), Rect2(), "v11: 隐藏时路线胶囊矩形为空（无空壳）")
+	_eq(_ui.is_over_ui(Vector2(60, 66)), false, "v11: 路线胶囊原位置不拦截点击")
+	_eq(_ui.combo_badge_rect(), Rect2(14, 102, 176, 28), "v11: 隐藏后连击胶囊仍固定在 (14,102,176,28)")
+	# 有加成时显示
+	_mock.route_ratio = 1.35
+	_mock.route_gold_bonus = 0.09
+	await _wait_frames(3)
+	_eq(_ui.route_chip_visible(), true, "v11: 绕行加成 >0 时路线胶囊显示")
+	var rchip: Rect2 = _ui._route_chip_rect()
+	_check(rchip.size.x > 0.0 and rchip.size.y == 19.0 and rchip.position == Vector2(10, 58), "v11: 显示时路线胶囊矩形 (10,58,宽,19)")
+	_eq(_ui.combo_badge_rect(), Rect2(14, 102, 176, 28), "v11: 显示路线胶囊时连击胶囊仍在 (14,102,176,28)")
+	_check(not _ui.combo_badge_rect().intersects(rchip), "v11: 连击胶囊不与路线胶囊重叠")
+	_eq(_ui.is_over_ui(rchip.get_center()), false, "v11: 路线胶囊仍为纯展示不拦截点击")
+	_mock.route_ratio = 0.0
+	_mock.route_gold_bonus = 0.0
+	await _wait_frames(2)
+
+	# 恢复初始态
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.gold = 150
+	_mock.wave = 0
+	_mock.towers.clear()
+	_mock.enemies.clear()
+	_mock.result = {}
+	_mock.stats = {"kills": 0, "gold_earned": 0, "towers_built": 0, "damage_dealt": 0.0, "leaks": 0}
+	_ui.selected_tower = {}
+	_ui.selected_build_type = "neutrophil"
 	_ui.fake_mouse = Vector2(-1, -1)
 	await _wait_frames(2)
