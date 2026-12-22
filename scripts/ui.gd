@@ -1342,16 +1342,55 @@ func _draw_tex_cover(tex: Texture2D, rect: Rect2, tint: Color = Color(1, 1, 1, 1
 func _draw_tower_avatar(center: Vector2, radius: float, key: String, alpha: float = 1.0, frame_col: Color = Color(0, 0, 0, 0)) -> void:
 	var def: Dictionary = Data.TOWERS.get(key, Data.TOWERS["neutrophil"])
 	var col: Color = frame_col if frame_col.a > 0.0 else def.color
+	var acc: Color = def.get("accent", col)
 	var r: float = maxf(radius, 4.0)
 	var tex: Texture2D = UI.tower_art(key)
-	var rect := Rect2(center.x - r, center.y - r, r * 2.0, r * 2.0)
 	if tex != null:
-		draw_style_box(_make_sb(Color(0.025, 0.045, 0.11, 0.88), _a(col, 0.72), 8, 1), rect.grow(2.0))
-		draw_texture_rect_region(tex, rect, Rect2(Vector2.ZERO, tex.get_size()), Color(1, 1, 1, alpha * _cur_alpha))
-		draw_style_box(_make_sb(Color(0, 0, 0, 0), _a(col, 0.62), 8, 1), rect.grow(2.0))
+		# v8：透明 RGBA 3D 细胞头像 → 深蓝荧光圆形玻璃托底（塔色柔晕 + 细腻描边），不再用方形底框
+		draw_circle(center, r * 1.36, _a(col, 0.09 * alpha))
+		draw_circle(center, r * 1.19, _a(col, 0.15 * alpha))
+		draw_circle(center, r * 1.05, Color(0.024, 0.040, 0.105, 0.92 * alpha * _cur_alpha))
+		# 上半部玻璃反光
+		draw_circle(center + Vector2(-r * 0.20, -r * 0.28), r * 0.62, Color(0.50, 0.78, 1.0, 0.06 * alpha * _cur_alpha))
+		# 贴图按 radius * 2.15 居中绘制：精灵主体约占圆框 86%~92%，6 张塔视觉大小统一
+		var s: float = r * 2.15
+		var trect := Rect2(center.x - s * 0.5, center.y - s * 0.5, s, s)
+		draw_texture_rect(tex, trect, false, Color(1.08, 1.08, 1.12, alpha * _cur_alpha))
+		# 压在贴图前缘的细腻圆框描边，保持圆形轮廓清晰（主题色细环 + 顶部高光弧）
+		draw_arc(center, r * 1.03, 0.0, TAU, 32, _a(col, 0.80 * alpha), 1.5, true)
+		draw_arc(center, r * 1.03, PI * 1.08, PI * 1.72, 12, Color(1, 1, 1, 0.30 * alpha * _cur_alpha), 1.1, true)
 	else:
+		# 缺图 / 无缓存环境：回退程序化增强图标
 		_draw_tower_icon(center, r * 0.94, key, alpha)
-		draw_arc(center, r + 1.5, 0.0, TAU, 28, _a(col, 0.42), 1.2, true)
+		draw_arc(center, r + 1.5, 0.0, TAU, 28, _a(acc, 0.42), 1.2, true)
+
+
+## v8：病原体头像（免疫手册图鉴用）——深蓝玻璃圆底 + 主题色荧光外晕 + 3D 透明精灵；
+## 缺图 / 无缓存环境平滑回退为原程序化彩色徽章。
+func _draw_enemy_avatar(center: Vector2, radius: float, kind: String, tint_col: Color = Color(0, 0, 0, 0)) -> void:
+	var def: Dictionary = Data.ENEMIES.get(kind, {})
+	var col: Color = tint_col if tint_col.a > 0.0 else def.get("color", Data.PALETTE["accent"])
+	var acc: Color = def.get("accent", col)
+	var r: float = maxf(radius, 4.0)
+	# 底层：柔和深色圆形玻璃托底 + 主题色荧光外晕环
+	draw_circle(center, r * 1.36, _a(col, 0.09))
+	draw_circle(center, r * 1.19, _a(col, 0.17))
+	draw_circle(center, r * 1.05, Color(0.022, 0.038, 0.100, 0.92 * _cur_alpha))
+	draw_circle(center + Vector2(-r * 0.20, -r * 0.28), r * 0.62, Color(0.50, 0.78, 1.0, 0.06 * _cur_alpha))
+	var tex: Texture2D = UI.enemy_art(kind)
+	if tex != null:
+		var s: float = r * 2.15
+		var trect := Rect2(center.x - s * 0.5, center.y - s * 0.5, s, s)
+		draw_texture_rect(tex, trect, false, Color(1.07, 1.07, 1.11, _cur_alpha))
+		# 圆框描边清晰，避免透明精灵边缘融入深底
+		draw_arc(center, r * 1.03, 0.0, TAU, 32, _a(col, 0.82), 1.5, true)
+		draw_arc(center, r * 1.03, PI * 1.08, PI * 1.72, 12, Color(1, 1, 1, 0.30 * _cur_alpha), 1.1, true)
+	else:
+		# 缺图回退：原程序化彩色徽章（圆底 + 外环 + 高光）
+		draw_circle(center, r * 0.64, _a(col, 0.95))
+		draw_arc(center, r * 0.64, 0.0, TAU, 24, _a(acc, 0.78), 1.4, true)
+		draw_circle(center + Vector2(-r * 0.20, -r * 0.20), r * 0.16, Color(1, 1, 1, 0.45 * _cur_alpha))
+		draw_arc(center, r * 1.03, 0.0, TAU, 32, _a(col, 0.55), 1.3, true)
 
 
 func _coverage_overlay(a_top: float, a_bottom: float) -> void:
@@ -4326,14 +4365,9 @@ func _draw_codex_enemies(pal: Dictionary) -> void:
 			float(lay["y0"]) + float(i / 3) * (float(lay["ch"]) + float(lay["gap"])),
 			float(lay["cw"]), float(lay["ch"]))
 		var col: Color = def.get("color", pal.danger)
-		var acc: Color = def.get("accent", col)
 		_codex_card(card, col)
-		# 代表色徽章（圆底 + 外环 + 高光）
-		var ec := Vector2(card.position.x + 28.0, card.position.y + 27.0)
-		draw_circle(ec, 15.0, _a(col, 0.18))
-		draw_circle(ec, 9.5, _a(col, 0.95))
-		draw_arc(ec, 9.5, 0.0, TAU, 24, _a(acc, 0.78), 1.4, true)
-		draw_circle(ec + Vector2(-3.0, -3.0), 2.4, Color(1, 1, 1, 0.45))
+		# v8：3D 高清敌人头像（透明精灵 + 圆形玻璃托底；缺图回退程序化徽章）
+		_draw_enemy_avatar(Vector2(card.position.x + 28.0, card.position.y + 27.0), 15.0, kind, col)
 		_draw_text_fit(Vector2(card.position.x + 50.0, card.position.y + 25.0), str(def.get("name", kind)), 14, Color(0.96, 0.99, 1.0, 0.98), card.size.x - 50.0 - 12.0, true)
 		# 核心数值：血 / 速 /（盾）/ 赏金
 		var sp: Array = ["血 %d" % int(round(float(def.get("hp", 0.0)))), "速 %d" % int(round(float(def.get("speed", 0.0))))]
