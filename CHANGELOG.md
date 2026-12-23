@@ -1,10 +1,10 @@
 # 更新日志（CHANGELOG）
 
-记录《细胞阵地》各版本核心里程碑与本地待发变更。当前线上最新正式版本为 **`v15.0`**；新改动统一在本地分支 `dev/local-polish` 攒批验证，攒够后再统一合入 `main` 发布。
+记录《细胞阵地》各版本核心里程碑与待发变更。当前线上最新正式版本为 **`v16.0`**。
 
 ---
 
-## [Unreleased] — 本地分支 `dev/local-polish`
+## [v16.0] — 模块化架构重构、寻路/渲染修复与文档体系（tag `v16.0`）
 
 ### 架构重构（Phase 0 ~ Phase 4）
 - **渲染层模块化**：`scripts/renderer.gd`（7,125 → 630 行门面）拆分为 `scripts/render/` 下 10 个职责单一子模块（`batch_canvas` / `asset_cache` / `map_layer` / `preview_layer` / `tower_layer` / `enemy_layer` / `unit_fallback` / `fx_events` / `fx_layer` / `overlay_layer`），零性能/DrawCall 回退。
