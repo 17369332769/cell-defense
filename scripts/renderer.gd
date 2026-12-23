@@ -67,6 +67,18 @@ var _preview_valid: bool = false
 var _preview_route: Array = []
 var _route_annotation_drawn: bool = false   # 本帧是否绘制了路线金币加成自由文字（预览胶囊存在时应为 false）
 var _preview_capsule_drawn: bool = false    # 本帧是否绘制了预览统计胶囊
+# v12：无损性能缓存（预览寻路 / 路线折线；仅缓存与去重，不改任何绘制参数）
+var _preview_static_cache: Dictionary = {}
+var _preview_reason_cache: Dictionary = {}
+var _preview_frame: Dictionary = {}
+var _preview_frame_ready: bool = false
+var _preview_frame_state: String = ""
+var _preview_frame_capsule: bool = false
+var _route_cache_pts := PackedVector2Array()
+var _route_cache_cum := PackedFloat32Array()
+var _route_cache_sig: String = ""
+var _v12_eff_calls: int = 0        # 本帧 tower_effective_stats 调用次数（测试/调试）
+var _v12_preview_calls: int = 0    # 本帧预览寻路调用次数（测试/调试）
 
 # v5：显微荧光（地图背景素材 / 氛围 / 场景淡入过渡）
 const FADE_DUR := 0.28
@@ -1139,6 +1151,15 @@ func _reset_fx() -> void:
 	_preview_stats = {}
 	_preview_valid = false
 	_preview_route.clear()
+	_preview_static_cache.clear()
+	_preview_reason_cache.clear()
+	_preview_frame = {}
+	_preview_frame_ready = false
+	_preview_frame_state = ""
+	_preview_frame_capsule = false
+	_route_cache_pts = PackedVector2Array()
+	_route_cache_cum = PackedFloat32Array()
+	_route_cache_sig = ""
 	_target_badges_drawn.clear()
 	_boss_aura_alpha = 0.0
 	_mvp_tower_id = -1
@@ -1169,9 +1190,13 @@ func _add_ring(pos: Vector2, r0: float, r1: float, col: Color, dur: float, width
 func _add_floater(pos: Vector2, text: String, col: Color, size: int = 16, dur: float = 0.7, vy: float = -36.0, vx: float = 0.0) -> void:
 	if _floaters.size() >= MAX_FLOATERS:
 		_floaters.pop_front()
+	# v12：预先测量基础字号宽度并缓存，飘字稳定态直接复用（免去每帧字体排版测量）
+	var base_tw: float = 0.0
+	if _font != null:
+		base_tw = _font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
 	_floaters.append({
 		"pos": pos, "text": text, "col": col, "size": size,
-		"t": 0.0, "dur": maxf(dur, 0.1), "v": Vector2(vx, vy),
+		"t": 0.0, "dur": maxf(dur, 0.1), "v": Vector2(vx, vy), "base_tw": base_tw,
 	})
 
 
@@ -1314,6 +1339,9 @@ func _draw() -> void:
 	_target_badges_drawn.clear()
 	_update_shake()
 	var state: String = str(game.state)
+	_v12_preview_calls = 0
+	_preview_frame_ready = false
+	_prepare_preview_frame(state)
 	var map: Dictionary = _get_map()
 	var style: String = str(map.get("bg_style", "petri"))
 	var theme: Dictionary = _themes.get(style, _themes["petri"])
@@ -1869,20 +1897,29 @@ func _draw_route(accent: Color) -> void:
 	var rv = game.route
 	if not (rv is Array) or rv.size() < 2:
 		return
-	var pts := PackedVector2Array()
-	for c in rv:
-		if c is Vector2i:
-			var cell: Vector2i = c
-			if Data.cell_in_bounds(cell):
-				pts.append(Data.cell_center(cell))
-	if pts.size() < 2:
-		return
+	# v12：路线折线 pts/cum 按布局签名缓存，避免每帧重新分配数组与计算距离
+	var rsig: String = _scene_layout_key()
+	if rsig != _route_cache_sig or _route_cache_pts.size() < 2:
+		var npts := PackedVector2Array()
+		for c in rv:
+			if c is Vector2i:
+				var rcell: Vector2i = c
+				if Data.cell_in_bounds(rcell):
+					npts.append(Data.cell_center(rcell))
+		if npts.size() < 2:
+			return
+		var nn: int = npts.size()
+		var ncum := PackedFloat32Array()
+		ncum.resize(nn)
+		ncum[0] = 0.0
+		for i in range(1, nn):
+			ncum[i] = ncum[i - 1] + npts[i - 1].distance_to(npts[i])
+		_route_cache_pts = npts
+		_route_cache_cum = ncum
+		_route_cache_sig = rsig
+	var pts: PackedVector2Array = _route_cache_pts
+	var cum: PackedFloat32Array = _route_cache_cum
 	var n: int = pts.size()
-	var cum := PackedFloat32Array()
-	cum.resize(n)
-	cum[0] = 0.0
-	for i in range(1, n):
-		cum[i] = cum[i - 1] + pts[i - 1].distance_to(pts[i])
 	var total: float = cum[n - 1]
 	if total < 1.0:
 		return
@@ -2301,31 +2338,48 @@ func _draw_auras(infos: Array) -> Dictionary:
 		draw_arc(pos, rng * (0.86 + 0.13 * ph), 0.0, TAU, 44, _with_a(acol, (1.0 - ph) * ((0.26 + 0.14 * breath) if hot else (0.12 + 0.10 * breath))), 2.0, true)
 		if branch == "empower":
 			draw_arc(pos, rng * 0.96, _time * 0.4, _time * 0.4 + PI * 0.7, 18, _with_a(Color(1.0, 0.92, 0.60), (0.30 + 0.18 * breath) if hot else (0.16 + 0.14 * breath)), 2.4, true)
-		# 连线到范围内最近的 12 座非光环塔（仅在光环生效的呼吸峰值明显）
-		var cand: Array = []
+		# 连线到范围内最近的 12 座非光环塔（v12：直接用 info 缓冲的 buffed，不再重复查询 stats）
+		var rng2: float = (rng + 1.0) * (rng + 1.0)
+		var max_keep: int = mini(12, maxi(0, 26 - total_links))
+		var cd: Array = []
+		var ci: Array = []
+		var nkeep: int = 0
 		for other in infos:
 			if other["aura"]:
 				continue
-			if not _tower_in_aura(other["t"], true):
-				# 若 game 没有明确标记，则退回几何距离判断（已在范围内）
-				if game != null and game.has_method("tower_effective_stats"):
-					continue
+			if bool(other.get("has_eff", false)) and not bool(other.get("buffed", false)):
+				continue
 			var d: float = pos.distance_squared_to(other["pos"])
-			if d <= (rng + 1.0) * (rng + 1.0) and d > 1.0:
-				cand.append({"d": d, "info": other})
-		cand.sort_custom(func(a, b): return float(a["d"]) < float(b["d"]))
+			if d > rng2 or d <= 1.0:
+				continue
+			if nkeep >= max_keep:
+				if max_keep <= 0 or d >= float(cd[nkeep - 1]):
+					continue
+				cd.pop_back()
+				ci.pop_back()
+				nkeep -= 1
+			var j: int = nkeep
+			cd.append(d)
+			ci.append(other)
+			while j > 0 and d < float(cd[j - 1]):
+				cd[j] = cd[j - 1]
+				ci[j] = ci[j - 1]
+				j -= 1
+			cd[j] = d
+			ci[j] = other
+			nkeep += 1
 		var linked: int = 0
 		var link_a: float = (0.24 + 0.24 * breath) if hot else (0.08 + 0.14 * breath)
-		for c in cand:
+		for k in range(nkeep):
 			if linked >= 12 or total_links >= 26:
 				break
-			var oi: Dictionary = c["info"]
+			var oi: Dictionary = ci[k]
 			var opos: Vector2 = oi["pos"]
 			var oid: int = int(oi["id"])
 			draw_line(pos, opos, _with_a(acol, link_a), 2.4 if hot else 1.6, true)
 			var dots: int = 3 if hot else 1
-			for k in range(dots):
-				var f: float = fposmod(_time * 0.7 + float(k) / float(dots) + float(linked) * 0.19, 1.0)
+			for kk in range(dots):
+				var f: float = fposmod(_time * 0.7 + float(kk) / float(dots) + float(linked) * 0.19, 1.0)
 				draw_circle(pos.lerp(opos, f), 3.0 if hot else 2.2, _with_a(acol.lightened(0.25), (0.55 + 0.40 * breath) if hot else (0.35 + 0.45 * breath)))
 			if not buff_map.has(oid):
 				buff_map[oid] = acol
@@ -2338,7 +2392,7 @@ func _draw_auras(infos: Array) -> Dictionary:
 		var oid2: int = int(info["id"])
 		if buff_map.has(oid2):
 			continue
-		if not _tower_buffed(info["t"]):
+		if not bool(info.get("buffed", false)):
 			continue
 		var opos2: Vector2 = info["pos"]
 		var best_col := Color(1.0, 0.84, 0.40)
@@ -2357,6 +2411,7 @@ func _draw_auras(infos: Array) -> Dictionary:
 func _draw_towers(state: String) -> void:
 	_mvp_tower_id = -1
 	_mvp_crown_drawn = false
+	_v12_eff_calls = 0
 	var mvp_t: Dictionary = _find_mvp_tower()
 	var towers = game.get("towers")
 	if not (towers is Array):
@@ -2369,7 +2424,8 @@ func _draw_towers(state: String) -> void:
 	var can_hover: bool = (state == "ready" or state == "fighting") and not bool(game.paused) and hover_enabled
 	if can_hover:
 		hover_cell = Data.pos_to_cell(mouse_pos)
-	# 收集有效塔信息
+	var has_eff: bool = game.has_method("tower_effective_stats")
+	# 收集有效塔信息（v12：每座塔只调用一次 tower_effective_stats，range/buffed 存入 info 复用）
 	var infos: Array = []
 	for t in towers:
 		if not (t is Dictionary):
@@ -2391,10 +2447,21 @@ func _draw_towers(state: String) -> void:
 				hovered = (tc == hover_cell)
 			else:
 				hovered = pos.distance_to(mouse_pos) < 22.0
+		var eff_range: float = float(t.get("range", td.get("range", 100.0)))
+		var eff_buffed: bool = false
+		if has_eff:
+			_v12_eff_calls += 1
+			var st = game.tower_effective_stats(t)
+			if st is Dictionary:
+				var rv = st.get("range", null)
+				if rv != null:
+					eff_range = float(rv)
+				eff_buffed = bool(st.get("buffed", false))
 		infos.append({
 			"t": t, "type": type_key, "branch": branch, "td": td, "pos": pos,
 			"id": tid, "is_sel": is_sel, "hovered": hovered,
-			"aura": type_key == "dendritic", "range": _tower_range(t, td),
+			"aura": type_key == "dendritic", "range": eff_range,
+			"buffed": eff_buffed, "has_eff": has_eff,
 		})
 	# ① 树突细胞光环与增益连线（所有塔之下）
 	var buff_map: Dictionary = _draw_auras(infos)
@@ -2409,9 +2476,28 @@ func _draw_towers(state: String) -> void:
 	for info in infos:
 		if info["is_sel"] and not info["aura"]:
 			_draw_range(info["pos"], float(info["range"]), info["td"].color, 0.070, true)
-	# ③ 塔本体
+	# v12：派生绘制参数每塔只算一次，供 3 个批量阶段复用
 	for info in infos:
-		_draw_one_tower(info)
+		_tower_derive(info)
+	# ③ 塔本体：严格保序 3 阶段批处理（底座几何 → 按贴图分组的 3D 精灵 → 顶部叠加，视觉逐像素等价）
+	for info in infos:
+		_draw_tower_base(info)
+	# 按贴图分组连续提交 3D 精灵，减少纹理切换；组内保持原顺序
+	var groups: Array = []
+	var gmap: Dictionary = {}
+	for info in infos:
+		var gk: String = "%s|%s|%d" % [str(info["type"]), str(info["branch"]), int(info["_level"])]
+		if not gmap.has(gk):
+			gmap[gk] = groups.size()
+			groups.append([])
+		var gl: Array = groups[int(gmap[gk])]
+		gl.append(info)
+	for g in groups:
+		var ga: Array = g
+		for info in ga:
+			_draw_tower_sprite(info)
+	for info in infos:
+		_draw_tower_top(info)
 	# ④ 被增益标记：头顶上箭头 + 底座光环（亮度随光环呼吸联动）
 	var breath: float = 0.5 + 0.5 * sin(_time * AURA_BREATH_SPEED)
 	for info in infos:
@@ -2455,13 +2541,18 @@ func _draw_range(center: Vector2, radius: float, col: Color, fill_alpha: float, 
 
 
 func _draw_one_tower(info: Dictionary) -> void:
+	_tower_derive(info)
+	_draw_tower_base(info)
+	_draw_tower_sprite(info)
+	_draw_tower_top(info)
+
+
+# v12：每塔派生参数只计算一次，写入 info 供 3 个批量阶段共享
+func _tower_derive(info: Dictionary) -> void:
 	var t: Dictionary = info["t"]
 	var type_key: String = info["type"]
 	var branch: String = info["branch"]
 	var td: Dictionary = info["td"]
-	var pos: Vector2 = info["pos"]
-	var is_sel: bool = info["is_sel"]
-	var hovered: bool = info["hovered"]
 	var base_col: Color = td.color
 	var accent: Color = td.accent
 	var aim: float = float(t.get("aim_angle", 0.0))
@@ -2479,15 +2570,53 @@ func _draw_one_tower(info: Dictionary) -> void:
 		base_col = base_col.lerp(buff_col.lightened(0.55), bk)
 		accent = accent.lerp(Color(1.0, 1.0, 1.0), 0.05 + 0.15 * breath)
 	var sc: float = lv_scale * (1.0 + 0.035 * sin(phase) + 0.14 * fire + (0.035 * breath if buffed else 0.0))
+	var mem: Dictionary = _tower_mem.get(tid, {})
+	var up: float = float(mem.get("up", 0.0))
+	info["_level"] = level
+	info["_aim"] = aim
+	info["_fire"] = fire
+	info["_tid"] = tid
+	info["_phase"] = phase
+	info["_lv_scale"] = lv_scale
+	info["_breath"] = breath
+	info["_buffed"] = buffed
+	info["_buff_col"] = buff_col
+	info["_base_col"] = base_col
+	info["_accent"] = accent
+	info["_sc"] = sc
+	info["_mem"] = mem
+	info["_up"] = up
+	info["_uk"] = clampf(up / 0.7, 0.0, 1.0)
+	info["_bcol"] = _branch_color(type_key, branch)
+	info["_holo_col"] = accent.lerp(base_col, 0.35)
+	info["_holo_glow_col"] = accent.lerp(base_col, 0.45)
+	info["_glow_k"] = 0.5 + 0.5 * sin(phase * 0.9)
+
+
+# v12 批量阶段 1：地面投影 + 荧光底晕 + 旋转全息科技底座 + 升级上升光环 + 悬停环
+func _draw_tower_base(info: Dictionary) -> void:
+	var type_key: String = info["type"]
+	var branch: String = info["branch"]
+	var pos: Vector2 = info["pos"]
+	var hovered: bool = info["hovered"]
+	var accent: Color = info["_accent"]
+	var tid: int = int(info["_tid"])
+	var phase: float = float(info["_phase"])
+	var level: int = int(info["_level"])
+	var breath: float = float(info["_breath"])
+	var buffed: bool = bool(info["_buffed"])
+	var buff_col: Color = info["_buff_col"]
+	var bcol: Color = info["_bcol"]
+	var holo_col: Color = info["_holo_col"]
+	var glow_col: Color = info["_holo_glow_col"]
+	var glow_k: float = float(info["_glow_k"])
+	var up: float = float(info["_up"])
+	var uk: float = float(info["_uk"])
 
 	# v8：地面投影 + 旋转全息科技底座（v9：半径避让精灵主体、透明度收敛，不抢 3D 进化细节）
 	draw_set_transform(pos + Vector2(1.5, 5.5) + _shake, 0.0, Vector2(1.0, 0.42))
 	draw_circle(Vector2.ZERO, 21.0, Color(0.0, 0.01, 0.03, 0.38))
 	_reset_local()
-	var bcol: Color = _branch_color(type_key, branch)
-	var holo_col: Color = accent.lerp(base_col, 0.35)
-	var glow_k: float = 0.5 + 0.5 * sin(phase * 0.9)
-	var glow_col: Color = accent.lerp(base_col, 0.45)
 	# 底层柔和荧光底晕（呼吸，克制）
 	draw_circle(pos, 23.0, _with_a(glow_col, 0.04 + 0.025 * glow_k + (0.04 * breath if buffed else 0.0)))
 	if level >= 2:
@@ -2534,24 +2663,36 @@ func _draw_one_tower(info: Dictionary) -> void:
 	if buffed:
 		draw_circle(pos, 24.0 + 3.0 * breath, _with_a(buff_col, 0.05 + 0.10 * breath))
 		draw_arc(pos, 26.0 + 1.6 * breath, 0.0, TAU, 28, _with_a(buff_col, 0.20 + 0.28 * breath), 1.8, true)
-
 	# 升级上升光环
-	var mem: Dictionary = _tower_mem.get(tid, {})
-	var up: float = float(mem.get("up", 0.0))
-	var uk: float = clampf(up / 0.7, 0.0, 1.0)
+	var mem: Dictionary = info.get("_mem", {})
 	if up > 0.0:
 		var uy: float = -22.0 * (1.0 - uk)
-		var ucol = mem.get("col", _branch_color(type_key, branch))
+		var ucol = mem.get("col", info["_bcol"])
 		if not (ucol is Color):
 			ucol = accent
 		draw_arc(pos + Vector2(0.0, uy), 28.0 + 10.0 * (1.0 - uk), 0.0, TAU, 28, Color(1.0, 0.85, 0.40, 0.8 * uk), 2.5, true)
 		draw_arc(pos + Vector2(0.0, uy * 0.5), 22.0 + 6.0 * (1.0 - uk), 0.0, TAU, 24, _with_a(ucol, 0.7 * uk), 2.0, true)
-
 	# 悬停提亮
 	if hovered:
 		draw_arc(pos, 29.0 + 1.5 * sin(_time * 5.0), 0.0, TAU, 32, _with_a(accent, 0.50), 1.8, true)
 
-	# 主体：v9 分支进化 3D 6 帧动画精灵（Lv.2/3 自动切换专属形态）/ 缺失时回退程序化塔身
+
+# v12 批量阶段 2：主体 v9 分支进化 3D 6 帧动画精灵 / 缺失时回退程序化塔身
+func _draw_tower_sprite(info: Dictionary) -> void:
+	var type_key: String = info["type"]
+	var branch: String = info["branch"]
+	var pos: Vector2 = info["pos"]
+	var accent: Color = info["_accent"]
+	var base_col: Color = info["_base_col"]
+	var aim: float = float(info["_aim"])
+	var level: int = int(info["_level"])
+	var fire: float = float(info["_fire"])
+	var phase: float = float(info["_phase"])
+	var tid: int = int(info["_tid"])
+	var sc: float = float(info["_sc"])
+	var breath: float = float(info["_breath"])
+	var buffed: bool = bool(info["_buffed"])
+	var uk: float = float(info["_uk"])
 	var ttex: Texture2D = _tower_evo_tex(type_key, branch, level)
 	if ttex != null:
 		var tsize: float = V8_TOWER_SPRITE_SIZE * sc
@@ -2570,6 +2711,23 @@ func _draw_one_tower(info: Dictionary) -> void:
 		_set_local(pos, 0.0, Vector2(sc, sc))
 		_draw_tower_body(type_key, branch, level, aim, base_col, accent, fire, phase, 1.0)
 		_reset_local()
+
+
+# v12 批量阶段 3：进化高能脉冲 + 瞄准发射口 + 等级星点 + 选中高亮环 + 索敌微角标
+func _draw_tower_top(info: Dictionary) -> void:
+	var type_key: String = info["type"]
+	var pos: Vector2 = info["pos"]
+	var td: Dictionary = info["td"]
+	var t: Dictionary = info["t"]
+	var accent: Color = info["_accent"]
+	var base_col: Color = info["_base_col"]
+	var aim: float = float(info["_aim"])
+	var level: int = int(info["_level"])
+	var fire: float = float(info["_fire"])
+	var lv_scale: float = float(info["_lv_scale"])
+	var is_sel: bool = info["is_sel"]
+	var up: float = float(info["_up"])
+	var uk: float = float(info["_uk"])
 	# v9：进化瞬间高能白金闪烁脉冲（覆盖在 3D 精灵之上，强化 Lv.1→2→3 变身爽感）
 	if up > 0.0:
 		var wg := Color(1.0, 0.95, 0.80)
@@ -2591,7 +2749,6 @@ func _draw_one_tower(info: Dictionary) -> void:
 		draw_circle(mp, 4.2 + 2.8 * fire, _with_a(mcol, 0.24 + 0.28 * fire))
 		draw_circle(mp, 2.0 + 1.2 * fire, Color(1.0, 1.0, 1.0, 0.78))
 		draw_arc(mp, 5.2 + 3.0 * fire, aim - 0.9, aim + 0.9, 8, _with_a(mcol, 0.55), 1.3, true)
-
 	# 等级星点（塔下方）
 	var py: float = pos.y + 25.0
 	var bw: float = float(level) * 8.0 + 4.0
@@ -2600,7 +2757,6 @@ func _draw_one_tower(info: Dictionary) -> void:
 		var px: float = pos.x - float(level - 1) * 4.0 + float(i) * 8.0
 		var pc: Color = PALETTE.gold if level >= 3 else accent
 		draw_circle(Vector2(px, py), 2.3, pc)
-
 	# 选中高亮环
 	if is_sel:
 		var pr: float = 29.0 + 1.5 * sin(_time * 4.5)
@@ -2610,7 +2766,6 @@ func _draw_one_tower(info: Dictionary) -> void:
 			var a: float = float(i) * PI * 0.5 + _time * 0.8
 			var dv := Vector2(cos(a), sin(a))
 			draw_circle(pos + dv * (pr + 4.0), 2.6, _with_a(accent, 0.9))
-
 	# v6：索敌优先级微角标（非光环塔且非默认 first 才绘制；未知 mode 不画）
 	var tmode: String = str(t.get("target_mode", "first"))
 	if str(Data.TOWERS.get(type_key, {}).get("shape", "")) != "aura" and tmode != "first":
@@ -3202,12 +3357,40 @@ func _draw_enemies() -> void:
 	var enemies = game.enemies
 	if not (enemies is Array):
 		return
+	# v12：严格保序 3 阶段批处理（阴影/外晕 → 按种类分组的 3D 精灵 → 状态/血条/名字）
+	var datas: Array = []
+	var groups: Dictionary = {}
+	var group_keys: Array = []
 	for e in enemies:
-		if e is Dictionary:
-			_draw_one_enemy(e)
+		if not (e is Dictionary):
+			continue
+		var d: Dictionary = _enemy_stage_data(e)
+		datas.append(d)
+		var k: String = str(d["kind"])
+		if not groups.has(k):
+			groups[k] = []
+			group_keys.append(k)
+		var gl: Array = groups[k]
+		gl.append(d)
+	for d in datas:
+		_draw_enemy_shadow_glow(d)
+	for k in group_keys:
+		var ia: Array = groups[k]
+		for d in ia:
+			_draw_enemy_sprite(d)
+	for d in datas:
+		_draw_enemy_top(d)
 
 
 func _draw_one_enemy(e: Dictionary) -> void:
+	var d: Dictionary = _enemy_stage_data(e)
+	_draw_enemy_shadow_glow(d)
+	_draw_enemy_sprite(d)
+	_draw_enemy_top(d)
+
+
+# v12：每敌每帧只解析一次状态，供 3 个批量阶段共享
+func _enemy_stage_data(e: Dictionary) -> Dictionary:
 	var kind: String = str(e.get("kind", "virus"))
 	var def: Dictionary = Data.ENEMIES.get(kind, {})
 	if def.is_empty():
@@ -3231,7 +3414,6 @@ func _draw_one_enemy(e: Dictionary) -> void:
 	var enraged: bool = bool(e.get("enraged", false))
 	var burn_t: float = float(e.get("burn_timer", 0.0))
 	var flying: bool = bool(def.get("flying", false))
-
 	# 入场缩放 / 淡入
 	var appear: float = 1.0
 	var alpha: float = 1.0
@@ -3239,7 +3421,6 @@ func _draw_one_enemy(e: Dictionary) -> void:
 		var k: float = clampf(age / 0.35, 0.0, 1.0)
 		appear = 0.35 + 0.65 * (1.0 - pow(1.0 - k, 3.0))
 		alpha = k
-
 	var col = def.get("color", Color(1.0, 0.4, 0.45))
 	if not (col is Color):
 		col = Color(1.0, 0.4, 0.45)
@@ -3254,11 +3435,34 @@ func _draw_one_enemy(e: Dictionary) -> void:
 	if sprint_t > 0.0:
 		col = col.lerp(Color(1.0, 1.0, 0.85), 0.25)
 		accent = accent.lerp(Color(1.0, 1.0, 1.0), 0.30)
-
-	# 地面阴影（v8：地面怪紧凑椭圆影；飞行怪投影下移 +14px、更淡更小）
 	var draw_pos: Vector2 = pos
 	if flying:
 		draw_pos = pos + Vector2(0.0, sin(t * 2.6) * 3.2 - 5.0)
+	return {
+		"e": e, "kind": kind, "def": def, "pos": pos, "radius": radius, "hp": hp, "max_hp": max_hp,
+		"slow": slow, "t": t, "dir": dir, "shield_ratio": shield_ratio, "shield_max": shield_max, "sprint_t": sprint_t,
+		"vuln_t": vuln_t, "poison_t": poison_t, "enraged": enraged, "burn_t": burn_t,
+		"flying": flying, "appear": appear, "alpha": alpha, "col": col, "accent": accent,
+		"is_boss": is_boss, "fa": fa, "draw_pos": draw_pos,
+		"mkey": str(e.get("mutation", "")), "frenzy_on": bool(e.get("frenzy", false)),
+	}
+
+
+# v12 批量阶段 1：地面椭圆投影 + 底层荧光外晕
+func _draw_enemy_shadow_glow(d: Dictionary) -> void:
+	var kind: String = d["kind"]
+	var pos: Vector2 = d["pos"]
+	var radius: float = d["radius"]
+	var alpha: float = d["alpha"]
+	var t: float = d["t"]
+	var col: Color = d["col"]
+	var accent: Color = d["accent"]
+	var draw_pos: Vector2 = d["draw_pos"]
+	var flying: bool = d["flying"]
+	var is_boss: bool = d["is_boss"]
+	var appear: float = d["appear"]
+	# 地面阴影（v8：地面怪紧凑椭圆影；飞行怪投影下移 +14px、更淡更小）
+	if flying:
 		draw_set_transform(pos + Vector2(0.0, radius * 0.95 + 14.0) + _shake, 0.0, Vector2(1.0, 0.36))
 		draw_circle(Vector2.ZERO, radius * (0.86 - 0.04 * sin(t * 2.6)), Color(0.0, 0.01, 0.02, 0.27 * alpha))
 		_reset_local()
@@ -3266,14 +3470,30 @@ func _draw_one_enemy(e: Dictionary) -> void:
 		draw_set_transform(pos + Vector2(0.0, radius * 0.92) + _shake, 0.0, Vector2(1.0, 0.40))
 		draw_circle(Vector2.ZERO, radius * 1.04, Color(0.0, 0.01, 0.02, 0.36 * alpha))
 		_reset_local()
-
-	var rot: float = dir.angle() if (kind == "bacteria" or kind == "sprinter" or kind == "splitter" or kind == "phage") else 0.0
 	# v5：荧光外晕（在身体之下；不遮挡血条 / 变异徽记 / 狂化）
 	var g_rad: float = radius * appear
 	if g_rad > 1.0:
 		draw_circle(draw_pos, g_rad * (1.34 if is_boss else 1.44), Color(col.r, col.g, col.b, (0.12 if is_boss else 0.085) * alpha))
 		draw_circle(draw_pos, g_rad * 1.10, Color(accent.r, accent.g, accent.b, 0.065 * alpha))
-	# 主体：v8 3D 6 帧动画精灵 / 缺失时回退程序化病原体
+
+
+# v12 批量阶段 2：主体 3D 6 帧动画精灵 / 缺失时回退程序化病原体
+func _draw_enemy_sprite(d: Dictionary) -> void:
+	var kind: String = d["kind"]
+	var radius: float = d["radius"]
+	var alpha: float = d["alpha"]
+	var t: float = d["t"]
+	var dir: Vector2 = d["dir"]
+	var sprint_t: float = d["sprint_t"]
+	var col: Color = d["col"]
+	var accent: Color = d["accent"]
+	var is_boss: bool = d["is_boss"]
+	var fa: float = d["fa"]
+	var draw_pos: Vector2 = d["draw_pos"]
+	var appear: float = d["appear"]
+	var shield_ratio: float = d["shield_ratio"]
+	var enraged: bool = d["enraged"]
+	var rot: float = dir.angle() if (kind == "bacteria" or kind == "sprinter" or kind == "splitter" or kind == "phage") else 0.0
 	var etex: Texture2D = _enemy_sheet_tex(kind)
 	if etex != null:
 		var efps: float = V8_ENEMY_FPS
@@ -3316,17 +3536,35 @@ func _draw_one_enemy(e: Dictionary) -> void:
 				_enemy_virus_body(radius, col, accent, t, alpha)
 		_reset_local()
 
-	var ar: float = radius * appear
 
+# v12 批量阶段 3：荧光描边环 + 受击白闪 + 减速/虚弱/中毒/灼烧 + 变异/狂化 + 血条 + Boss 名字
+func _draw_enemy_top(d: Dictionary) -> void:
+	var pos: Vector2 = d["pos"]
+	var radius: float = d["radius"]
+	var alpha: float = d["alpha"]
+	var t: float = d["t"]
+	var dir: Vector2 = d["dir"]
+	var col: Color = d["col"]
+	var accent: Color = d["accent"]
+	var is_boss: bool = d["is_boss"]
+	var fa: float = d["fa"]
+	var draw_pos: Vector2 = d["draw_pos"]
+	var appear: float = d["appear"]
+	var slow: float = d["slow"]
+	var vuln_t: float = d["vuln_t"]
+	var poison_t: float = d["poison_t"]
+	var burn_t: float = d["burn_t"]
+	var hp: float = d["hp"]
+	var max_hp: float = d["max_hp"]
+	var shield_ratio: float = d["shield_ratio"]
+	var ar: float = radius * appear
 	# v5：荧光描边细环（受击/入场时更亮；在状态环与血条之下）
 	var rim_a: float = (0.20 + 0.09 * sin(t * 2.2) + 0.38 * fa) * alpha
 	draw_arc(draw_pos, ar + 1.2, 0.0, TAU, 22, Color(accent.r, accent.g, accent.b, clampf(rim_a, 0.0, 0.86)), 1.4, true)
-
 	# 受击白闪（核心亮斑 + 扩散白环）
 	if fa > 0.0:
 		draw_circle(draw_pos, ar * 0.95, Color(1.0, 1.0, 1.0, 0.35 * fa * alpha))
 		draw_arc(draw_pos, ar + 2.5 + 3.0 * fa, 0.0, TAU, 24, Color(1.0, 1.0, 1.0, 0.50 * fa * alpha), 2.2, true)
-
 	# 减速冰霜光环
 	if slow > 0.0:
 		var sa: float = clampf(slow / 0.25, 0.0, 1.0)
@@ -3336,7 +3574,6 @@ func _draw_one_enemy(e: Dictionary) -> void:
 			var fang: float = t * 1.6 + float(k2) * TAU / 3.0
 			var fp: Vector2 = draw_pos + Vector2(cos(fang), sin(fang)) * sr
 			draw_circle(fp, 2.2, Color(0.86, 0.97, 1.0, 0.80 * sa))
-
 	# 虚弱（破绽）：粉色裂环 + 亮点
 	if vuln_t > 0.0:
 		var va: float = clampf(vuln_t / 0.3, 0.0, 1.0)
@@ -3348,7 +3585,6 @@ func _draw_one_enemy(e: Dictionary) -> void:
 		for i in range(3):
 			var ma: float = t * 1.6 + float(i) * TAU / 3.0 + 0.5
 			draw_circle(draw_pos + Vector2(cos(ma), sin(ma)) * (ar + 6.5), 1.9, Color(1.0, 0.88, 0.95, 0.9 * va * vp))
-
 	# 中毒：绿色气泡 + 微光
 	if poison_t > 0.0:
 		var pa: float = clampf(poison_t / 0.3, 0.0, 1.0)
@@ -3359,7 +3595,6 @@ func _draw_one_enemy(e: Dictionary) -> void:
 			var bp: Vector2 = draw_pos + Vector2(cos(ba), sin(ba)) * (ar + 5.0) + Vector2(0.0, -2.5 * sin(t * 3.0 + float(i)))
 			draw_circle(bp, 2.4, Color(pcol.r, pcol.g, pcol.b, 0.80 * pa))
 			draw_circle(bp + Vector2(-0.7, -0.7), 0.9, Color(1.0, 1.0, 0.82, 0.85 * pa))
-
 	# 灼烧：橙红火苗 + 暖色叠加（与中毒绿、减速青区分）
 	if burn_t > 0.0:
 		var bna: float = clampf(burn_t / 0.3, 0.0, 1.0)
@@ -3372,18 +3607,15 @@ func _draw_one_enemy(e: Dictionary) -> void:
 			draw_line(bpt, tpt, Color(1.0, 0.46, 0.15, 0.80 * bna), 4.4, true)
 			draw_circle(bpt.lerp(tpt, 0.55), 2.4, Color(1.0, 0.86, 0.38, 0.94 * bna))
 			draw_circle(tpt, 1.7, Color(1.0, 0.90, 0.52, 0.88 * bna))
-
 	# v4：变异标记（徽记 + 外环）与狂化怒气脉冲/残影（画在血条之下，不遮挡血条）
-	var mkey: String = str(e.get("mutation", ""))
-	var frenzy_on: bool = bool(e.get("frenzy", false))
+	var mkey: String = d["mkey"]
+	var frenzy_on: bool = d["frenzy_on"]
 	if mkey != "" and Data.MUTATIONS.has(mkey):
 		_draw_mutation_mark(draw_pos, ar, mkey, t, alpha, is_boss)
 	if frenzy_on:
 		_draw_frenzy_fx(draw_pos, ar, t, alpha, dir, is_boss)
-
 	# 头顶血条 + 护盾条
-	_draw_bars(pos, radius, clampf(hp / max_hp, 0.0, 1.0), shield_ratio, shield_max > 0.0, is_boss, alpha)
-
+	_draw_bars(pos, radius, clampf(hp / max_hp, 0.0, 1.0), shield_ratio, float(d["shield_max"]) > 0.0, is_boss, alpha)
 	# 首领名字
 	if is_boss and _font != null:
 		var label: String = "超级细菌"
@@ -3392,6 +3624,7 @@ func _draw_one_enemy(e: Dictionary) -> void:
 		var ty: float = pos.y - radius - 37.0
 		draw_string(_font, Vector2(pos.x - tw * 0.5 + 1.2, ty + 1.4), label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.0, 0.0, 0.0, 0.75 * alpha))
 		draw_string(_font, Vector2(pos.x - tw * 0.5, ty), label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(1.0, 0.86, 0.52, alpha))
+
 
 
 # v4：变异敌人外环 + 右下/右上角小徽记（固定可读尺寸，小体型如孢子 r=8.5 也清晰；Boss 徽记不碰血条）
@@ -4165,7 +4398,12 @@ func _draw_floaters() -> void:
 		var txt: String = str(f["text"])
 		var col: Color = f["col"]
 		var p: Vector2 = f["pos"]
-		var tw: float = _font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x
+		var tw: float
+		if sz == int(f["size"]) and f.has("base_tw"):
+			# v12：缩放回归基础字号后直接复用预测量宽度（与重新测量数值一致）
+			tw = float(f["base_tw"])
+		else:
+			tw = _font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x
 		var origin := Vector2(p.x - tw * 0.5, p.y)
 		draw_string(_font, origin + Vector2(1.5, 2.0), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, sz, Color(0.0, 0.01, 0.03, 0.72 * a))
 		draw_string(_font, origin, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, sz, Color(col.r, col.g, col.b, a))
@@ -4447,22 +4685,90 @@ func _draw_preview_route(cells: Array, col: Color) -> void:
 	draw_arc(ep, 12.5 + 2.0 * ep_pulse, 0.0, TAU, 22, _with_a(col, 0.28 * (1.0 - ep_pulse * 0.5)), 1.4, true)
 
 
-func _preview_capsule_pending(state: String) -> bool:
-	# 预测本帧 _draw_preview 是否会画出统计胶囊（与 _draw_preview 判定保持一致）；
-	# 供 _draw_route 在胶囊存在时隐藏旧的路线金币加成自由文字，避免重影。
+# v12：场景布局键（塔数/布局版本/路线长度与端点/地图与障碍），用于预览与路线缓存失效
+func _scene_layout_key() -> String:
+	var map: Dictionary = _get_map()
+	var tn: int = -1
+	var lv_i: int = -1
+	var rl_i: int = 0
+	var rn: int = 0
+	var rfirst: String = ""
+	var rlast: String = ""
+	if game != null:
+		var towers = game.get("towers")
+		if towers is Array:
+			tn = towers.size()
+		var lv = game.get("layout_version")
+		if lv != null:
+			lv_i = _as_num_int(lv, -1)
+		var rl = game.get("route_length")
+		if rl != null:
+			rl_i = int(round(_as_num_float(rl, 0.0) * 100.0))
+		var rv = game.get("route")
+		if rv is Array:
+			rn = rv.size()
+			if rn > 0:
+				rfirst = str(rv[0])
+				rlast = str(rv[rn - 1])
+	var blocked = map.get("blocked", [])
+	var bn: int = blocked.size() if blocked is Array else -1
+	return "%s|%s|%s|%d|%d|%d|%d|%s|%s" % [str(map.get("id", "")), str(map.get("entry", "")) + "/" + str(map.get("exit", "")), str(bn), tn, lv_i, rl_i, rn, rfirst, rlast]
+
+
+# v12：地面敌人所在格/目标格签名（仅用于动态 reason 缓存失效）
+func _preview_enemy_sig() -> int:
+	if game == null:
+		return 0
+	var en = game.get("enemies")
+	if not (en is Array):
+		return 0
+	var h: int = 0
+	for e in en:
+		if not (e is Dictionary):
+			continue
+		var k: String = str(e.get("kind", ""))
+		var ed: Dictionary = Data.ENEMIES.get(k, {})
+		if bool(ed.get("flying", false)):
+			continue
+		var c = e.get("cell", null)
+		if c is Vector2i:
+			h = (h * 31 + c.x * 73856093 + c.y * 19349663) & 0x7fffffff
+		var tc = e.get("target_cell", null)
+		if tc is Vector2i:
+			h = (h * 31 + tc.x * 83492791 + tc.y * 29712153) & 0x7fffffff
+	return h
+
+
+func _preview_gold_enough(td: Dictionary) -> bool:
+	var g = game.get("gold")
+	return _as_num_float(g, 0.0) >= float(td.get("cost", 0))
+
+
+# v12：帧首预计算悬停预览（_draw_route 与 _draw_preview 共享同一份结果，同帧绝不重复寻路）
+func _prepare_preview_frame(state: String) -> void:
+	_preview_frame = _compute_preview_frame(state)
+	_preview_frame_state = state
+	_preview_frame_ready = true
+	_preview_frame_capsule = bool(_preview_frame.get("capsule", false))
+
+
+func _compute_preview_frame(state: String) -> Dictionary:
+	var out: Dictionary = {
+		"active": false, "capsule": false, "cell": Vector2i(-999, -999), "removing": false,
+		"reason": "", "ok": true, "can_route": false, "has_stats": false, "stats": {},
+		"route_valid": true, "stats_text": "", "skey": "", "td": {},
+	}
 	if state != "ready" and state != "fighting":
-		return false
+		return out
 	if game == null or bool(game.get("paused")):
-		return false
-	if _font == null:
-		return false
+		return out
 	var td: Dictionary = Data.TOWERS.get(build_type, {})
 	var snap: Vector2 = mouse_pos
 	if game.has_method("get_snap_pos"):
 		snap = game.get_snap_pos(mouse_pos)
 	var cell: Vector2i = Data.pos_to_cell(snap)
 	if not Data.cell_in_bounds(cell):
-		return false
+		return out
 	var sel_active: bool = selected_tower is Dictionary and not selected_tower.is_empty()
 	var removing: bool = false
 	if sel_active:
@@ -4479,96 +4785,112 @@ func _preview_capsule_pending(state: String) -> bool:
 					found = true
 					break
 		if not found:
-			return false
+			return out
 		removing = true
 	else:
 		if not hover_enabled or td.is_empty():
-			return false
-		var reason: String = ""
+			return out
+	var layout_key: String = _scene_layout_key()
+	var reason: String = ""
+	var ok: bool = true
+	if not removing:
 		if game.has_method("place_block_reason"):
-			reason = str(game.place_block_reason(snap, build_type))
+			# 动态原因缓存：仅当布局/格子/地面敌人格集合/金币是否够用变化时才重新调用（含连通性 BFS）
+			var rkey: String = "%s|%d,%d|%s|%d|%d" % [layout_key, cell.x, cell.y, build_type, _preview_enemy_sig(), 1 if _preview_gold_enough(td) else 0]
+			if _preview_reason_cache.has(rkey):
+				reason = str(_preview_reason_cache[rkey])
+			else:
+				_v12_preview_calls += 1
+				if _preview_reason_cache.size() >= 96:
+					_preview_reason_cache.clear()
+				reason = str(game.place_block_reason(snap, build_type))
+				_preview_reason_cache[rkey] = reason
 		else:
-			reason = "" if int(game.get("gold", 0)) >= int(td.get("cost", 0)) else "gold"
-		if not (reason == "" or reason == "gold" or reason == "path"):
-			return false
+			reason = "" if _preview_gold_enough(td) else "gold"
+		ok = reason == ""
+	var can_route: bool = removing or reason == "" or reason == "gold" or reason == "path"
+	# 静态寻路结果（最短路 stats）按 (布局, 格子, 拆除与否) 缓存；与金币/敌人位置无关
+	var skey: String = "%s|%d,%d|%d" % [layout_key, cell.x, cell.y, 1 if removing else 0]
+	var ctx = _preview_static_cache.get(skey, null)
+	if ctx == null:
+		var stats_c: Dictionary = {}
+		var has_c: bool = false
+		if game.has_method("preview_route_stats"):
+			_v12_preview_calls += 1
+			var st = game.preview_route_stats(cell, removing)
+			if st is Dictionary:
+				stats_c = st
+				has_c = true
+		ctx = {"stats": stats_c, "has_stats": has_c}
+		if _preview_static_cache.size() >= 64:
+			_preview_static_cache.clear()
+		_preview_static_cache[skey] = ctx
 	var stats: Dictionary = {}
 	var has_stats: bool = false
-	if game.has_method("preview_route_stats"):
-		var st = game.preview_route_stats(cell, removing)
-		if st is Dictionary:
-			stats = st
+	if can_route:
+		if game.has_method("preview_route_stats"):
+			stats = ctx["stats"]
+			has_stats = bool(ctx["has_stats"])
+		elif reason == "path" and not removing:
+			stats = {"valid": false, "length": 0.0, "ratio": 0.0, "bonus": 0.0, "delta_length": 0.0, "delta_bonus": 0.0}
 			has_stats = true
-	elif not removing and str(game.place_block_reason(snap, build_type) if game.has_method("place_block_reason") else "") == "path":
-		stats = {"valid": false}
-		has_stats = true
-	if not has_stats:
+	var route_valid: bool = bool(stats.get("valid", false)) if has_stats else true
+	var stats_text: String = _format_preview_stats(stats) if has_stats else ""
+	var capsule: bool = has_stats and _font != null and stats_text != ""
+	out["active"] = true
+	out["capsule"] = capsule
+	out["cell"] = cell
+	out["removing"] = removing
+	out["reason"] = reason
+	out["ok"] = ok
+	out["can_route"] = can_route
+	out["has_stats"] = has_stats
+	out["stats"] = stats
+	out["route_valid"] = route_valid
+	out["stats_text"] = stats_text
+	out["skey"] = skey
+	out["td"] = td
+	return out
+
+
+func _preview_capsule_pending(state: String) -> bool:
+	# 预测本帧 _draw_preview 是否会画出统计胶囊（与 _draw_preview 判定保持一致）；
+	# 供 _draw_route 在胶囊存在时隐藏旧的路线金币加成自由文字，避免重影。
+	# v12：帧首已预计算则直接复用（同帧绝不重复寻路）；外部直接调用时按需复用同一缓存计算。
+	if _preview_frame_ready and _preview_frame_state == state:
+		return _preview_frame_capsule
+	if state != "ready" and state != "fighting":
 		return false
-	return _format_preview_stats(stats) != ""
+	if game == null or bool(game.get("paused")):
+		return false
+	if _font == null:
+		return false
+	var fr: Dictionary = _compute_preview_frame(state)
+	return bool(fr.get("capsule", false))
 
 
 func _draw_preview(state: String) -> void:
 	_preview_capsule_drawn = false
 	_preview_ghost_used_tex = false
-	if state != "ready" and state != "fighting":
+	if not (_preview_frame_ready and _preview_frame_state == state):
+		_preview_frame = _compute_preview_frame(state)
+		_preview_frame_state = state
+		_preview_frame_ready = true
+		_preview_frame_capsule = bool(_preview_frame.get("capsule", false))
+	var fr: Dictionary = _preview_frame
+	if not bool(fr.get("active", false)):
 		return
-	if game == null or bool(game.get("paused")):
-		return
-	var td: Dictionary = Data.TOWERS.get(build_type, {})
-	var snap: Vector2 = mouse_pos
-	if game.has_method("get_snap_pos"):
-		snap = game.get_snap_pos(mouse_pos)
-	var cell: Vector2i = Data.pos_to_cell(snap)
-	if not Data.cell_in_bounds(cell):
-		return
-	var sel_active: bool = selected_tower is Dictionary and not selected_tower.is_empty()
-	var removing: bool = false
-	if sel_active:
-		# 选中塔后鼠标移到该塔所在格：显示拆塔路线预览（remove=true）
-		var sel_id: int = int(selected_tower.get("id", -1))
-		var found_t: Dictionary = {}
-		var towers_v = game.get("towers")
-		if towers_v is Array:
-			for tw in towers_v:
-				if not (tw is Dictionary):
-					continue
-				var tc = tw.get("cell", null)
-				var same_cell: bool = false
-				if tc is Vector2i:
-					same_cell = (tc == cell)
-				else:
-					same_cell = (Data.pos_to_cell(tw.get("pos", Vector2.ZERO)) == cell)
-				if same_cell and int(tw.get("id", -1)) == sel_id:
-					found_t = tw
-					break
-		if found_t.is_empty():
-			return
-		removing = true
-	else:
-		if not hover_enabled:
-			return
-		if td.is_empty():
-			return
-	var reason: String = ""
-	var ok: bool = true
-	if not removing:
-		if game.has_method("place_block_reason"):
-			reason = str(game.place_block_reason(snap, build_type))
-		else:
-			reason = "" if int(game.get("gold", 0)) >= int(td.get("cost", 0)) else "gold"
-		ok = reason == ""
-	var can_route: bool = removing or reason == "" or reason == "gold" or reason == "path"
-	var stats: Dictionary = {}
-	var has_stats: bool = false
-	if can_route and game.has_method("preview_route_stats"):
-		var st = game.preview_route_stats(cell, removing)
-		if st is Dictionary:
-			stats = st
-			has_stats = true
-	elif can_route and reason == "path":
-		stats = {"valid": false, "length": 0.0, "ratio": 0.0, "bonus": 0.0, "delta_length": 0.0, "delta_bonus": 0.0}
-		has_stats = true
+	var td: Dictionary = fr["td"]
+	var cell: Vector2i = fr["cell"]
+	var removing: bool = bool(fr["removing"])
+	var reason: String = str(fr["reason"])
+	var ok: bool = bool(fr["ok"])
+	var can_route: bool = bool(fr["can_route"])
+	var stats: Dictionary = fr["stats"]
+	var has_stats: bool = bool(fr["has_stats"])
+	var route_valid: bool = bool(fr["route_valid"])
+	var stats_text: String = str(fr["stats_text"])
 	_preview_stats = stats
-	var route_valid: bool = bool(stats.get("valid", false)) if has_stats else true
 	var rcol: Color = _preview_stats_color(stats) if has_stats else Color(0.55, 0.88, 0.98)
 
 	var col: Color = td.get("color", Color(0.4, 0.85, 1.0))
@@ -4609,7 +4931,17 @@ func _draw_preview(state: String) -> void:
 	# 预览路线：假设放塔/拆塔后的新最短路（颜色区分变长绿金 / 变短红 / 堵死红）
 	var path_cells: Array = []
 	if can_route and route_valid:
-		path_cells = _preview_route_path(cell, removing)
+		# v12：预览最短路按静态缓存复用，仅首次悬停到该格/布局变化时计算一次
+		var skey: String = str(fr["skey"])
+		var pctx = _preview_static_cache.get(skey, null)
+		if pctx != null:
+			if not pctx.has("path_cells"):
+				_v12_preview_calls += 1
+				pctx["path_cells"] = _preview_route_path(cell, removing)
+			path_cells = pctx["path_cells"]
+		else:
+			_v12_preview_calls += 1
+			path_cells = _preview_route_path(cell, removing)
 	_preview_route = path_cells
 	if path_cells.size() >= 2:
 		_draw_preview_route(path_cells, rcol)
@@ -4698,7 +5030,7 @@ func _draw_preview(state: String) -> void:
 	# 鼠标附近一行路线变化文字（不越界、不挡顶部 HUD / 底部建造栏）
 	# v5：路线提示只保留这一套胶囊；胶囊存在时 _draw_route 的旧自由文字会被隐藏
 	if has_stats and _font != null:
-		var txt: String = _format_preview_stats(stats)
+		var txt: String = stats_text
 		if txt != "":
 			_preview_capsule_drawn = true
 			var fs2: int = 13

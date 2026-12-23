@@ -10,6 +10,7 @@ extends SceneTree
 ## v7：MVP 塔皇冠标记（含平手/阈值/缺字段/脏数据）、Boss 高压氛围透明度平滑与暗角绘制。
 ## v8：3D 6 帧精灵资产（塔/敌/障碍/入口/器官/光效）、流体通道、Additive 发光层与全贴图缺失回退。
 ## v9：悬停预览 3D 幽灵一致性（可放/缺金/禁放 × 有图/回退）、24 套分支进化 3D 形态加载与渲染。
+## v12：无损性能优化验收（80 塔 + 10 光环 + 悬停空地：每塔仅 1 次 stats、稳态寻路 0 次/帧、批处理不削画质）。
 
 const Data := preload("res://scripts/data.gd")
 const RendererScript := preload("res://scripts/renderer.gd")
@@ -347,7 +348,7 @@ class DirtyTowerStub extends RefCounted:
 	var towers: Array = []
 
 
-enum Phase { PETRI_MENU, PETRI_PLAY, VESSEL_MENU, VESSEL_PLAY, MARROW_MENU, MARROW_PLAY, LYMPH_MENU, LYMPH_PLAY, DIRTY, ENDED, V4_PLAY, V5_PLAY, V6_PLAY, V7_PLAY, V8_PLAY, V9_PLAY }
+enum Phase { PETRI_MENU, PETRI_PLAY, VESSEL_MENU, VESSEL_PLAY, MARROW_MENU, MARROW_PLAY, LYMPH_MENU, LYMPH_PLAY, DIRTY, ENDED, V4_PLAY, V5_PLAY, V6_PLAY, V7_PLAY, V8_PLAY, V9_PLAY, V12_PLAY }
 
 const V4_START_FRAME := 86
 const V4_END_FRAME := 106
@@ -356,6 +357,8 @@ const V6_END_FRAME := 138
 const V7_END_FRAME := 152
 const V8_END_FRAME := 172
 const V9_END_FRAME := 190
+const V12_START_FRAME := 190
+const V12_END_FRAME := 216
 
 var renderer
 var mock
@@ -371,6 +374,12 @@ var _v5_synth_tex: ImageTexture = null
 var _v9_slots: Array = []
 var _v9_combos: Array = []
 var _v9_seen: Dictionary = {}
+var _v12_ms_sum: float = 0.0
+var _v12_ms_n: int = 0
+var _v12_tower_count: int = 0
+var _v12_aura_count: int = 0
+var _v12_free_cell: Vector2i = Vector2i(0, 0)
+var _v12_free_cell2: Vector2i = Vector2i(0, 0)
 
 
 func _check(cond: bool, label: String) -> void:
@@ -630,6 +639,9 @@ func _process(delta: float) -> bool:
 		_perf_sum_ms += ms
 		_perf_n += 1
 		_perf_max_ms = maxf(_perf_max_ms, ms)
+		if phase == Phase.V12_PLAY and frames >= V12_START_FRAME + 4:
+			_v12_ms_sum += ms
+			_v12_ms_n += 1
 		if _verbose_perf and ms > 9.0:
 			print("[test] slow frame=", frames, " ms=%.2f" % ms)
 	_last_tick_us = now_us
@@ -686,6 +698,8 @@ func _process(delta: float) -> bool:
 			_v8_frame()
 		Phase.V9_PLAY:
 			_v9_frame()
+		Phase.V12_PLAY:
+			_v12_frame()
 
 	if phase == Phase.V4_PLAY and frames >= V4_END_FRAME:
 		_v4_checks()
@@ -714,8 +728,15 @@ func _process(delta: float) -> bool:
 
 	if phase == Phase.V9_PLAY and frames >= V9_END_FRAME:
 		_v9_checks()
+		_start_v12()
+		phase = Phase.V12_PLAY
+
+	if phase == Phase.V12_PLAY and frames >= V12_END_FRAME:
+		_v12_checks()
 		var avg_ms: float = _perf_sum_ms / float(maxi(_perf_n, 1))
 		print("[test] perf avg_ms=%.2f max_ms=%.2f samples=%d" % [avg_ms, _perf_max_ms, _perf_n])
+		var v12_avg: float = _v12_ms_sum / float(maxi(_v12_ms_n, 1))
+		print("[test] v12 80-tower perf avg_ms=%.2f samples=%d towers=%d auras=%d" % [v12_avg, _v12_ms_n, _v12_tower_count, _v12_aura_count])
 		print("[test] PASS frames=", frames, " fails=", fails)
 		quit(0 if fails == 0 else 1)
 		return true
@@ -2254,3 +2275,173 @@ func _v9_checks() -> void:
 	var avg_chk: float = _perf_sum_ms / float(maxi(_perf_n, 1))
 	_check(avg_chk <= 9.5, "v9 avg frame ms <= 9.5: " + str(avg_chk))
 	_check(r._format_preview_stats({"valid": true, "delta_length": 3.2, "delta_bonus": 0.08}) == "路线 +3.2 格 · 击杀金币 +8%", "v9 preview format preserved")
+
+
+# ══════════════════════════════════════════════════════════
+# v12 新增覆盖：无损性能优化验收 —— 80 塔（含 10 光环塔）+ 悬停空地：
+# 每塔每帧仅 1 次 tower_effective_stats；同帧与稳态下寻路调用 0 次/帧；
+# 预览/路线缓存失效正确；画质常量与 Additive 层不被削减；性能断言
+# ══════════════════════════════════════════════════════════
+
+func _start_v12() -> void:
+	var r = renderer
+	mock.towers.clear()
+	mock.enemies.clear()
+	mock.zones.clear()
+	mock.set_map(0)
+	mock.state = "fighting"
+	mock.gold = 99999
+	mock.health = 20
+	mock.wave = 12
+	mock.wave_mutation = ""
+	mock.wave_mutation_info = {}
+	mock.route_gold_bonus = 0.25
+	# 80 座塔：10 座光环塔（dendritic）+ 70 座输出塔（5 种类型轮转，带分支与 Lv.2/3）
+	var want: Array = []
+	var ab: Array = ["empower", "haste"]
+	var tks: Array = ["neutrophil", "macrophage", "plasma", "killer_t", "nk"]
+	var ai: int = 0
+	for i in range(80):
+		if i % 8 == 0:
+			want.append(["dendritic", str(ab[ai % 2]), 2 + (ai % 2)])
+			ai += 1
+		else:
+			var tk: String = str(tks[i % 5])
+			var bdefs: Array = Data.TOWERS[tk].get("branches", [])
+			var bkey: String = ""
+			if bdefs.size() > 0:
+				bkey = str(bdefs[(i / 5) % bdefs.size()].get("key", ""))
+			want.append([tk, bkey, 2 + (i % 2)])
+	mock.auto_towers(want)
+	_v12_tower_count = mock.towers.size()
+	_v12_aura_count = 0
+	for t in mock.towers:
+		if str(t.type) == "dendritic":
+			_v12_aura_count += 1
+	mock.towers[0]["damage_dealt"] = 9999.0
+	mock.towers[0]["kills"] = 99
+	if mock.towers.size() > 3:
+		mock.towers[3]["target_mode"] = "strong"
+	# 悬停空地（可放）预览：与 _draw_route 共享帧首预计算
+	_v12_free_cell = _find_free_cell("nk")
+	_v12_free_cell2 = _v12_free_cell
+	# 另找第二个真正可放置的空格（与 _v12_free_cell 不同）
+	var blocked_v12: Array = mock.map.get("blocked", [])
+	for rr in range(1, Data.GRID_ROWS - 1):
+		var found2: bool = false
+		for cc in range(1, Data.GRID_COLS - 1):
+			var cand := Vector2i(cc, rr)
+			if cand == _v12_free_cell or blocked_v12.has(cand) or mock.route.has(cand):
+				continue
+			if mock.place_block_reason(Data.cell_center(cand), "nk") == "":
+				_v12_free_cell2 = cand
+				found2 = true
+				break
+		if found2:
+			break
+	r.hover_enabled = true
+	r.selected_tower = {}
+	r.build_type = "nk"
+	r.mouse_pos = Data.cell_center(_v12_free_cell)
+	r._art_force_fallback = false
+	r.on_event("restart", {})
+	for i in range(8):
+		r._process(0.05)
+	_v12_ms_sum = 0.0
+	_v12_ms_n = 0
+	_check(r._fade_alpha() == 0.0, "v12 fade drained at start")
+	_check(_v12_tower_count >= 70, "v12 80-tower layout placed: " + str(_v12_tower_count))
+	_check(_v12_aura_count >= 1, "v12 aura towers placed: " + str(_v12_aura_count))
+
+
+func _v12_frame() -> void:
+	var r = renderer
+	var f: int = frames - V9_END_FRAME
+	var n_tw: int = mock.towers.size()
+	match f:
+		1:
+			# 画质常量不被削减（铁律）
+			_check(r.MAX_PARTICLES == 700 and r.MAX_BEAMS == 64 and r.MAX_RINGS == 64 and r.MAX_FLOATERS == 64, "v12 quality caps unchanged")
+			_check(r.V8_TOWER_FPS == 6.5 and r.V8_ENEMY_FPS == 8.0, "v12 sprite fps unchanged")
+			_check(r._add_layer != null and r._add_layer.z_index == 0, "v12 additive layer z_index 0 preserved")
+			_check(r._add_layer.material is CanvasItemMaterial and r._add_layer.material.blend_mode == CanvasItemMaterial.BLEND_MODE_ADD, "v12 additive blend preserved")
+			# 每座塔每帧只查 1 次 tower_effective_stats
+			_check(r._v12_eff_calls == n_tw, "v12 one stats query per tower: " + str(r._v12_eff_calls) + "/" + str(n_tw))
+			# 稳态悬停：首帧算完后寻路 0 次/帧
+			_check(r._v12_preview_calls == 0, "v12 steady hover pathfinding calls == 0: " + str(r._v12_preview_calls))
+			_check(r._preview_capsule_drawn, "v12 preview capsule drawn for hover")
+			_check(not r._route_annotation_drawn, "v12 route annotation hidden while capsule shown")
+			_check(r._preview_route.size() >= 2 or r._preview_stats.is_empty(), "v12 preview route cached/valid")
+			_check(r._preview_capsule_pending("fighting"), "v12 capsule pending via cached frame")
+			_check(r._v12_preview_calls == 0, "v12 pending() reuses cached frame (no extra pathfinding)")
+			_check(not r._preview_capsule_pending("menu"), "v12 pending menu false")
+		2:
+			_check(r._v12_eff_calls == n_tw, "v12 frame2 stats queries per tower: " + str(r._v12_eff_calls))
+			_check(r._v12_preview_calls == 0, "v12 frame2 steady pathfinding 0: " + str(r._v12_preview_calls))
+			# 移动鼠标到另一空地被：只应重算一次（布局缓存失效正确）
+			r.mouse_pos = Data.cell_center(_v12_free_cell2)
+		3:
+			_check(r._v12_preview_calls >= 1 and r._v12_preview_calls <= 5, "v12 new hover cell recomputes once: " + str(r._v12_preview_calls))
+			_check(r._preview_capsule_drawn or not r._preview_stats.is_empty(), "v12 new hover cell preview drawn")
+		4:
+			_check(r._v12_preview_calls == 0, "v12 new hover cell cached on frame2: " + str(r._v12_preview_calls))
+			# 金币变化：动态 reason 更新为 gold，但不重跑静态寻路 stats/path
+			mock.gold = 0
+		5:
+			_check(r._v12_preview_calls <= 1, "v12 gold change updates reason cheaply: " + str(r._v12_preview_calls))
+			_check(not r._preview_stats.is_empty(), "v12 gold-state stats still cached/valid")
+			mock.gold = 99999
+		6:
+			_check(r._v12_preview_calls == 0, "v12 gold restored hits reason cache: " + str(r._v12_preview_calls))
+			# 布局变化：放一座新塔使缓存失效并只重算一次
+			mock.add_tower("neutrophil", _find_free_cell("neutrophil"), "", 1)
+		7:
+			_check(r._v12_eff_calls == mock.towers.size(), "v12 stats queries after layout change: " + str(r._v12_eff_calls) + "/" + str(mock.towers.size()))
+			_check(r._v12_preview_calls >= 1 and r._v12_preview_calls <= 5, "v12 layout change invalidates preview cache once: " + str(r._v12_preview_calls))
+		8:
+			_check(r._v12_preview_calls == 0, "v12 after layout change steady again: " + str(r._v12_preview_calls))
+			# 保留的辅助方法仍可外部调用（兼容契约）
+			var tw0: Dictionary = mock.towers[0]
+			var td0: Dictionary = Data.TOWERS.get(str(tw0.type), Data.TOWERS["neutrophil"])
+			_check(r._tower_range(tw0, td0) > 0.0, "v12 _tower_range helper retained")
+			_check(r._tower_buffed(tw0) == bool(r._tower_in_aura(tw0, true)), "v12 _tower_buffed/_tower_in_aura helpers retained")
+			# 飘字宽度缓存存在
+			r.on_event("hit", {"pos": Vector2(500, 300), "amount": 37.0, "color": Data.TOWERS["nk"].color})
+			_check(r._floaters.size() > 0 and r._floaters[r._floaters.size() - 1].has("base_tw"), "v12 floater base_tw cached")
+		9:
+			# 敌人移动时：仅地面敌人换格才触发 reason 重算；恢复 0 敌人稳态
+			mock.enemies.clear()
+			r.hover_enabled = false
+			mock.route_gold_bonus = 0.25
+		10:
+			_check(r._v12_eff_calls == mock.towers.size(), "v12 stats per tower steady: " + str(r._v12_eff_calls))
+			# 关闭悬停后仍有缓存，不因预览产生寻路调用
+			_check(r._v12_preview_calls == 0, "v12 no hover no pathfinding: " + str(r._v12_preview_calls))
+			_check(not r._preview_capsule_drawn, "v12 no capsule when hover disabled")
+			_check(r._route_annotation_drawn, "v12 route annotation visible again without capsule")
+		11:
+			pass
+		12:
+			pass
+		13:
+			pass
+		14:
+			pass
+		15:
+			pass
+
+
+func _v12_checks() -> void:
+	var r = renderer
+	_check(r._fade_alpha() == 0.0, "v12 fade drained at end")
+	_check_builtin_font(r, "v12 builtin font compat at end")
+	_check(_v12_tower_count >= 70, "v12 tower count asserted: " + str(_v12_tower_count))
+	_check(r._v12_eff_calls == mock.towers.size(), "v12 final one stats per tower: " + str(r._v12_eff_calls) + "/" + str(mock.towers.size()))
+	_check(r._v12_preview_calls == 0, "v12 final pathfinding calls 0: " + str(r._v12_preview_calls))
+	var avg_chk: float = _perf_sum_ms / float(maxi(_perf_n, 1))
+	_check(avg_chk <= 9.5, "v12 avg frame ms <= 9.5: " + str(avg_chk))
+	var v12_avg: float = _v12_ms_sum / float(maxi(_v12_ms_n, 1))
+	_check(_v12_ms_n >= 16, "v12 perf samples collected: " + str(_v12_ms_n))
+	_check(v12_avg <= 9.5, "v12 80-tower + hover avg frame ms <= 9.5: " + str(v12_avg))
+	_check(r._rings.size() <= r.MAX_RINGS and r._particles.size() <= r.MAX_PARTICLES and r._floaters.size() <= r.MAX_FLOATERS, "v12 fx pools bounded at end")
+	_check(r._format_preview_stats({"valid": true, "delta_length": 3.2, "delta_bonus": 0.08}) == "路线 +3.2 格 · 击杀金币 +8%", "v12 preview format preserved")

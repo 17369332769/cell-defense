@@ -86,6 +86,7 @@ func _initialize() -> void:
 	_test_19_v4_settlement()
 	_test_20_v6_tactics_and_juice()
 	_test_21_v7_damage_stats_and_boss()
+	_test_22_v12_perf_and_layout()
 	_test_09_allowlists_payloads()
 	_test_10_perf_smoke()
 	_remove_file(_tmp_score_default)
@@ -260,6 +261,7 @@ func _make_enemy(g, kind: String, cell: Vector2i, opts: Dictionary = {}) -> Dict
 		"mutation": str(opts.get("mutation", "")),
 		"frenzy": bool(opts.get("frenzy", false)),
 		"regen_pause": float(opts.get("regen_pause", 0.0)),
+		"_dead": false,
 	}
 	g.enemies.append(e)
 	return e
@@ -2766,6 +2768,200 @@ func _test_21d_has_boss_alive() -> void:
 	_make_enemy(g2, "boss", Vector2i(6, 3), {"hp": 100.0, "max_hp": 100.0})
 	g2._damage(ba, 500.0, null, false)
 	check(g2._find_enemy(ba) < 0 and g2.has_boss_alive() == true, "[v7/boss] 多个 Boss 死 1 个仍返回 true")
+
+
+# ── 22. v12：无损性能优化（layout_version / 光环缓存 / 缓存一致性 / 性能回归）──
+## 独立基准：不经过任何缓存，按原始规则即时计算有效属性。
+func _oracle_effective_stats(g, t: Dictionary) -> Dictionary:
+	var raw: Dictionary = {
+		"damage": float(t.get("damage", 0.0)),
+		"cooldown": float(t.get("cooldown_max", 0.0)),
+		"range": float(t.get("range", 0.0)),
+		"buffed": false,
+	}
+	var ttype: String = str(t.get("type", ""))
+	if not Data.TOWERS.has(ttype) or str(Data.TOWERS[ttype].shape) == "aura":
+		return raw
+	var dmg_mult: float = 1.0
+	var rng_mult: float = 1.0
+	var cd_mult: float = 1.0
+	for ot in g.towers:
+		if is_same(ot, t):
+			continue
+		var otype: String = str(ot.get("type", ""))
+		if not Data.TOWERS.has(otype) or str(Data.TOWERS[otype].shape) != "aura":
+			continue
+		var cfg_a: Dictionary = Data.tower_config(otype, int(ot.level), str(ot.branch))
+		if t.pos.distance_to(ot.pos) <= float(cfg_a.range):
+			dmg_mult = maxf(dmg_mult, float(cfg_a.get("damage_mult", 1.0)))
+			rng_mult = maxf(rng_mult, float(cfg_a.get("range_mult", 1.0)))
+			cd_mult = minf(cd_mult, float(cfg_a.get("cd_mult", 1.0)))
+	return {
+		"damage": float(t.damage) * dmg_mult,
+		"cooldown": float(t.cooldown_max) * cd_mult,
+		"range": float(t.range) * rng_mult,
+		"buffed": dmg_mult != 1.0 or rng_mult != 1.0 or cd_mult != 1.0,
+	}
+
+
+func _eff_consistent(g, t: Dictionary) -> bool:
+	var got: Dictionary = g.tower_effective_stats(t)
+	var exp: Dictionary = _oracle_effective_stats(g, t)
+	return got.size() == 4 and approx(float(got.damage), float(exp.damage), 0.0001) and approx(float(got.cooldown), float(exp.cooldown), 0.0001) and approx(float(got.range), float(exp.range), 0.0001) and bool(got.buffed) == bool(exp.buffed)
+
+
+func _test_22_v12_perf_and_layout() -> void:
+	_test_22a_layout_version_and_aura_cache()
+	_test_22b_effective_stats_perf()
+
+
+func _test_22a_layout_version_and_aura_cache() -> void:
+	_clear_logs()
+	var g = _new_game(0, true)
+	g.gold = 1000000
+	var v0: int = g.layout_version
+	check(g.try_place_tower(Data.cell_center(Vector2i(5, 4)), "dendritic"), "[v12/layout] 放光环塔")
+	var v1: int = g.layout_version
+	check(v1 > v0, "[v12/layout] 建塔后 layout_version 递增", "%d → %d" % [v0, v1])
+	var aura: Dictionary = g.towers[0]
+	check(g.try_place_tower(Data.cell_center(Vector2i(6, 4)), "neutrophil"), "[v12/layout] 放白细胞")
+	var v2: int = g.layout_version
+	check(v2 > v1, "[v12/layout] 再建塔 layout_version 继续递增")
+	var neu: Dictionary = g.towers[1]
+	check(_eff_consistent(g, neu) and approx(float(g.tower_effective_stats(neu).damage), 11.0 * 1.10, 0.001), "[v12/cache] 光环 L1：白细胞有效伤害 12.1 与基准一致")
+	# 失败的建塔/升级不改变 layout_version
+	check(not g.try_place_tower(Data.cell_center(Vector2i(6, 4)), "neutrophil"), "[v12/layout] 已占用格建塔失败")
+	check(g.layout_version == v2, "[v12/layout] 建塔失败不改 layout_version")
+	check(not g.upgrade_tower(neu, "no_such_branch"), "[v12/layout] 非法分支升级失败")
+	check(g.layout_version == v2, "[v12/layout] 升级失败不改 layout_version")
+
+	check(g.upgrade_tower(aura, "empower"), "[v12/layout] 光环升 L2 强化")
+	var v3: int = g.layout_version
+	check(v3 > v2, "[v12/layout] 升级 L2 后 layout_version 递增")
+	check(_eff_consistent(g, neu) and approx(float(g.tower_effective_stats(neu).damage), 11.0 * 1.25, 0.001), "[v12/cache] 光环升 L2：有效伤害 13.75 与基准一致")
+	check(g.upgrade_tower(aura), "[v12/layout] 光环升 L3")
+	var v4: int = g.layout_version
+	check(v4 > v3, "[v12/layout] 升级 L3 后 layout_version 递增")
+	check(_eff_consistent(g, neu) and approx(float(g.tower_effective_stats(neu).range), 122.0 * 1.22, 0.001), "[v12/cache] 光环升 L3：有效射程 148.84 与基准一致")
+	check(_eff_consistent(g, aura) and bool(g.tower_effective_stats(aura).buffed) == false, "[v12/cache] 光环塔自身仍为原始值 buffed=false")
+	# 卖光环塔 → 加成立即消失
+	check(g.sell_tower(aura), "[v12/layout] 卖掉光环塔")
+	var v5: int = g.layout_version
+	check(v5 > v4, "[v12/layout] 卖塔后 layout_version 递增")
+	check(_eff_consistent(g, neu) and bool(g.tower_effective_stats(neu).buffed) == false and approx(float(g.tower_effective_stats(neu).damage), 11.0, 0.001), "[v12/cache] 卖光环后白细胞恢复原始 11/0.42/122 且基准一致")
+	# 再放新光环塔进入范围（在已有塔之后建光环）
+	check(g.try_place_tower(Data.cell_center(Vector2i(5, 4)), "dendritic"), "[v12/cache] 重新放光环塔")
+	var aura2: Dictionary = g.towers[g.towers.size() - 1]
+	var v6: int = g.layout_version
+	check(v6 > v5, "[v12/layout] 重建光环后 layout_version 递增")
+	check(_eff_consistent(g, neu) and bool(g.tower_effective_stats(neu).buffed) == true, "[v12/cache] 已有塔进入新光环范围：缓存即时生效且与基准一致")
+	# 卖普通塔 + restart / back_to_menu 递增
+	check(g.sell_tower(neu), "[v12/layout] 卖掉普通塔")
+	var v7: int = g.layout_version
+	check(v7 > v6, "[v12/layout] 卖普通塔后 layout_version 递增")
+	g.restart()
+	var v8: int = g.layout_version
+	check(v8 > v7 and g.towers.is_empty() and g._aura_cache.is_empty(), "[v12/layout] restart 后 layout_version 递增且缓存清空", "v=%d" % v8)
+	g.try_place_tower(Data.cell_center(Vector2i(5, 4)), "neutrophil")
+	var v9: int = g.layout_version
+	g.back_to_menu()
+	var v10: int = g.layout_version
+	check(v9 > v8 and v10 > v9, "[v12/layout] back_to_menu 后 layout_version 递增")
+	check(g.towers.is_empty() and g._aura_cache.is_empty(), "[v12/cache] back_to_menu 清空光环缓存")
+
+	# 缓存一致性：升级/卖光环、新塔入范围、副本查询、直接篡改字段
+	var g2 = _new_game(0, true)
+	g2.gold = 1000000
+	g2.try_place_tower(Data.cell_center(Vector2i(5, 4)), "dendritic")
+	var a2: Dictionary = g2.towers[0]
+	g2.try_place_tower(Data.cell_center(Vector2i(6, 4)), "neutrophil")
+	var n_in: Dictionary = g2.towers[1]
+	g2.try_place_tower(Data.cell_center(Vector2i(8, 4)), "neutrophil")
+	var n_edge: Dictionary = g2.towers[2]
+	check(_eff_consistent(g2, n_in) and _eff_consistent(g2, n_edge), "[v12/cache] 初始：范围内/外两塔均与基准一致")
+	check(bool(g2.tower_effective_stats(n_in).buffed) == true and bool(g2.tower_effective_stats(n_edge).buffed) == false, "[v12/cache] 初始：范围 44 buffed / 距离 132 未 buffed")
+	# 副本（同 id 非成员）退回原始值，且不污染真实塔缓存
+	var n_copy: Dictionary = n_in.duplicate(true)
+	var copy_eff: Dictionary = g2.tower_effective_stats(n_copy)
+	check(approx(float(copy_eff.damage), 11.0) and approx(float(copy_eff.cooldown), 0.42) and approx(float(copy_eff.range), 122.0) and copy_eff.buffed == false, "[v12/cache] 未入场副本返回原始值 buffed=false")
+	check(_eff_consistent(g2, n_in) and bool(g2.tower_effective_stats(n_in).buffed) == true and approx(float(g2.tower_effective_stats(n_in).damage), 11.0 * 1.10, 0.001), "[v12/cache] 查询副本后真实塔缓存未被污染")
+	# 虚假 id 的未入场字典
+	var ghost: Dictionary = {"id": 99999, "type": "neutrophil", "damage": 11.0, "cooldown_max": 0.42, "range": 122.0, "pos": Data.cell_center(Vector2i(6, 4))}
+	var ghost_eff: Dictionary = g2.tower_effective_stats(ghost)
+	check(approx(float(ghost_eff.damage), 11.0) and ghost_eff.buffed == false, "[v12/cache] 未入场新 id 字典返回原始值 buffed=false")
+	check(_eff_consistent(g2, n_in) and bool(g2.tower_effective_stats(n_in).buffed) == true, "[v12/cache] 查询未入场字典后真实塔缓存不受影响")
+	# 升级光环 L2 强化（范围 130）：132 仍在外； L3（142）进入范围
+	g2.upgrade_tower(a2, "empower")
+	check(_eff_consistent(g2, n_edge) and bool(g2.tower_effective_stats(n_edge).buffed) == false, "[v12/cache] 光环 L2 范围 130：距离 132 仍未 buffed")
+	g2.upgrade_tower(a2)
+	check(_eff_consistent(g2, n_edge) and bool(g2.tower_effective_stats(n_edge).buffed) == true and approx(float(g2.tower_effective_stats(n_edge).damage), 11.0 * 1.40, 0.001), "[v12/cache] 光环 L3 范围 142：距离 132 进入光环 → 15.4 与基准一致")
+	check(_eff_consistent(g2, n_in), "[v12/cache] L3：范围内塔仍与基准一致")
+	# 直接篡改普通塔基础字段：缓存自动失效并重算
+	n_in.damage = 30.0
+	check(_eff_consistent(g2, n_in) and approx(float(g2.tower_effective_stats(n_in).damage), 30.0 * 1.40, 0.001) and bool(g2.tower_effective_stats(n_in).buffed) == true, "[v12/cache] 篡改塔 damage=30 → 自动重算 30*1.40=42", str(g2.tower_effective_stats(n_in)))
+	n_in.range = 200.0
+	check(_eff_consistent(g2, n_in) and approx(float(g2.tower_effective_stats(n_in).range), 200.0 * 1.22, 0.001), "[v12/cache] 篡改塔 range=200 → 自动重算 244")
+	n_in.pos = Data.cell_center(Vector2i(15, 4))
+	check(_eff_consistent(g2, n_in) and bool(g2.tower_effective_stats(n_in).buffed) == false, "[v12/cache] 篡改塔 pos 移出光环 → 自动重算 unbuffed")
+	n_in.damage = 11.0
+	n_in.range = 122.0
+	n_in.pos = Data.cell_center(Vector2i(6, 4))
+	check(_eff_consistent(g2, n_in) and bool(g2.tower_effective_stats(n_in).buffed) == true, "[v12/cache] 恢复字段后与基准一致")
+	# 直接篡改光环塔字段（pos / level）：签名校验自动失效
+	a2.pos = Data.cell_center(Vector2i(20, 0))
+	check(_eff_consistent(g2, n_in) and _eff_consistent(g2, n_edge) and bool(g2.tower_effective_stats(n_in).buffed) == false and bool(g2.tower_effective_stats(n_edge).buffed) == false, "[v12/cache] 篡改光环 pos 远离 → 两塔均自动失效为 unbuffed 且与基准一致")
+	a2.pos = Data.cell_center(Vector2i(5, 4))
+	check(_eff_consistent(g2, n_in) and _eff_consistent(g2, n_edge) and bool(g2.tower_effective_stats(n_in).buffed) == true, "[v12/cache] 光环 pos 复原 → 两塔恢复加成且与基准一致")
+	a2.level = 1
+	check(_eff_consistent(g2, n_edge) and bool(g2.tower_effective_stats(n_edge).buffed) == false, "[v12/cache] 篡改光环 level=1（范围 120）→ 自动失效，距离 132 unbuffed")
+	a2.level = 3
+	check(_eff_consistent(g2, n_edge) and bool(g2.tower_effective_stats(n_edge).buffed) == true, "[v12/cache] 光环 level 复原 3 → 恢复 1.40 加成")
+	# 卖光环 → 全部恢复原始
+	check(g2.sell_tower(a2), "[v12/cache] 卖掉 L3 光环")
+	check(_eff_consistent(g2, n_in) and _eff_consistent(g2, n_edge) and bool(g2.tower_effective_stats(n_in).buffed) == false and bool(g2.tower_effective_stats(n_edge).buffed) == false, "[v12/cache] 卖光环后两塔均恢复原始且与基准一致")
+	# 战斗中连续开火数值不退化：同一塔两次查询返回相同数值
+	var cg = _combat_game("neutrophil", Vector2i(5, 4), 1, "")
+	var cg_t: Dictionary = cg[1]
+	check(_eff_consistent(cg[0], cg_t) and approx(float(cg[0].tower_effective_stats(cg_t).damage), 11.0), "[v12/cache] 无光环场景与基准一致")
+
+
+func _test_22b_effective_stats_perf() -> void:
+	_clear_logs()
+	var g = _new_game(0, true)
+	g.gold = 10000000
+	var placed: int = 0
+	var aura_n: int = 0
+	for r in range(0, 4):
+		for col in range(0, 22):
+			if placed >= 80:
+				break
+			var cell := Vector2i(col, r)
+			if Data.map_cell_blocked(g.map, cell):
+				continue
+			var kind: String = "dendritic" if placed % 10 == 0 else "neutrophil"
+			if g.try_place_tower(Data.cell_center(cell), kind):
+				placed += 1
+				if kind == "dendritic":
+					aura_n += 1
+	check(placed == 80 and g.towers.size() == 80, "[v12/perf] 准备 80 座塔", "placed=%d" % placed)
+	check(aura_n == 8, "[v12/perf] 其中 8 座树突光环", "aura=%d" % aura_n)
+	var all_ok := true
+	for t in g.towers:
+		if not _eff_consistent(g, t):
+			all_ok = false
+	check(all_ok, "[v12/perf] 80 座塔首次有效属性全部与无缓存基准一致")
+	check(g._aura_dirty == false and g._aura_cache.size() == 80, "[v12/perf] 缓存已建立：80 条目、非脏")
+	# 80 塔 × 200 轮 = 16000 次 tower_effective_stats（每轮 80 座塔各查一次）
+	var t0: int = Time.get_ticks_usec()
+	var acc: float = 0.0
+	for _round in range(200):
+		for t in g.towers:
+			acc += float(g.tower_effective_stats(t).damage)
+	var elapsed_ms: float = float(Time.get_ticks_usec() - t0) / 1000.0
+	print("PERF tower_effective_stats 80x200: %.2f ms（平均 %.4f ms/次）" % [elapsed_ms, elapsed_ms / 16000.0])
+	check(acc > 0.0, "[v12/perf] 16000 次查询结果非零")
+	check(elapsed_ms < 800.0, "[v12/perf] 80 塔 × 200 轮 tower_effective_stats 耗时 < 800ms（实测 %.2f ms）" % elapsed_ms)
+	check(g._aura_dirty == false and g._aura_cache.size() == 80, "[v12/perf] 查询过程保持缓存命中未重建")
 
 
 # ── 9. 白名单 / payload / 覆盖度 ────────────────────────
