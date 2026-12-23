@@ -55,6 +55,8 @@ run_test audio 'FAIL 0'
 run_test showcase 'FAIL=0'
 echo "[release] 检查中文字体覆盖率 ..."
 python3 "$ROOT/tests/check_font_coverage.py"
+echo "[release] 检查单向分层架构与体量上限 ..."
+python3 "$ROOT/tests/check_architecture.py" --strict
 if [ "$TESTS_ONLY" -eq 1 ]; then
 	echo "[release] 测试全部通过（--tests-only）"
 	exit 0
