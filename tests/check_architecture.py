@@ -26,8 +26,6 @@ FORBIDDEN_IMPORTS = {
 
 # 尚未完成拆分的遗留大文件白名单（Phase 2/3 完成后逐一移除）
 LEGACY_SIZE_EXEMPT = {
-    "scripts/ui.gd",
-    "scripts/game.gd",
     "scripts/showcase.gd",
 }
 
