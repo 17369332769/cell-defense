@@ -67,6 +67,39 @@ var _preview_valid: bool = false
 var _preview_route: Array = []
 var _route_annotation_drawn: bool = false   # 本帧是否绘制了路线金币加成自由文字（预览胶囊存在时应为 false）
 var _preview_capsule_drawn: bool = false    # 本帧是否绘制了预览统计胶囊
+
+# v12b：高精抗锯齿矢量形状图集（纯白 + Alpha）与零 transform 旋转 Quad 批处理器
+const SHAPE_ATLAS_W := 256
+const SHAPE_ATLAS_H := 128
+const SHAPE_TILE := 64.0
+const SHAPE_COLS := 4
+const SHAPE_ROWS := 2
+const SHAPE_AA := 1.2
+const ATLAS_UV_DISC := Rect2(0.0, 0.0, 0.25, 0.5)
+const ATLAS_UV_RING_THIN := Rect2(0.25, 0.0, 0.25, 0.5)
+const ATLAS_UV_RING_MED := Rect2(0.5, 0.0, 0.25, 0.5)
+const ATLAS_UV_ARC_HALF := Rect2(0.75, 0.0, 0.25, 0.5)
+const ATLAS_UV_ARC_DUAL := Rect2(0.0, 0.5, 0.25, 0.5)
+const ATLAS_UV_ARC_TRI := Rect2(0.25, 0.5, 0.25, 0.5)
+const ATLAS_UV_LV1_HOLO := Rect2(0.5, 0.5, 0.25, 0.5)
+const ATLAS_UV_LINE := Rect2(0.75, 0.5, 0.25, 0.5)
+const ATLAS_UV_POINT := Vector2(32.5 / 256.0, 32.5 / 128.0)
+const SHAPE_K_DISC := 32.0 / 28.0
+const SHAPE_K_RING_THIN := 32.0 / 26.0
+const SHAPE_K_RING_MED := 32.0 / 24.0
+const SHAPE_K_ARC := 32.0 / 25.0
+const SHAPE_K_LV1 := 32.0 / 26.0
+static var _shared_shape_atlas: ImageTexture = null
+var _shape_atlas: ImageTexture = null
+var _batch_meshes: Array = []
+var _batch_mesh_cursor: int = 0
+var _b_verts := PackedVector2Array()
+var _b_uvs := PackedVector2Array()
+var _b_cols := PackedColorArray()
+var _b_idx := PackedInt32Array()
+var _b_quad_n: int = 0
+var _batch_flush_count: int = 0     # 本帧合批 flush 次数（≈ 合批 DrawCall 数；测试/调试）
+var _batch_quad_count: int = 0      # 本帧写入批处理的 Quad 数（测试/调试）
 # v12：无损性能缓存（预览寻路 / 路线折线；仅缓存与去重，不改任何绘制参数）
 var _preview_static_cache: Dictionary = {}
 var _preview_reason_cache: Dictionary = {}
@@ -225,6 +258,332 @@ func _fx_tex(key: String) -> Texture2D:
 
 
 # ══════════════════════════════════════════════════════════
+# v12b：程序化抗锯齿形状图集 + 零 transform 旋转 Quad 批处理
+# ══════════════════════════════════════════════════════════
+
+func _ensure_shape_atlas() -> void:
+	if _shape_atlas != null:
+		return
+	if _shared_shape_atlas == null:
+		_shared_shape_atlas = _build_shape_atlas()
+	_shape_atlas = _shared_shape_atlas
+
+
+static func _sd_arc(x: float, y: float, radius: float, hw: float, c0: float, c1: float) -> float:
+	var r: float = sqrt(x * x + y * y)
+	var ang: float = atan2(y, x)
+	var mid: float = (c0 + c1) * 0.5
+	var hs: float = (c1 - c0) * 0.5
+	var da: float = wrapf(ang - mid, -PI, PI)
+	if absf(da) <= hs:
+		return absf(r - radius) - hw
+	var ea: float = mid + (hs if da > 0.0 else -hs)
+	var ex: float = cos(ea) * radius
+	var ey: float = sin(ea) * radius
+	return sqrt((x - ex) * (x - ex) + (y - ey) * (y - ey)) - hw
+
+
+static func _shape_tile_sd(tile: int, x: float, y: float) -> float:
+	match tile:
+		0:
+			# DISC：实心圆 r=28
+			return sqrt(x * x + y * y) - 28.0
+		1:
+			# RING_THIN：细完整圆环
+			return absf(sqrt(x * x + y * y) - 26.0) - 1.05
+		2:
+			# RING_MED：中粗完整圆环
+			return absf(sqrt(x * x + y * y) - 24.0) - 2.4
+		3:
+			# ARC_HALF：单段 0..210° 旋转能量弧
+			return _sd_arc(x, y, 25.0, 2.2, 0.0, deg_to_rad(210.0))
+		4:
+			# ARC_DUAL：对称双段 0..108° + 180..288°
+			return minf(_sd_arc(x, y, 25.0, 2.2, 0.0, deg_to_rad(108.0)), _sd_arc(x, y, 25.0, 2.2, PI, PI + deg_to_rad(108.0)))
+		5:
+			# ARC_TRI：三段均分 42° 裂弧（间隔 120°）
+			var d5: float = _sd_arc(x, y, 25.0, 2.6, -deg_to_rad(21.0), deg_to_rad(21.0))
+			d5 = minf(d5, _sd_arc(x, y, 25.0, 2.6, TAU / 3.0 - deg_to_rad(21.0), TAU / 3.0 + deg_to_rad(21.0)))
+			d5 = minf(d5, _sd_arc(x, y, 25.0, 2.6, 2.0 * TAU / 3.0 - deg_to_rad(21.0), 2.0 * TAU / 3.0 + deg_to_rad(21.0)))
+			return d5
+		6:
+			# LV1_HOLO：主弧 240° + 副弧 120° + 6 径向刻度
+			var d6: float = _sd_arc(x, y, 26.0, 1.35, 0.0, deg_to_rad(240.0))
+			d6 = minf(d6, _sd_arc(x, y, 22.0, 1.0, PI, PI + deg_to_rad(120.0)))
+			for i in range(6):
+				var a: float = float(i) * TAU / 6.0
+				var ca: float = cos(a)
+				var sa: float = sin(a)
+				var proj: float = clampf(x * ca + y * sa, 24.2, 27.6)
+				var dx: float = x - ca * proj
+				var dy: float = y - sa * proj
+				d6 = minf(d6, sqrt(dx * dx + dy * dy) - 0.8)
+			return d6
+		_:
+			# LINE_CAPSULE：水平圆头亮线（总长 57、厚 5）
+			var qx: float = maxf(absf(x) - 26.0, 0.0)
+			return sqrt(qx * qx + y * y) - 2.5
+
+
+static func _build_shape_atlas() -> ImageTexture:
+	var w: int = SHAPE_ATLAS_W
+	var h: int = SHAPE_ATLAS_H
+	var data := PackedByteArray()
+	data.resize(w * h * 4)
+	data.fill(0)
+	var aa: float = SHAPE_AA
+	for ty in range(SHAPE_ROWS):
+		for tx in range(SHAPE_COLS):
+			var tile: int = ty * SHAPE_COLS + tx
+			for py in range(64):
+				var yy: float = float(py) + 0.5 - 32.0
+				var row_off: int = (ty * 64 + py) * w
+				for px in range(64):
+					var xx: float = float(px) + 0.5 - 32.0
+					var sd: float = _shape_tile_sd(tile, xx, yy)
+					var a: float = clampf(0.5 - sd / aa, 0.0, 1.0)
+					if a <= 0.0:
+						continue
+					var idx: int = (row_off + tx * 64 + px) * 4
+					data[idx] = 255
+					data[idx + 1] = 255
+					data[idx + 2] = 255
+					data[idx + 3] = int(round(a * 255.0))
+	var img: Image = Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, data)
+	return ImageTexture.create_from_image(img)
+
+
+func _batch_begin() -> void:
+	_b_verts = PackedVector2Array()
+	_b_uvs = PackedVector2Array()
+	_b_cols = PackedColorArray()
+	_b_idx = PackedInt32Array()
+	_b_quad_n = 0
+
+
+func _batch_quad0(cx: float, cy: float, hx: float, hy: float, u0: float, v0: float, u1: float, v1: float, col: Color) -> void:
+	var b: int = _b_verts.size()
+	_b_quad_n += 1
+	_b_verts.append(Vector2(cx - hx, cy - hy))
+	_b_verts.append(Vector2(cx + hx, cy - hy))
+	_b_verts.append(Vector2(cx + hx, cy + hy))
+	_b_verts.append(Vector2(cx - hx, cy + hy))
+	_b_uvs.append(Vector2(u0, v0))
+	_b_uvs.append(Vector2(u1, v0))
+	_b_uvs.append(Vector2(u1, v1))
+	_b_uvs.append(Vector2(u0, v1))
+	_b_cols.append(col)
+	_b_cols.append(col)
+	_b_cols.append(col)
+	_b_cols.append(col)
+	_b_idx.append(b)
+	_b_idx.append(b + 1)
+	_b_idx.append(b + 2)
+	_b_idx.append(b)
+	_b_idx.append(b + 2)
+	_b_idx.append(b + 3)
+	_batch_quad_count += 1
+
+
+func _batch_quad(cx: float, cy: float, hx: float, hy: float, rot: float, uv: Rect2, col: Color) -> void:
+	if col.a <= 0.002 or hx <= 0.01 or hy <= 0.01:
+		return
+	if rot == 0.0:
+		_batch_quad0(cx, cy, hx, hy, uv.position.x, uv.position.y, uv.end.x, uv.end.y, col)
+		return
+	var b: int = _b_verts.size()
+	_b_quad_n += 1
+	var c: float = cos(rot)
+	var s: float = sin(rot)
+	var ax: float = hx * c
+	var ay: float = hx * s
+	var bx: float = -hy * s
+	var by: float = hy * c
+	_b_verts.append(Vector2(cx - ax - bx, cy - ay - by))
+	_b_verts.append(Vector2(cx + ax - bx, cy + ay - by))
+	_b_verts.append(Vector2(cx + ax + bx, cy + ay + by))
+	_b_verts.append(Vector2(cx - ax + bx, cy - ay + by))
+	var u0: float = uv.position.x
+	var v0: float = uv.position.y
+	var u1: float = uv.end.x
+	var v1: float = uv.end.y
+	_b_uvs.append(Vector2(u0, v0))
+	_b_uvs.append(Vector2(u1, v0))
+	_b_uvs.append(Vector2(u1, v1))
+	_b_uvs.append(Vector2(u0, v1))
+	_b_cols.append(col)
+	_b_cols.append(col)
+	_b_cols.append(col)
+	_b_cols.append(col)
+	_b_idx.append(b)
+	_b_idx.append(b + 1)
+	_b_idx.append(b + 2)
+	_b_idx.append(b)
+	_b_idx.append(b + 2)
+	_b_idx.append(b + 3)
+	_batch_quad_count += 1
+
+
+func _batch_tri(p0: Vector2, p1: Vector2, p2: Vector2, col: Color) -> void:
+	if col.a <= 0.002:
+		return
+	var b: int = _b_verts.size()
+	_b_quad_n += 1
+	_b_verts.append(p0)
+	_b_verts.append(p1)
+	_b_verts.append(p2)
+	_b_uvs.append(ATLAS_UV_POINT)
+	_b_uvs.append(ATLAS_UV_POINT)
+	_b_uvs.append(ATLAS_UV_POINT)
+	_b_cols.append(col)
+	_b_cols.append(col)
+	_b_cols.append(col)
+	_b_idx.append(b)
+	_b_idx.append(b + 1)
+	_b_idx.append(b + 2)
+	_batch_quad_count += 1
+
+
+func _batch_poly(pts: PackedVector2Array, col: Color) -> void:
+	if col.a <= 0.002 or pts.size() < 3:
+		return
+	for i in range(1, pts.size() - 1):
+		_batch_tri(pts[0], pts[i], pts[i + 1], col)
+
+
+func _batch_polyline(pts: PackedVector2Array, width: float, col: Color, closed: bool = false) -> void:
+	if pts.size() < 2 or col.a <= 0.002:
+		return
+	for i in range(pts.size() - 1):
+		_batch_line(pts[i], pts[i + 1], width, col)
+	if closed:
+		_batch_line(pts[pts.size() - 1], pts[0], width, col)
+
+
+func _batch_disc(pos: Vector2, r: float, col: Color) -> void:
+	if r <= 0.05 or col.a <= 0.002:
+		return
+	var h: float = r * SHAPE_K_DISC
+	_batch_quad0(pos.x, pos.y, h, h, 0.0, 0.0, 0.25, 0.5, col)
+
+
+func _batch_ellipse(pos: Vector2, rx: float, ry: float, col: Color) -> void:
+	if rx <= 0.05 or ry <= 0.05 or col.a <= 0.002:
+		return
+	_batch_quad0(pos.x, pos.y, rx * SHAPE_K_DISC, ry * SHAPE_K_DISC, 0.0, 0.0, 0.25, 0.5, col)
+
+
+func _batch_rect(rect: Rect2, col: Color) -> void:
+	if col.a <= 0.002:
+		return
+	var px: float = ATLAS_UV_POINT.x
+	var py: float = ATLAS_UV_POINT.y
+	_batch_quad0(rect.position.x + rect.size.x * 0.5, rect.position.y + rect.size.y * 0.5, rect.size.x * 0.5, rect.size.y * 0.5, px, py, px, py, col)
+
+
+func _batch_ring(pos: Vector2, r: float, col: Color, thick: bool = false) -> void:
+	if r <= 0.05 or col.a <= 0.002:
+		return
+	if thick:
+		var hm: float = r * SHAPE_K_RING_MED
+		_batch_quad0(pos.x, pos.y, hm, hm, 0.5, 0.0, 0.75, 0.5, col)
+	else:
+		var ht: float = r * SHAPE_K_RING_THIN
+		_batch_quad0(pos.x, pos.y, ht, ht, 0.25, 0.0, 0.5, 0.5, col)
+
+
+func _batch_arc_tile(pos: Vector2, r: float, rot: float, tile_uv: Rect2, col: Color) -> void:
+	if r <= 0.05 or col.a <= 0.002:
+		return
+	var h: float = r * (SHAPE_K_LV1 if tile_uv == ATLAS_UV_LV1_HOLO else SHAPE_K_ARC)
+	_batch_quad(pos.x, pos.y, h, h, rot, tile_uv, col)
+
+
+func _batch_line(p0: Vector2, p1: Vector2, width: float, col: Color) -> void:
+	if col.a <= 0.002:
+		return
+	var d: Vector2 = p1 - p0
+	var l: float = d.length()
+	var w: float = maxf(width, 0.6)
+	if l < 0.05:
+		_batch_disc(p0, w * 0.5, col)
+		return
+	var qlen: float = (l + w) * (64.0 / 57.0)
+	var qh: float = w * (64.0 / 5.0)
+	_batch_quad((p0.x + p1.x) * 0.5, (p0.y + p1.y) * 0.5, qlen * 0.5, qh * 0.5, d.angle(), ATLAS_UV_LINE, col)
+
+
+func _batch_arc_stroke(pos: Vector2, r: float, a0: float, a1: float, width: float, col: Color) -> void:
+	if r <= 0.05 or col.a <= 0.002:
+		return
+	var span: float = a1 - a0
+	if absf(span) >= TAU - 0.001:
+		_batch_ring(pos, r, col, width >= 3.5)
+		return
+	# 按弦高 <= 0.35px 自适应分段：大半径平滑、小半径（如发射口弧）仅 2~3 段
+	var step_max: float = 2.0 * acos(clampf(1.0 - 0.35 / maxf(r, 0.35), -1.0, 1.0))
+	var segs: int = clampi(int(ceil(absf(span) / maxf(step_max, 0.01))), 2, 20)
+	var step: float = span / float(segs)
+	var prev: Vector2 = pos + Vector2(cos(a0), sin(a0)) * r
+	for i in range(1, segs + 1):
+		var a: float = a0 + step * float(i)
+		var cur: Vector2 = pos + Vector2(cos(a), sin(a)) * r
+		_batch_line(prev, cur, width, col)
+		prev = cur
+
+
+func _batch_diamond(pos: Vector2, dir: Vector2, sl: float, sw: float, col: Color) -> void:
+	if col.a <= 0.002:
+		return
+	var d: Vector2 = dir.normalized() if dir.length_squared() > 0.0001 else Vector2.RIGHT
+	var nrm: Vector2 = Vector2(-d.y, d.x)
+	var b: int = _b_verts.size()
+	_b_quad_n += 1
+	_b_verts.append(pos + d * sl)
+	_b_verts.append(pos + nrm * sw)
+	_b_verts.append(pos - d * sl * 0.55)
+	_b_verts.append(pos - nrm * sw)
+	_b_uvs.append(ATLAS_UV_POINT)
+	_b_uvs.append(ATLAS_UV_POINT)
+	_b_uvs.append(ATLAS_UV_POINT)
+	_b_uvs.append(ATLAS_UV_POINT)
+	_b_cols.append(col)
+	_b_cols.append(col)
+	_b_cols.append(col)
+	_b_cols.append(col)
+	_b_idx.append(b)
+	_b_idx.append(b + 1)
+	_b_idx.append(b + 2)
+	_b_idx.append(b)
+	_b_idx.append(b + 2)
+	_b_idx.append(b + 3)
+	_batch_quad_count += 1
+
+
+func _batch_flush() -> void:
+	if _b_quad_n <= 0:
+		return
+	var arr: Array = []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = _b_verts
+	arr[Mesh.ARRAY_TEX_UV] = _b_uvs
+	arr[Mesh.ARRAY_COLOR] = _b_cols
+	arr[Mesh.ARRAY_INDEX] = _b_idx
+	var mesh: ArrayMesh
+	if _batch_mesh_cursor < _batch_meshes.size():
+		mesh = _batch_meshes[_batch_mesh_cursor]
+		mesh.clear_surfaces()
+	else:
+		mesh = ArrayMesh.new()
+		_batch_meshes.append(mesh)
+	_batch_mesh_cursor += 1
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	draw_mesh(mesh, _shape_atlas)
+	_batch_flush_count += 1
+	_batch_begin()
+
+
+# ══════════════════════════════════════════════════════════
 # 初始化 / 每帧更新
 # ══════════════════════════════════════════════════════════
 
@@ -235,6 +594,7 @@ func _ensure_init() -> void:
 	_font = load("res://fonts/NotoSansSC.otf") as Font
 	if _font == null:
 		_font = ThemeDB.fallback_font
+	_ensure_shape_atlas()
 	_build_grid()
 	_build_themes()
 	_pill_box = StyleBoxFlat.new()
@@ -1337,6 +1697,9 @@ func _draw() -> void:
 		return
 	_ensure_init()
 	_target_badges_drawn.clear()
+	_batch_mesh_cursor = 0
+	_batch_flush_count = 0
+	_batch_quad_count = 0
 	_update_shake()
 	var state: String = str(game.state)
 	_v12_preview_calls = 0
@@ -2027,50 +2390,78 @@ func _draw_zones() -> void:
 	var zs = game.zones
 	if not (zs is Array):
 		return
+	var items: Array = []
 	for z in zs:
 		if not (z is Dictionary):
 			continue
-		var pos: Vector2 = z.get("pos", Vector2.ZERO)
-		var radius: float = maxf(float(z.get("radius", 50.0)), 4.0)
-		var ttl: float = float(z.get("ttl", 1.0))
-		var ttl_max: float = maxf(float(z.get("ttl_max", ttl)), 0.001)
-		var kind: String = str(z.get("kind", "pool"))
+		var zpos: Vector2 = z.get("pos", Vector2.ZERO)
+		var zradius: float = maxf(float(z.get("radius", 50.0)), 4.0)
+		var zttl: float = float(z.get("ttl", 1.0))
+		var zttl_max: float = maxf(float(z.get("ttl_max", zttl)), 0.001)
+		var zkind: String = str(z.get("kind", "pool"))
 		var zc = z.get("color", Color(0.68, 0.95, 0.28))
 		if not (zc is Color):
 			zc = Color(0.68, 0.95, 0.28)
-		var fade: float = clampf(ttl / maxf(ttl_max * 0.28, 0.05), 0.0, 1.0)
-		var grow: float = clampf((ttl_max - ttl) / 0.2, 0.0, 1.0)
-		var rad: float = radius * (0.82 + 0.18 * grow)
-		match kind:
-			"pool":
-				var acid := Color(0.62, 0.92, 0.26)
-				var acid_l := Color(0.86, 1.0, 0.52)
-				draw_circle(pos, rad, Color(0.30, 0.50, 0.10, 0.14 * fade))
-				var n: int = 30
-				var poly := PackedVector2Array()
-				for i in range(n):
-					var a: float = float(i) * TAU / float(n)
-					var wob: float = 1.0 + 0.032 * sin(a * 5.0 + _time * 2.6 + pos.x * 0.02) + 0.018 * sin(a * 3.0 - _time * 1.7 + pos.y * 0.013)
-					poly.append(pos + Vector2(cos(a), sin(a)) * rad * wob)
-				draw_colored_polygon(poly, Color(acid.r, acid.g, acid.b, 0.14 * fade))
-				var outline := poly.duplicate()
-				outline.append(poly[0])
-				draw_polyline(outline, Color(acid_l.r, acid_l.g, acid_l.b, 0.58 * fade), 2.2, true)
-				draw_arc(pos, rad * 0.66, 0.0, TAU, 26, Color(acid_l.r, acid_l.g, acid_l.b, 0.16 * fade), 1.6, true)
-				draw_circle(pos, rad * 0.56, Color(acid.r, acid.g, acid.b, 0.12 * fade))
-				# 冒泡
-				for i in range(4):
-					var hh: float = fposmod(_time * (0.55 + 0.13 * float(i)) + float(i) * 0.27, 1.0)
-					var ba: float = _time * 0.6 + float(i) * 2.1
-					var brad: float = rad * (0.18 + 0.55 * float(i % 2))
-					var bp: Vector2 = pos + Vector2(cos(ba), sin(ba * 1.3)) * brad
-					bp.y -= (hh - 0.5) * 10.0
-					var bsz: float = 2.6 + 2.2 * hh
-					draw_circle(bp, bsz, Color(acid_l.r, acid_l.g, acid_l.b, (1.0 - hh) * 0.55 * fade))
-					draw_arc(bp, bsz, 0.0, TAU, 10, Color(1.0, 1.0, 0.85, (1.0 - hh) * 0.50 * fade), 1.0, true)
-			_:
-				draw_circle(pos, rad, Color(zc.r, zc.g, zc.b, 0.18 * fade))
-				draw_arc(pos, rad, 0.0, TAU, 28, Color(zc.r, zc.g, zc.b, 0.55 * fade), 2.2, true)
+		var zfade: float = clampf(zttl / maxf(zttl_max * 0.28, 0.05), 0.0, 1.0)
+		var zgrow: float = clampf((zttl_max - zttl) / 0.2, 0.0, 1.0)
+		items.append({
+			"pos": zpos, "radius": zradius, "rad": zradius * (0.82 + 0.18 * zgrow),
+			"fade": zfade, "kind": zkind, "zc": zc,
+		})
+	if items.is_empty():
+		return
+	# v12c ① 底层暗圆 / 非池底圆（合批 1 DC）
+	_batch_begin()
+	for it in items:
+		if it["kind"] == "pool":
+			_batch_disc(it["pos"], float(it["rad"]), Color(0.30, 0.50, 0.10, 0.14 * float(it["fade"])))
+		else:
+			var zc0: Color = it["zc"]
+			_batch_disc(it["pos"], float(it["rad"]), Color(zc0.r, zc0.g, zc0.b, 0.18 * float(it["fade"])))
+	_batch_flush()
+	# ② 腐蚀池外缘有机轮廓保持原多边形绘制（保留原汁原味有机边缘）
+	for it in items:
+		if it["kind"] != "pool":
+			continue
+		var pos: Vector2 = it["pos"]
+		var rad: float = it["rad"]
+		var fade: float = it["fade"]
+		var acid := Color(0.62, 0.92, 0.26)
+		var acid_l := Color(0.86, 1.0, 0.52)
+		var n: int = 30
+		var poly := PackedVector2Array()
+		for i in range(n):
+			var a: float = float(i) * TAU / float(n)
+			var wob: float = 1.0 + 0.032 * sin(a * 5.0 + _time * 2.6 + pos.x * 0.02) + 0.018 * sin(a * 3.0 - _time * 1.7 + pos.y * 0.013)
+			poly.append(pos + Vector2(cos(a), sin(a)) * rad * wob)
+		draw_colored_polygon(poly, Color(acid.r, acid.g, acid.b, 0.14 * fade))
+		var outline := poly.duplicate()
+		outline.append(poly[0])
+		draw_polyline(outline, Color(acid_l.r, acid_l.g, acid_l.b, 0.58 * fade), 2.2, true)
+	# ③ 内细环 / 内层亮圆 / 4 个上升冒泡 / 非池外环（合批 1 DC）
+	_batch_begin()
+	for it in items:
+		var pos2: Vector2 = it["pos"]
+		var rad2: float = it["rad"]
+		var fade2: float = it["fade"]
+		if it["kind"] == "pool":
+			var acid2 := Color(0.62, 0.92, 0.26)
+			var acid_l2 := Color(0.86, 1.0, 0.52)
+			_batch_ring(pos2, rad2 * 0.66, Color(acid_l2.r, acid_l2.g, acid_l2.b, 0.16 * fade2), false)
+			_batch_disc(pos2, rad2 * 0.56, Color(acid2.r, acid2.g, acid2.b, 0.12 * fade2))
+			for i in range(4):
+				var hh: float = fposmod(_time * (0.55 + 0.13 * float(i)) + float(i) * 0.27, 1.0)
+				var ba: float = _time * 0.6 + float(i) * 2.1
+				var brad: float = rad2 * (0.18 + 0.55 * float(i % 2))
+				var bp: Vector2 = pos2 + Vector2(cos(ba), sin(ba * 1.3)) * brad
+				bp.y -= (hh - 0.5) * 10.0
+				var bsz: float = 2.6 + 2.2 * hh
+				_batch_disc(bp, bsz, Color(acid_l2.r, acid_l2.g, acid_l2.b, (1.0 - hh) * 0.55 * fade2))
+				_batch_ring(bp, bsz, Color(1.0, 1.0, 0.85, (1.0 - hh) * 0.50 * fade2), true)
+		else:
+			var zc2: Color = it["zc"]
+			_batch_ring(pos2, rad2, Color(zc2.r, zc2.g, zc2.b, 0.55 * fade2), false)
+	_batch_flush()
 
 
 # ══════════════════════════════════════════════════════════
@@ -2297,6 +2688,7 @@ func _tower_in_aura(t: Dictionary, _fallback_geometry: bool) -> bool:
 
 func _draw_auras(infos: Array) -> Dictionary:
 	# 树突细胞光环 + 到范围内非光环塔的增益连线；返回 {塔id: 增益色}
+	# v12c：大圈轮廓恢复锐利 draw_arc（原参数 width/边数/透明度）；填充底圆与连线/流动光点保持图集合批
 	var buff_map: Dictionary = {}
 	var total_links: int = 0
 	var breath: float = 0.5 + 0.5 * sin(_time * AURA_BREATH_SPEED)
@@ -2309,6 +2701,22 @@ func _draw_auras(infos: Array) -> Dictionary:
 			order.push_front(info)
 		else:
 			order.append(info)
+	if order.is_empty():
+		return buff_map
+	# 阶段 A：半透明填充底圆（合批 1 DC）
+	_batch_begin()
+	for info in order:
+		var fpos: Vector2 = info["pos"]
+		var frng: float = float(info["range"])
+		var fbranch: String = info["branch"]
+		var fhot: bool = bool(info["is_sel"]) or bool(info["hovered"])
+		var facol: Color = Color(0.42, 0.95, 0.66) if fbranch == "haste" else Color(1.0, 0.84, 0.40)
+		if fbranch == "":
+			facol = Color(1.0, 0.88, 0.55)
+		_batch_disc(fpos, frng, _with_a(facol, (0.060 + 0.030 * breath) if fhot else (0.038 + 0.024 * breath)))
+	_batch_flush()
+	# 阶段 B：锐利光环轮廓（immediate draw_arc）+ 连线/流动光点（合批，final flush 在所有弧之后）
+	_batch_begin()
 	for info in order:
 		var pos: Vector2 = info["pos"]
 		var rng: float = float(info["range"])
@@ -2318,8 +2726,7 @@ func _draw_auras(infos: Array) -> Dictionary:
 		var acol: Color = Color(0.42, 0.95, 0.66) if branch == "haste" else Color(1.0, 0.84, 0.40)
 		if branch == "":
 			acol = Color(1.0, 0.88, 0.55)
-		# 光环填充 + 柔光边（随呼吸节奏起伏）
-		draw_circle(pos, rng, _with_a(acol, (0.060 + 0.030 * breath) if hot else (0.038 + 0.024 * breath)))
+		# 柔光外环（原有 width=9.0，大半径下保持锐利）
 		draw_arc(pos, rng, 0.0, TAU, 60, _with_a(acol, (0.14 + 0.10 * breath) if hot else (0.075 + 0.065 * breath)), 9.0, true)
 		# 虚线（选中/悬停）或细描边脉冲
 		var off: float = _time * (0.55 if branch == "haste" else -0.32)
@@ -2376,15 +2783,16 @@ func _draw_auras(infos: Array) -> Dictionary:
 			var oi: Dictionary = ci[k]
 			var opos: Vector2 = oi["pos"]
 			var oid: int = int(oi["id"])
-			draw_line(pos, opos, _with_a(acol, link_a), 2.4 if hot else 1.6, true)
+			_batch_line(pos, opos, 2.4 if hot else 1.6, _with_a(acol, link_a))
 			var dots: int = 3 if hot else 1
 			for kk in range(dots):
 				var f: float = fposmod(_time * 0.7 + float(kk) / float(dots) + float(linked) * 0.19, 1.0)
-				draw_circle(pos.lerp(opos, f), 3.0 if hot else 2.2, _with_a(acol.lightened(0.25), (0.55 + 0.40 * breath) if hot else (0.35 + 0.45 * breath)))
+				_batch_disc(pos.lerp(opos, f), 3.0 if hot else 2.2, _with_a(acol.lightened(0.25), (0.55 + 0.40 * breath) if hot else (0.35 + 0.45 * breath)))
 			if not buff_map.has(oid):
 				buff_map[oid] = acol
 			linked += 1
 			total_links += 1
+	_batch_flush()
 	# 若 game 明确标记某塔被强化但几何连线遗漏，也补上标记
 	for info in infos:
 		if info["aura"]:
@@ -2463,7 +2871,7 @@ func _draw_towers(state: String) -> void:
 			"aura": type_key == "dendritic", "range": eff_range,
 			"buffed": eff_buffed, "has_eff": has_eff,
 		})
-	# ① 树突细胞光环与增益连线（所有塔之下）
+	# ① 树突细胞光环与增益连线（v12c：锐利 draw_arc 轮廓 + 填充/连线合批，由 _draw_auras 自行管理 flush）
 	var buff_map: Dictionary = _draw_auras(infos)
 	# 记录每座被增益塔的光环色，供塔身亮度联动
 	for info in infos:
@@ -2479,9 +2887,11 @@ func _draw_towers(state: String) -> void:
 	# v12：派生绘制参数每塔只算一次，供 3 个批量阶段复用
 	for info in infos:
 		_tower_derive(info)
-	# ③ 塔本体：严格保序 3 阶段批处理（底座几何 → 按贴图分组的 3D 精灵 → 顶部叠加，视觉逐像素等价）
+	# ③ 塔本体：严格保序 3 阶段批处理（底座几何合批 → 按贴图分组的 3D 精灵 → 顶部叠加合批）
+	_batch_begin()
 	for info in infos:
 		_draw_tower_base(info)
+	_batch_flush()
 	# 按贴图分组连续提交 3D 精灵，减少纹理切换；组内保持原顺序
 	var groups: Array = []
 	var gmap: Dictionary = {}
@@ -2496,10 +2906,16 @@ func _draw_towers(state: String) -> void:
 		var ga: Array = g
 		for info in ga:
 			_draw_tower_sprite(info)
+	_batch_begin()
 	for info in infos:
 		_draw_tower_top(info)
-	# ④ 被增益标记：头顶上箭头 + 底座光环（亮度随光环呼吸联动）
+	_batch_flush()
+	# 索敌微角标（少量文字/描边，保留在合批之上绘制）
+	for info in infos:
+		_draw_tower_badge(info)
+	# ④ 被增益标记：头顶上箭头 + 短竖杆（v12c：图集合批 1 个 DrawCall；亮度随光环呼吸联动）
 	var breath: float = 0.5 + 0.5 * sin(_time * AURA_BREATH_SPEED)
+	_batch_begin()
 	for info in infos:
 		if info["aura"]:
 			continue
@@ -2509,13 +2925,9 @@ func _draw_towers(state: String) -> void:
 		var bcol: Color = buff_map[tid2]
 		var pos2: Vector2 = info["pos"]
 		var by: float = clampf(pos2.y - 30.0 - 1.5 * sin(_time * 4.0 + float(tid2) * 0.7), Data.FIELD_TOP + 12.0, Data.FIELD_BOTTOM - 12.0)
-		var arrow := PackedVector2Array([
-			Vector2(pos2.x, by - 6.0),
-			Vector2(pos2.x - 5.2, by + 1.0),
-			Vector2(pos2.x + 5.2, by + 1.0),
-		])
-		draw_colored_polygon(arrow, _with_a(bcol, 0.58 + 0.36 * breath))
-		draw_rect(Rect2(pos2.x - 1.6, by + 1.5, 3.2, 4.4), _with_a(bcol, 0.50 + 0.38 * breath))
+		_batch_tri(Vector2(pos2.x, by - 6.0), Vector2(pos2.x - 5.2, by + 1.0), Vector2(pos2.x + 5.2, by + 1.0), _with_a(bcol, 0.58 + 0.36 * breath))
+		_batch_line(Vector2(pos2.x, by + 3.1), Vector2(pos2.x, by + 4.3), 3.2, _with_a(bcol, 0.50 + 0.38 * breath))
+	_batch_flush()
 	# ⑤ 战场 MVP 皇冠（绘于所有塔与增益标记之上；顶部居中，避开右下角索敌角标）
 	if not mvp_t.is_empty():
 		var mpos = mvp_t.get("pos", null)
@@ -2524,27 +2936,16 @@ func _draw_towers(state: String) -> void:
 			_draw_mvp_crown(mpos)
 
 
-func _draw_range(center: Vector2, radius: float, col: Color, fill_alpha: float, dash: bool) -> void:
-	if radius <= 1.0:
-		return
-	draw_circle(center, radius, _with_a(col, fill_alpha))
-	draw_arc(center, radius, 0.0, TAU, 60, _with_a(col, 0.17), 10.0, true)
-	if dash:
-		var n: int = 28
-		var off: float = _time * 0.5
-		var step: float = TAU / float(n)
-		for i in range(n):
-			var a0: float = off + float(i) * step
-			draw_arc(center, radius, a0, a0 + step * 0.55, 4, _with_a(col, 0.95), 2.4, true)
-	else:
-		draw_arc(center, radius, 0.0, TAU, 60, _with_a(col, 0.78), 2.0, true)
-
-
 func _draw_one_tower(info: Dictionary) -> void:
 	_tower_derive(info)
+	_batch_begin()
 	_draw_tower_base(info)
+	_batch_flush()
 	_draw_tower_sprite(info)
+	_batch_begin()
 	_draw_tower_top(info)
+	_batch_flush()
+	_draw_tower_badge(info)
 
 
 # v12：每塔派生参数只计算一次，写入 info 供 3 个批量阶段共享
@@ -2593,10 +2994,8 @@ func _tower_derive(info: Dictionary) -> void:
 	info["_glow_k"] = 0.5 + 0.5 * sin(phase * 0.9)
 
 
-# v12 批量阶段 1：地面投影 + 荧光底晕 + 旋转全息科技底座 + 升级上升光环 + 悬停环
+# v12b 批量阶段 1：地面投影 + 荧光底晕 + 旋转全息科技底座 + 升级上升光环 + 悬停环（全部写入图集合批）
 func _draw_tower_base(info: Dictionary) -> void:
-	var type_key: String = info["type"]
-	var branch: String = info["branch"]
 	var pos: Vector2 = info["pos"]
 	var hovered: bool = info["hovered"]
 	var accent: Color = info["_accent"]
@@ -2613,56 +3012,48 @@ func _draw_tower_base(info: Dictionary) -> void:
 	var up: float = float(info["_up"])
 	var uk: float = float(info["_uk"])
 
-	# v8：地面投影 + 旋转全息科技底座（v9：半径避让精灵主体、透明度收敛，不抢 3D 进化细节）
-	draw_set_transform(pos + Vector2(1.5, 5.5) + _shake, 0.0, Vector2(1.0, 0.42))
-	draw_circle(Vector2.ZERO, 21.0, Color(0.0, 0.01, 0.03, 0.38))
-	_reset_local()
+	# v8：地面投影（椭圆，零 transform 合批）+ 旋转全息科技底座
+	_batch_ellipse(pos + Vector2(1.5, 5.5), 21.0, 21.0 * 0.42, Color(0.0, 0.01, 0.03, 0.38))
 	# 底层柔和荧光底晕（呼吸，克制）
-	draw_circle(pos, 23.0, _with_a(glow_col, 0.04 + 0.025 * glow_k + (0.04 * breath if buffed else 0.0)))
+	_batch_disc(pos, 23.0, _with_a(glow_col, 0.04 + 0.025 * glow_k + (0.04 * breath if buffed else 0.0)))
 	if level >= 2:
 		# Lv.2+：分支配色荧光底晕
-		draw_circle(pos, 26.0 + 1.5 * glow_k, _with_a(bcol, 0.075 if level == 2 else 0.10 + 0.05 * breath))
+		_batch_disc(pos, 26.0 + 1.5 * glow_k, _with_a(bcol, 0.075 if level == 2 else 0.10 + 0.05 * breath))
 	if level <= 1:
-		# Lv.1：单层细腻旋转全息刻度环
-		var r1: float = 23.5
+		# Lv.1：单 Quad 全息刻度环（主弧 + 副弧 + 6 刻度）
 		var a1: float = _time * 0.55 + float(tid) * 0.7
-		draw_arc(pos, r1, a1, a1 + PI * 1.35, 18, _with_a(holo_col, 0.32), 1.3, true)
-		draw_arc(pos, r1, a1 + PI, a1 + PI + PI * 0.65, 10, _with_a(holo_col, 0.17), 1.0, true)
-		for i in range(6):
-			var ta: float = a1 + float(i) * TAU / 6.0
-			var tdv := Vector2(cos(ta), sin(ta))
-			draw_line(pos + tdv * (r1 - 1.6), pos + tdv * (r1 + 1.8), _with_a(holo_col, 0.32), 1.1, true)
+		_batch_arc_tile(pos, 23.5, a1, ATLAS_UV_LV1_HOLO, _with_a(holo_col, 0.32))
 	elif level == 2:
-		# Lv.2：双层反向旋转能量弧段 + 分支配色荧光（半径让出 3D 精灵）
+		# Lv.2：双层反向旋转能量弧段（双弧图块）+ 4 光点
 		var a2: float = _time * 0.75 + float(tid) * 0.9
-		draw_arc(pos, 27.5, a2, a2 + PI * 1.15, 16, _with_a(bcol, 0.46), 1.7, true)
-		draw_arc(pos, 27.5, a2 + PI, a2 + PI + PI * 1.15, 16, _with_a(holo_col, 0.36), 1.5, true)
+		_batch_arc_tile(pos, 27.5, a2, ATLAS_UV_ARC_DUAL, _with_a(bcol, 0.46))
+		_batch_arc_tile(pos, 27.5, a2 + PI, ATLAS_UV_ARC_DUAL, _with_a(holo_col, 0.36))
 		var b2: float = -_time * 0.95 + float(tid) * 0.4
-		draw_arc(pos, 22.0, b2, b2 + PI * 0.85, 12, _with_a(bcol.lightened(0.25), 0.34), 1.3, true)
-		draw_arc(pos, 22.0, b2 + PI, b2 + PI + PI * 0.85, 12, _with_a(holo_col, 0.28), 1.2, true)
+		_batch_arc_tile(pos, 22.0, b2, ATLAS_UV_ARC_DUAL, _with_a(bcol.lightened(0.25), 0.34))
+		_batch_arc_tile(pos, 22.0, b2 + PI, ATLAS_UV_ARC_DUAL, _with_a(holo_col, 0.28))
 		for i in range(4):
 			var ta2: float = a2 + float(i) * PI * 0.5
-			draw_circle(pos + Vector2(cos(ta2), sin(ta2)) * 27.5, 1.6, _with_a(bcol.lightened(0.3), 0.50))
+			_batch_disc(pos + Vector2(cos(ta2), sin(ta2)) * 27.5, 1.6, _with_a(bcol.lightened(0.3), 0.50))
 	else:
-		# Lv.3：三层脉冲星环 + 外围旋转荧光卫星光点 + 能量光晕（更外侧，突出满级 3D 细节）
+		# Lv.3：三层脉冲星环 + 外围旋转荧光卫星光点 + 能量光晕
 		var a3: float = _time * 0.85 + float(tid) * 0.6
 		var p3: float = 0.5 + 0.5 * sin(_time * 3.2 + float(tid))
-		draw_circle(pos, 32.0 + 2.0 * p3, _with_a(bcol, 0.08 + 0.04 * p3))
-		draw_arc(pos, 31.0 + 0.8 * p3, a3, a3 + PI * 1.25, 18, _with_a(bcol.lightened(0.15), 0.52), 1.8, true)
-		draw_arc(pos, 31.0 + 0.8 * p3, a3 + PI, a3 + PI + PI * 1.25, 18, _with_a(accent, 0.40), 1.6, true)
-		draw_arc(pos, 26.5, -a3 * 1.2, -a3 * 1.2 + PI * 1.0, 14, _with_a(PALETTE.gold, 0.40 + 0.15 * p3), 1.5, true)
-		draw_arc(pos, 26.5, -a3 * 1.2 + PI, -a3 * 1.2 + PI + PI * 1.0, 14, _with_a(holo_col, 0.32), 1.3, true)
-		draw_arc(pos, 21.5, a3 * 0.8, a3 * 0.8 + PI * 0.9, 12, _with_a(bcol.lightened(0.35), 0.34), 1.2, true)
+		_batch_disc(pos, 32.0 + 2.0 * p3, _with_a(bcol, 0.08 + 0.04 * p3))
+		_batch_arc_tile(pos, 31.0 + 0.8 * p3, a3, ATLAS_UV_ARC_HALF, _with_a(bcol.lightened(0.15), 0.52))
+		_batch_arc_tile(pos, 31.0 + 0.8 * p3, a3 + PI, ATLAS_UV_ARC_HALF, _with_a(accent, 0.40))
+		_batch_arc_tile(pos, 26.5, -a3 * 1.2, ATLAS_UV_ARC_DUAL, _with_a(PALETTE.gold, 0.40 + 0.15 * p3))
+		_batch_arc_tile(pos, 26.5, -a3 * 1.2 + PI, ATLAS_UV_ARC_DUAL, _with_a(holo_col, 0.32))
+		_batch_arc_tile(pos, 21.5, a3 * 0.8, ATLAS_UV_ARC_DUAL, _with_a(bcol.lightened(0.35), 0.34))
 		for i in range(4):
 			var sa3: float = a3 * 1.1 + float(i) * TAU / 4.0
 			var sp3: Vector2 = pos + Vector2(cos(sa3), sin(sa3)) * 35.0
-			draw_circle(sp3, 3.8, _with_a(bcol, 0.18))
-			draw_circle(sp3, 1.9, _with_a(bcol.lightened(0.45), 0.90))
-			draw_circle(sp3, 0.9, Color(1.0, 1.0, 1.0, 0.85))
+			_batch_disc(sp3, 3.8, _with_a(bcol, 0.18))
+			_batch_disc(sp3, 1.9, _with_a(bcol.lightened(0.45), 0.90))
+			_batch_disc(sp3, 0.9, Color(1.0, 1.0, 1.0, 0.85))
 	# 被增益发光光晕（暖金呼吸节律）
 	if buffed:
-		draw_circle(pos, 24.0 + 3.0 * breath, _with_a(buff_col, 0.05 + 0.10 * breath))
-		draw_arc(pos, 26.0 + 1.6 * breath, 0.0, TAU, 28, _with_a(buff_col, 0.20 + 0.28 * breath), 1.8, true)
+		_batch_disc(pos, 24.0 + 3.0 * breath, _with_a(buff_col, 0.05 + 0.10 * breath))
+		_batch_ring(pos, 26.0 + 1.6 * breath, _with_a(buff_col, 0.20 + 0.28 * breath), false)
 	# 升级上升光环
 	var mem: Dictionary = info.get("_mem", {})
 	if up > 0.0:
@@ -2670,14 +3061,14 @@ func _draw_tower_base(info: Dictionary) -> void:
 		var ucol = mem.get("col", info["_bcol"])
 		if not (ucol is Color):
 			ucol = accent
-		draw_arc(pos + Vector2(0.0, uy), 28.0 + 10.0 * (1.0 - uk), 0.0, TAU, 28, Color(1.0, 0.85, 0.40, 0.8 * uk), 2.5, true)
-		draw_arc(pos + Vector2(0.0, uy * 0.5), 22.0 + 6.0 * (1.0 - uk), 0.0, TAU, 24, _with_a(ucol, 0.7 * uk), 2.0, true)
+		_batch_ring(pos + Vector2(0.0, uy), 28.0 + 10.0 * (1.0 - uk), Color(1.0, 0.85, 0.40, 0.8 * uk), false)
+		_batch_ring(pos + Vector2(0.0, uy * 0.5), 22.0 + 6.0 * (1.0 - uk), _with_a(ucol, 0.7 * uk), false)
 	# 悬停提亮
 	if hovered:
-		draw_arc(pos, 29.0 + 1.5 * sin(_time * 5.0), 0.0, TAU, 32, _with_a(accent, 0.50), 1.8, true)
+		_batch_ring(pos, 29.0 + 1.5 * sin(_time * 5.0), _with_a(accent, 0.50), false)
 
 
-# v12 批量阶段 2：主体 v9 分支进化 3D 6 帧动画精灵 / 缺失时回退程序化塔身
+# v12b 批量阶段 2：主体 v9 分支进化 3D 6 帧动画精灵 / 缺失时回退程序化塔身
 func _draw_tower_sprite(info: Dictionary) -> void:
 	var type_key: String = info["type"]
 	var branch: String = info["branch"]
@@ -2713,12 +3104,10 @@ func _draw_tower_sprite(info: Dictionary) -> void:
 		_reset_local()
 
 
-# v12 批量阶段 3：进化高能脉冲 + 瞄准发射口 + 等级星点 + 选中高亮环 + 索敌微角标
+# v12b 批量阶段 3：进化高能脉冲 + 瞄准发射口 + 等级星点 + 选中高亮环（全部写入图集合批）
 func _draw_tower_top(info: Dictionary) -> void:
-	var type_key: String = info["type"]
 	var pos: Vector2 = info["pos"]
 	var td: Dictionary = info["td"]
-	var t: Dictionary = info["t"]
 	var accent: Color = info["_accent"]
 	var base_col: Color = info["_base_col"]
 	var aim: float = float(info["_aim"])
@@ -2728,48 +3117,68 @@ func _draw_tower_top(info: Dictionary) -> void:
 	var is_sel: bool = info["is_sel"]
 	var up: float = float(info["_up"])
 	var uk: float = float(info["_uk"])
-	# v9：进化瞬间高能白金闪烁脉冲（覆盖在 3D 精灵之上，强化 Lv.1→2→3 变身爽感）
+	# v9：进化瞬间高能白金闪烁脉冲
 	if up > 0.0:
 		var wg := Color(1.0, 0.95, 0.80)
 		var fl_in: float = pow(uk, 2.0)
-		draw_circle(pos, 30.0 + 16.0 * (1.0 - uk), _with_a(wg, 0.28 * fl_in))
-		draw_circle(pos, 21.0 + 9.0 * (1.0 - uk), Color(1.0, 1.0, 1.0, 0.34 * fl_in))
-		draw_arc(pos, 30.0 + 16.0 * (1.0 - uk), 0.0, TAU, 36, _with_a(wg, 0.85 * fl_in), 3.0, true)
-		draw_arc(pos, 20.0 + 24.0 * (1.0 - uk), 0.0, TAU, 28, Color(1.0, 1.0, 1.0, 0.55 * fl_in), 2.0, true)
+		_batch_disc(pos, 30.0 + 16.0 * (1.0 - uk), _with_a(wg, 0.28 * fl_in))
+		_batch_disc(pos, 21.0 + 9.0 * (1.0 - uk), Color(1.0, 1.0, 1.0, 0.34 * fl_in))
+		_batch_ring(pos, 30.0 + 16.0 * (1.0 - uk), _with_a(wg, 0.85 * fl_in), true)
+		_batch_ring(pos, 20.0 + 24.0 * (1.0 - uk), Color(1.0, 1.0, 1.0, 0.55 * fl_in), false)
 		for i in range(4):
 			var fa2: float = float(i) * PI * 0.25 + PI * 0.25
 			var fdv := Vector2(cos(fa2), sin(fa2))
 			var flen: float = (28.0 + 16.0 * (1.0 - uk)) * fl_in
-			draw_line(pos - fdv * flen, pos + fdv * flen, _with_a(wg, 0.55 * fl_in), 2.0, true)
+			_batch_line(pos - fdv * flen, pos + fdv * flen, 2.0, _with_a(wg, 0.55 * fl_in))
 	# 瞄准发射口能量光点（非光环塔，清晰指示朝向）
 	if str(td.get("shape", "")) != "aura":
 		var adir := Vector2(cos(aim), sin(aim))
 		var mp: Vector2 = pos + adir * (23.5 * lv_scale + 2.0 * fire)
 		var mcol: Color = accent.lerp(base_col, 0.25).lightened(0.2)
-		draw_circle(mp, 4.2 + 2.8 * fire, _with_a(mcol, 0.24 + 0.28 * fire))
-		draw_circle(mp, 2.0 + 1.2 * fire, Color(1.0, 1.0, 1.0, 0.78))
-		draw_arc(mp, 5.2 + 3.0 * fire, aim - 0.9, aim + 0.9, 8, _with_a(mcol, 0.55), 1.3, true)
-	# 等级星点（塔下方）
+		_batch_disc(mp, 4.2 + 2.8 * fire, _with_a(mcol, 0.24 + 0.28 * fire))
+		_batch_disc(mp, 2.0 + 1.2 * fire, Color(1.0, 1.0, 1.0, 0.78))
+		_batch_arc_stroke(mp, 5.2 + 3.0 * fire, aim - 0.9, aim + 0.9, 1.3, _with_a(mcol, 0.55))
+	# 等级星点（塔下方）：底条用纯白点 UV 矩形合批，星点用圆片
 	var py: float = pos.y + 25.0
 	var bw: float = float(level) * 8.0 + 4.0
-	draw_rect(Rect2(pos.x - bw * 0.5, py - 3.2, bw, 6.4), Color(0.02, 0.05, 0.08, 0.72))
+	_batch_rect(Rect2(pos.x - bw * 0.5, py - 3.2, bw, 6.4), Color(0.02, 0.05, 0.08, 0.72))
 	for i in range(level):
 		var px: float = pos.x - float(level - 1) * 4.0 + float(i) * 8.0
 		var pc: Color = PALETTE.gold if level >= 3 else accent
-		draw_circle(Vector2(px, py), 2.3, pc)
+		_batch_disc(Vector2(px, py), 2.3, pc)
 	# 选中高亮环
 	if is_sel:
 		var pr: float = 29.0 + 1.5 * sin(_time * 4.5)
-		draw_arc(pos, pr, 0.0, TAU, 40, Color(accent.r, accent.g, accent.b, 0.18), 7.0, true)
-		draw_arc(pos, pr, 0.0, TAU, 40, _with_a(accent, 0.95), 2.4, true)
+		_batch_ring(pos, pr, Color(accent.r, accent.g, accent.b, 0.18), true)
+		_batch_ring(pos, pr, _with_a(accent, 0.95), false)
 		for i in range(4):
 			var a: float = float(i) * PI * 0.5 + _time * 0.8
 			var dv := Vector2(cos(a), sin(a))
-			draw_circle(pos + dv * (pr + 4.0), 2.6, _with_a(accent, 0.9))
-	# v6：索敌优先级微角标（非光环塔且非默认 first 才绘制；未知 mode 不画）
+			_batch_disc(pos + dv * (pr + 4.0), 2.6, _with_a(accent, 0.9))
+
+
+# 索敌优先级微角标（少量文本/描边，保留在合批之后绘制）
+func _draw_tower_badge(info: Dictionary) -> void:
+	var t: Dictionary = info["t"]
 	var tmode: String = str(t.get("target_mode", "first"))
-	if str(Data.TOWERS.get(type_key, {}).get("shape", "")) != "aura" and tmode != "first":
-		_draw_target_badge(pos, tmode)
+	if str(Data.TOWERS.get(info["type"], {}).get("shape", "")) != "aura" and tmode != "first":
+		_draw_target_badge(info["pos"], tmode)
+
+
+func _draw_range(center: Vector2, radius: float, col: Color, fill_alpha: float, dash: bool) -> void:
+	if radius <= 1.0:
+		return
+	draw_circle(center, radius, _with_a(col, fill_alpha))
+	draw_arc(center, radius, 0.0, TAU, 60, _with_a(col, 0.17), 10.0, true)
+	if dash:
+		var n: int = 28
+		var off: float = _time * 0.5
+		var step: float = TAU / float(n)
+		for i in range(n):
+			var a0: float = off + float(i) * step
+			draw_arc(center, radius, a0, a0 + step * 0.55, 4, _with_a(col, 0.95), 2.4, true)
+	else:
+		draw_arc(center, radius, 0.0, TAU, 60, _with_a(col, 0.78), 2.0, true)
 
 
 func _draw_tower_body(type_key: String, branch: String, level: int, aim: float, col: Color, accent: Color, fire: float, phase: float, alpha: float) -> void:
@@ -3357,7 +3766,7 @@ func _draw_enemies() -> void:
 	var enemies = game.enemies
 	if not (enemies is Array):
 		return
-	# v12：严格保序 3 阶段批处理（阴影/外晕 → 按种类分组的 3D 精灵 → 状态/血条/名字）
+	# v12b：严格保序 3 阶段批处理（阴影/外晕合批 → 按种类分组的 3D 精灵 → 状态几何合批 → 徽记/血条/名字）
 	var datas: Array = []
 	var groups: Dictionary = {}
 	var group_keys: Array = []
@@ -3372,24 +3781,52 @@ func _draw_enemies() -> void:
 			group_keys.append(k)
 		var gl: Array = groups[k]
 		gl.append(d)
+	_batch_begin()
 	for d in datas:
 		_draw_enemy_shadow_glow(d)
+	_batch_flush()
 	for k in group_keys:
 		var ia: Array = groups[k]
 		for d in ia:
 			_draw_enemy_sprite(d)
+	_batch_begin()
 	for d in datas:
 		_draw_enemy_top(d)
+		_draw_enemy_batch_extras(d)
+	_batch_flush()
+	# 血条/护盾条在 flush 之后连续 draw_rect（自动合批），再画首领名字
+	for d in datas:
+		_draw_enemy_bars(d)
+	for d in datas:
+		_draw_enemy_name(d)
 
 
 func _draw_one_enemy(e: Dictionary) -> void:
 	var d: Dictionary = _enemy_stage_data(e)
+	_batch_begin()
 	_draw_enemy_shadow_glow(d)
+	_batch_flush()
 	_draw_enemy_sprite(d)
+	_batch_begin()
 	_draw_enemy_top(d)
+	_draw_enemy_batch_extras(d)
+	_batch_flush()
+	_draw_enemy_bars(d)
+	_draw_enemy_name(d)
 
 
-# v12：每敌每帧只解析一次状态，供 3 个批量阶段共享
+# v12c：变异徽记 + 狂化残影并入阶段 3 同一 batch（小徽记缩小渲染更细腻）
+func _draw_enemy_batch_extras(d: Dictionary) -> void:
+	var mkey: String = d["mkey"]
+	var is_boss: bool = d["is_boss"]
+	var ar: float = float(d["radius"]) * float(d["appear"])
+	if mkey != "" and Data.MUTATIONS.has(mkey):
+		_batch_mutation_mark(d["draw_pos"], ar, mkey, float(d["t"]), float(d["alpha"]), is_boss)
+	if bool(d["frenzy_on"]):
+		_batch_frenzy_fx(d["draw_pos"], ar, float(d["t"]), float(d["alpha"]), d["dir"], is_boss)
+
+
+# v12：每敌每帧只解析一次状态，供各批量阶段共享
 func _enemy_stage_data(e: Dictionary) -> Dictionary:
 	var kind: String = str(e.get("kind", "virus"))
 	var def: Dictionary = Data.ENEMIES.get(kind, {})
@@ -3448,9 +3885,8 @@ func _enemy_stage_data(e: Dictionary) -> Dictionary:
 	}
 
 
-# v12 批量阶段 1：地面椭圆投影 + 底层荧光外晕
+# v12b 批量阶段 1：地面椭圆投影 + 底层荧光外晕（全部写入图集合批）
 func _draw_enemy_shadow_glow(d: Dictionary) -> void:
-	var kind: String = d["kind"]
 	var pos: Vector2 = d["pos"]
 	var radius: float = d["radius"]
 	var alpha: float = d["alpha"]
@@ -3463,21 +3899,19 @@ func _draw_enemy_shadow_glow(d: Dictionary) -> void:
 	var appear: float = d["appear"]
 	# 地面阴影（v8：地面怪紧凑椭圆影；飞行怪投影下移 +14px、更淡更小）
 	if flying:
-		draw_set_transform(pos + Vector2(0.0, radius * 0.95 + 14.0) + _shake, 0.0, Vector2(1.0, 0.36))
-		draw_circle(Vector2.ZERO, radius * (0.86 - 0.04 * sin(t * 2.6)), Color(0.0, 0.01, 0.02, 0.27 * alpha))
-		_reset_local()
+		var sr: float = radius * (0.86 - 0.04 * sin(t * 2.6))
+		_batch_ellipse(pos + Vector2(0.0, radius * 0.95 + 14.0), sr, sr * 0.36, Color(0.0, 0.01, 0.02, 0.27 * alpha))
 	else:
-		draw_set_transform(pos + Vector2(0.0, radius * 0.92) + _shake, 0.0, Vector2(1.0, 0.40))
-		draw_circle(Vector2.ZERO, radius * 1.04, Color(0.0, 0.01, 0.02, 0.36 * alpha))
-		_reset_local()
+		var sr2: float = radius * 1.04
+		_batch_ellipse(pos + Vector2(0.0, radius * 0.92), sr2, sr2 * 0.40, Color(0.0, 0.01, 0.02, 0.36 * alpha))
 	# v5：荧光外晕（在身体之下；不遮挡血条 / 变异徽记 / 狂化）
 	var g_rad: float = radius * appear
 	if g_rad > 1.0:
-		draw_circle(draw_pos, g_rad * (1.34 if is_boss else 1.44), Color(col.r, col.g, col.b, (0.12 if is_boss else 0.085) * alpha))
-		draw_circle(draw_pos, g_rad * 1.10, Color(accent.r, accent.g, accent.b, 0.065 * alpha))
+		_batch_disc(draw_pos, g_rad * (1.34 if is_boss else 1.44), Color(col.r, col.g, col.b, (0.12 if is_boss else 0.085) * alpha))
+		_batch_disc(draw_pos, g_rad * 1.10, Color(accent.r, accent.g, accent.b, 0.065 * alpha))
 
 
-# v12 批量阶段 2：主体 3D 6 帧动画精灵 / 缺失时回退程序化病原体
+# v12b 批量阶段 2：主体 3D 6 帧动画精灵 / 缺失时回退程序化病原体
 func _draw_enemy_sprite(d: Dictionary) -> void:
 	var kind: String = d["kind"]
 	var radius: float = d["radius"]
@@ -3510,9 +3944,14 @@ func _draw_enemy_sprite(d: Dictionary) -> void:
 		if fa > 0.0:
 			var ob: float = 1.0 + 1.3 * fa
 			ecol_mod = Color(ob, ob, ob, alpha)
-		_set_local(draw_pos, erot, Vector2(appear, appear))
-		Data.UI_THEME.draw_sheet_frame(self, etex, Rect2(-eh, -eh, esize, esize), efidx, ecol_mod)
-		_reset_local()
+		if erot == 0.0:
+			# 不旋转的敌人零 transform 直接提交，与同贴图敌人自动合批
+			var wsize: float = esize * appear
+			Data.UI_THEME.draw_sheet_frame(self, etex, Rect2(draw_pos.x - wsize * 0.5, draw_pos.y - wsize * 0.5, wsize, wsize), efidx, ecol_mod)
+		else:
+			_set_local(draw_pos, erot, Vector2(appear, appear))
+			Data.UI_THEME.draw_sheet_frame(self, etex, Rect2(-eh, -eh, esize, esize), efidx, ecol_mod)
+			_reset_local()
 	else:
 		_set_local(draw_pos, rot, Vector2(appear, appear))
 		match kind:
@@ -3537,14 +3976,11 @@ func _draw_enemy_sprite(d: Dictionary) -> void:
 		_reset_local()
 
 
-# v12 批量阶段 3：荧光描边环 + 受击白闪 + 减速/虚弱/中毒/灼烧 + 变异/狂化 + 血条 + Boss 名字
+# v12b 批量阶段 3：荧光描边环 + 受击白闪 + 减速/虚弱/中毒/灼烧 + 变异双弧（写入图集合批）
 func _draw_enemy_top(d: Dictionary) -> void:
-	var pos: Vector2 = d["pos"]
 	var radius: float = d["radius"]
 	var alpha: float = d["alpha"]
 	var t: float = d["t"]
-	var dir: Vector2 = d["dir"]
-	var col: Color = d["col"]
 	var accent: Color = d["accent"]
 	var is_boss: bool = d["is_boss"]
 	var fa: float = d["fa"]
@@ -3554,81 +3990,182 @@ func _draw_enemy_top(d: Dictionary) -> void:
 	var vuln_t: float = d["vuln_t"]
 	var poison_t: float = d["poison_t"]
 	var burn_t: float = d["burn_t"]
-	var hp: float = d["hp"]
-	var max_hp: float = d["max_hp"]
-	var shield_ratio: float = d["shield_ratio"]
 	var ar: float = radius * appear
 	# v5：荧光描边细环（受击/入场时更亮；在状态环与血条之下）
 	var rim_a: float = (0.20 + 0.09 * sin(t * 2.2) + 0.38 * fa) * alpha
-	draw_arc(draw_pos, ar + 1.2, 0.0, TAU, 22, Color(accent.r, accent.g, accent.b, clampf(rim_a, 0.0, 0.86)), 1.4, true)
+	_batch_ring(draw_pos, ar + 1.2, Color(accent.r, accent.g, accent.b, clampf(rim_a, 0.0, 0.86)), false)
 	# 受击白闪（核心亮斑 + 扩散白环）
 	if fa > 0.0:
-		draw_circle(draw_pos, ar * 0.95, Color(1.0, 1.0, 1.0, 0.35 * fa * alpha))
-		draw_arc(draw_pos, ar + 2.5 + 3.0 * fa, 0.0, TAU, 24, Color(1.0, 1.0, 1.0, 0.50 * fa * alpha), 2.2, true)
+		_batch_disc(draw_pos, ar * 0.95, Color(1.0, 1.0, 1.0, 0.35 * fa * alpha))
+		_batch_ring(draw_pos, ar + 2.5 + 3.0 * fa, Color(1.0, 1.0, 1.0, 0.50 * fa * alpha), false)
 	# 减速冰霜光环
 	if slow > 0.0:
 		var sa: float = clampf(slow / 0.25, 0.0, 1.0)
 		var sr: float = ar + 5.0 + 1.4 * sin(t * 6.0)
-		draw_arc(draw_pos, sr, 0.0, TAU, 24, Color(0.55, 0.90, 1.0, 0.68 * sa), 2.0, true)
+		_batch_ring(draw_pos, sr, Color(0.55, 0.90, 1.0, 0.68 * sa), false)
 		for k2 in range(3):
 			var fang: float = t * 1.6 + float(k2) * TAU / 3.0
 			var fp: Vector2 = draw_pos + Vector2(cos(fang), sin(fang)) * sr
-			draw_circle(fp, 2.2, Color(0.86, 0.97, 1.0, 0.80 * sa))
-	# 虚弱（破绽）：粉色裂环 + 亮点
+			_batch_disc(fp, 2.2, Color(0.86, 0.97, 1.0, 0.80 * sa))
+	# 虚弱（破绽）：三段裂环（1 Quad）+ 3 亮点
 	if vuln_t > 0.0:
 		var va: float = clampf(vuln_t / 0.3, 0.0, 1.0)
 		var vp: float = 0.65 + 0.35 * sin(t * 7.0)
 		var vcol := Color(1.0, 0.62, 0.86)
-		for i in range(3):
-			var a0: float = -t * 1.6 + float(i) * TAU / 3.0
-			draw_arc(draw_pos, ar + 6.5, a0, a0 + 0.72, 6, Color(vcol.r, vcol.g, vcol.b, 0.85 * va), 2.2, true)
+		_batch_arc_tile(draw_pos, ar + 6.5, -t * 1.6 + 0.36, ATLAS_UV_ARC_TRI, Color(vcol.r, vcol.g, vcol.b, 0.85 * va))
 		for i in range(3):
 			var ma: float = t * 1.6 + float(i) * TAU / 3.0 + 0.5
-			draw_circle(draw_pos + Vector2(cos(ma), sin(ma)) * (ar + 6.5), 1.9, Color(1.0, 0.88, 0.95, 0.9 * va * vp))
+			_batch_disc(draw_pos + Vector2(cos(ma), sin(ma)) * (ar + 6.5), 1.9, Color(1.0, 0.88, 0.95, 0.9 * va * vp))
 	# 中毒：绿色气泡 + 微光
 	if poison_t > 0.0:
 		var pa: float = clampf(poison_t / 0.3, 0.0, 1.0)
 		var pcol := Color(0.62, 0.95, 0.35)
-		draw_arc(draw_pos, ar + 4.0, 0.0, TAU, 20, Color(pcol.r, pcol.g, pcol.b, 0.28 * pa), 1.6, true)
+		_batch_ring(draw_pos, ar + 4.0, Color(pcol.r, pcol.g, pcol.b, 0.28 * pa), false)
 		for i in range(2):
 			var ba: float = t * 2.2 + float(i) * PI
 			var bp: Vector2 = draw_pos + Vector2(cos(ba), sin(ba)) * (ar + 5.0) + Vector2(0.0, -2.5 * sin(t * 3.0 + float(i)))
-			draw_circle(bp, 2.4, Color(pcol.r, pcol.g, pcol.b, 0.80 * pa))
-			draw_circle(bp + Vector2(-0.7, -0.7), 0.9, Color(1.0, 1.0, 0.82, 0.85 * pa))
-	# 灼烧：橙红火苗 + 暖色叠加（与中毒绿、减速青区分）
+			_batch_disc(bp, 2.4, Color(pcol.r, pcol.g, pcol.b, 0.80 * pa))
+			_batch_disc(bp + Vector2(-0.7, -0.7), 0.9, Color(1.0, 1.0, 0.82, 0.85 * pa))
+	# 灼烧：橙红火苗 + 暖色叠加（合批圆片 + 圆头线）
 	if burn_t > 0.0:
 		var bna: float = clampf(burn_t / 0.3, 0.0, 1.0)
-		draw_circle(draw_pos, ar * 0.98, Color(1.0, 0.34, 0.12, 0.18 * bna))
+		_batch_disc(draw_pos, ar * 0.98, Color(1.0, 0.34, 0.12, 0.18 * bna))
 		for i in range(2):
 			var fxi: float = (float(i) - 0.5) * ar * 0.95 + sin(t * 9.0 + float(i) * 2.4) * 2.0
 			var fyi: float = -ar * (0.62 + 0.18 * float(i)) - 2.0 * sin(t * 11.0 + float(i) * 1.7)
 			var bpt: Vector2 = draw_pos + Vector2(fxi, fyi + ar * 0.34)
 			var tpt: Vector2 = draw_pos + Vector2(fxi + sin(t * 12.0 + float(i) * 2.3) * 2.4, fyi - ar * 0.64)
-			draw_line(bpt, tpt, Color(1.0, 0.46, 0.15, 0.80 * bna), 4.4, true)
-			draw_circle(bpt.lerp(tpt, 0.55), 2.4, Color(1.0, 0.86, 0.38, 0.94 * bna))
-			draw_circle(tpt, 1.7, Color(1.0, 0.90, 0.52, 0.88 * bna))
-	# v4：变异标记（徽记 + 外环）与狂化怒气脉冲/残影（画在血条之下，不遮挡血条）
+			_batch_line(bpt, tpt, 4.4, Color(1.0, 0.46, 0.15, 0.80 * bna))
+			_batch_disc(bpt.lerp(tpt, 0.55), 2.4, Color(1.0, 0.86, 0.38, 0.94 * bna))
+			_batch_disc(tpt, 1.7, Color(1.0, 0.90, 0.52, 0.88 * bna))
+	# v4：变异外环双弧（1 Quad）
 	var mkey: String = d["mkey"]
-	var frenzy_on: bool = d["frenzy_on"]
 	if mkey != "" and Data.MUTATIONS.has(mkey):
-		_draw_mutation_mark(draw_pos, ar, mkey, t, alpha, is_boss)
-	if frenzy_on:
-		_draw_frenzy_fx(draw_pos, ar, t, alpha, dir, is_boss)
-	# 头顶血条 + 护盾条
-	_draw_bars(pos, radius, clampf(hp / max_hp, 0.0, 1.0), shield_ratio, float(d["shield_max"]) > 0.0, is_boss, alpha)
-	# 首领名字
-	if is_boss and _font != null:
-		var label: String = "超级细菌"
-		var fs: int = 13
-		var tw: float = _font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
-		var ty: float = pos.y - radius - 37.0
-		draw_string(_font, Vector2(pos.x - tw * 0.5 + 1.2, ty + 1.4), label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.0, 0.0, 0.0, 0.75 * alpha))
-		draw_string(_font, Vector2(pos.x - tw * 0.5, ty), label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(1.0, 0.86, 0.52, alpha))
+		var md = Data.MUTATIONS.get(mkey, null)
+		if md is Dictionary:
+			var mc = md.get("color", Color(0.8, 0.9, 1.0))
+			if not (mc is Color):
+				mc = Color(0.8, 0.9, 1.0)
+			var pulse_m: float = 0.5 + 0.5 * sin(t * 3.2)
+			var ring_r: float = ar + 2.2 if not is_boss else ar * 1.20
+			var ring_a: float = (0.52 + 0.28 * pulse_m) * alpha
+			_batch_arc_tile(draw_pos, ring_r, t * 0.9, ATLAS_UV_ARC_DUAL, Color(mc.r, mc.g, mc.b, ring_a))
 
+
+# v12b 叠加层：变异徽记 / 狂化特效 / 血条 / Boss 名字（数量很少，保留原绘制在合批之上）
+func _draw_enemy_bars(d: Dictionary) -> void:
+	_draw_bars(d["pos"], float(d["radius"]), clampf(float(d["hp"]) / float(d["max_hp"]), 0.0, 1.0), float(d["shield_ratio"]), float(d["shield_max"]) > 0.0, bool(d["is_boss"]), float(d["alpha"]))
+
+
+func _draw_enemy_name(d: Dictionary) -> void:
+	if not bool(d["is_boss"]) or _font == null:
+		return
+	var pos: Vector2 = d["pos"]
+	var radius: float = d["radius"]
+	var alpha: float = d["alpha"]
+	var label: String = "超级细菌"
+	var fs: int = 13
+	var tw: float = _font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+	var ty: float = pos.y - radius - 37.0
+	draw_string(_font, Vector2(pos.x - tw * 0.5 + 1.2, ty + 1.4), label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.0, 0.0, 0.0, 0.75 * alpha))
+	draw_string(_font, Vector2(pos.x - tw * 0.5, ty), label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(1.0, 0.86, 0.52, alpha))
+
+
+# v12c：变异徽记（外底圆 + 边框圆环 + 内部符号）全部压入图集批处理；外双弧由 _draw_enemy_top 的 ARC_DUAL 负责
+func _batch_mutation_mark(pos: Vector2, ar: float, key: String, t: float, alpha: float, is_boss: bool) -> void:
+	var md = Data.MUTATIONS.get(key, null)
+	if not (md is Dictionary):
+		return
+	var mc = md.get("color", Color(0.8, 0.9, 1.0))
+	if not (mc is Color):
+		mc = Color(0.8, 0.9, 1.0)
+	var icon: String = str(md.get("icon", "armor"))
+	var off_v: Vector2
+	var br: float
+	if is_boss:
+		off_v = Vector2(ar * 0.70, -ar * 0.72)
+		br = 7.6
+	else:
+		var o: float = ar * 0.74 + 1.5
+		off_v = Vector2(o, -o)
+		br = 5.8
+	var bp: Vector2 = pos + off_v
+	_batch_disc(bp, br + 1.8, Color(0.015, 0.03, 0.055, 0.90 * alpha))
+	_batch_ring(bp, br + 1.0, Color(mc.r, mc.g, mc.b, 0.96 * alpha), true)
+	var ic: Color = Color(mc.r, mc.g, mc.b, alpha)
+	var hl: Color = Color(1.0, 1.0, 1.0, 0.85 * alpha)
+	match icon:
+		"armor":
+			# 甲壳：六边形盾片 + 中脊
+			var hp := PackedVector2Array()
+			for i in range(6):
+				var a: float = float(i) * TAU / 6.0 - PI * 0.5
+				hp.append(bp + Vector2(cos(a), sin(a)) * br * 0.66)
+			_batch_poly(hp, Color(mc.r * 0.55, mc.g * 0.55, mc.b * 0.60, alpha * 0.95))
+			_batch_polyline(hp, 1.7, ic, true)
+			_batch_line(bp + Vector2(0.0, -br * 0.52), bp + Vector2(0.0, br * 0.52), 1.4, hl)
+		"insulated":
+			# 隔热膜：小方框 + 内层波浪线
+			var q: float = br * 0.56
+			var sq := PackedVector2Array([
+				bp + Vector2(-q, -q), bp + Vector2(q, -q), bp + Vector2(q, q), bp + Vector2(-q, q),
+			])
+			_batch_polyline(sq, 1.7, ic, true)
+			var prevp: Vector2 = bp + Vector2(-q * 0.82, 0.0)
+			for i in range(1, 5):
+				var f: float = float(i) / 4.0
+				var curp: Vector2 = bp + Vector2(-q * 0.82 + f * q * 1.64, sin(f * TAU) * br * 0.20)
+				_batch_line(prevp, curp, 1.6, ic)
+				prevp = curp
+		"swift":
+			for k in range(2):
+				var ox: float = -br * 0.36 + float(k) * br * 0.42
+				var p0: Vector2 = bp + Vector2(ox - br * 0.20, -br * 0.46)
+				var p1: Vector2 = bp + Vector2(ox + br * 0.22, 0.0)
+				var p2: Vector2 = bp + Vector2(ox - br * 0.20, br * 0.46)
+				_batch_line(p0, p1, 2.0, ic)
+				_batch_line(p1, p2, 2.0, ic)
+		"frenzy":
+			var z0: Vector2 = bp + Vector2(br * 0.20, -br * 0.66)
+			var z1: Vector2 = bp + Vector2(-br * 0.34, br * 0.04)
+			var z2: Vector2 = bp + Vector2(br * 0.06, br * 0.04)
+			var z3: Vector2 = bp + Vector2(-br * 0.20, br * 0.68)
+			_batch_line(z0, z1, 2.0, ic)
+			_batch_line(z1, z2, 2.0, ic)
+			_batch_line(z2, z3, 2.0, ic)
+		"regen":
+			var l: float = br * 0.50
+			_batch_line(bp + Vector2(-l, 0.0), bp + Vector2(l, 0.0), 2.3, ic)
+			_batch_line(bp + Vector2(0.0, -l), bp + Vector2(0.0, l), 2.3, ic)
+			_batch_disc(bp + Vector2(br * 0.42, -br * 0.42), 1.3, hl)
+		"split":
+			_batch_disc(bp + Vector2(-br * 0.34, 0.0), br * 0.34, ic)
+			_batch_disc(bp + Vector2(br * 0.34, 0.0), br * 0.34, ic)
+			_batch_line(bp + Vector2(0.0, -br * 0.50), bp + Vector2(0.0, br * 0.50), 1.5, Color(0.015, 0.03, 0.055, 0.9 * alpha))
+		_:
+			_batch_disc(bp, br * 0.42, ic)
+
+
+# v12c：狂化怒气脉冲 + 残影环 + 上升火星压入阶段 3 批处理
+func _batch_frenzy_fx(pos: Vector2, ar: float, t: float, alpha: float, dir: Vector2, is_boss: bool) -> void:
+	var fp: float = 0.5 + 0.5 * sin(t * 11.0)
+	var red := Color(1.0, 0.24, 0.28)
+	_batch_disc(pos, ar * 1.45 + 3.2 * fp, Color(red.r, red.g, red.b, (0.10 + 0.11 * fp) * alpha))
+	var back: Vector2 = -dir if dir.length_squared() > 0.01 else Vector2.LEFT
+	for k in range(2):
+		var gp: Vector2 = pos + back * (ar * (0.48 + 0.34 * float(k)) + 2.5 * fp)
+		_batch_ring(gp, ar * (0.94 - 0.16 * float(k)), Color(red.r, red.g, red.b, (0.38 - 0.15 * float(k)) * alpha), true)
+	var n: int = 3 if not is_boss else 4
+	for i in range(n):
+		var ph: float = fposmod(t * 1.9 + float(i) * 0.37, 1.0)
+		var ang: float = -PI * 0.5 + (float(i) - float(n - 1) * 0.5) * 0.62 + sin(t * 5.0 + float(i)) * 0.22
+		var rr: float = ar * (0.92 + 0.35 * ph)
+		var sp: Vector2 = pos + Vector2(cos(ang), sin(ang)) * rr
+		_batch_disc(sp, (2.4 - 1.2 * ph) * (1.0 + (0.3 if is_boss else 0.0)), Color(1.0, 0.55, 0.38, (1.0 - ph * 0.7) * 0.88 * alpha))
 
 
 # v4：变异敌人外环 + 右下/右上角小徽记（固定可读尺寸，小体型如孢子 r=8.5 也清晰；Boss 徽记不碰血条）
-func _draw_mutation_mark(pos: Vector2, ar: float, key: String, t: float, alpha: float, is_boss: bool) -> void:
+func _draw_mutation_mark(pos: Vector2, ar: float, key: String, t: float, alpha: float, is_boss: bool, skip_ring: bool = false) -> void:
 	var md = Data.MUTATIONS.get(key, null)
 	if not (md is Dictionary):
 		return
@@ -3637,11 +4174,12 @@ func _draw_mutation_mark(pos: Vector2, ar: float, key: String, t: float, alpha: 
 		mc = Color(0.8, 0.9, 1.0)
 	var icon: String = str(md.get("icon", "armor"))
 	var pulse: float = 0.5 + 0.5 * sin(t * 3.2)
-	# 外环：两段相向旋转的彩色弧（比状态环更靠近身体，不遮血条）
-	var ring_r: float = ar + 2.2 if not is_boss else ar * 1.20
-	var ring_a: float = (0.52 + 0.28 * pulse) * alpha
-	draw_arc(pos, ring_r, t * 0.9, t * 0.9 + PI * 0.60, 10, Color(mc.r, mc.g, mc.b, ring_a), 1.9, true)
-	draw_arc(pos, ring_r, t * 0.9 + PI, t * 0.9 + PI * 1.60, 10, Color(mc.r, mc.g, mc.b, ring_a), 1.9, true)
+	# 外环：两段相向旋转的彩色弧（比状态环更靠近身体，不遮血条；合批阶段已用图集绘制时跳过）
+	if not skip_ring:
+		var ring_r: float = ar + 2.2 if not is_boss else ar * 1.20
+		var ring_a: float = (0.52 + 0.28 * pulse) * alpha
+		draw_arc(pos, ring_r, t * 0.9, t * 0.9 + PI * 0.60, 10, Color(mc.r, mc.g, mc.b, ring_a), 1.9, true)
+		draw_arc(pos, ring_r, t * 0.9 + PI, t * 0.9 + PI * 1.60, 10, Color(mc.r, mc.g, mc.b, ring_a), 1.9, true)
 	# 徽记位置：右上偏角（Boss 紧贴外壳上缘，血条在更上方）
 	var off_v: Vector2
 	var br: float
@@ -4087,6 +4625,8 @@ func _draw_rings() -> void:
 
 
 func _draw_beams() -> void:
+	# v12c：所有光束的发光线段与端点圆并入图集合批；扇形喷吐（cone）保留原多边形绘制
+	_batch_begin()
 	for b in _beams:
 		var dur: float = maxf(float(b["dur"]), 0.01)
 		var k: float = clampf(float(b["t"]) / dur, 0.0, 1.0)
@@ -4104,12 +4644,12 @@ func _draw_beams() -> void:
 				var diff: Vector2 = p - from
 				if diff.length_squared() < 0.01:
 					continue
-				draw_line(from, p, Color(0.45, 0.90, 1.0, 0.20 * a), 14.0, true)
-				draw_line(from, p, Color(0.62, 0.96, 1.0, 0.85 * a), 7.0, true)
-				draw_line(from, p, Color(1.0, 1.0, 1.0, 0.95 * a), 2.6, true)
-				draw_circle(from, 8.0 + 4.0 * a, Color(0.62, 0.96, 1.0, 0.55 * a))
-				draw_arc(p, 9.0 + 8.0 * k, 0.0, TAU, 18, Color(0.75, 0.98, 1.0, 0.6 * a), 2.0, true)
-				draw_circle(p, 5.0, Color(1.0, 1.0, 1.0, 0.6 * a))
+				_batch_line(from, p, 14.0, Color(0.45, 0.90, 1.0, 0.20 * a))
+				_batch_line(from, p, 7.0, Color(0.62, 0.96, 1.0, 0.85 * a))
+				_batch_line(from, p, 2.6, Color(1.0, 1.0, 1.0, 0.95 * a))
+				_batch_disc(from, 8.0 + 4.0 * a, Color(0.62, 0.96, 1.0, 0.55 * a))
+				_batch_ring(p, 9.0 + 8.0 * k, Color(0.75, 0.98, 1.0, 0.6 * a), true)
+				_batch_disc(p, 5.0, Color(1.0, 1.0, 1.0, 0.6 * a))
 			"rail":
 				var a: float = 1.0 - k
 				var p: Vector2 = targets[0]
@@ -4120,16 +4660,16 @@ func _draw_beams() -> void:
 				var dir: Vector2 = diff / dist
 				var perp := Vector2(-dir.y, dir.x)
 				var rc := Color(0.70, 1.0, 0.88)
-				draw_line(from, p, Color(0.45, 1.0, 0.75, 0.16 * a), 24.0 * (0.5 + 0.5 * a), true)
+				_batch_line(from, p, 24.0 * (0.5 + 0.5 * a), Color(0.45, 1.0, 0.75, 0.16 * a))
 				for sgn in [-1.0, 1.0]:
 					var o: Vector2 = perp * 4.2 * sgn
-					draw_line(from + o, p + o, _with_a(rc, 0.82 * a), 3.6, true)
-				draw_line(from, p, Color(1.0, 1.0, 1.0, 0.95 * a), 2.4, true)
-				draw_line(from, from.lerp(p, 0.35), _with_a(rc, 0.35 * a), 12.0, true)
-				draw_circle(from, 3.0 + 10.0 * a, _with_a(rc, 0.6 * a))
-				draw_circle(p, 11.0 + 10.0 * k, _with_a(rc.lightened(0.3), 0.75 * a))
-				draw_arc(p, 16.0 + 22.0 * k, 0.0, TAU, 26, _with_a(rc, 0.62 * a), 2.4, true)
-				draw_arc(from, 10.0 + 14.0 * k, 0.0, TAU, 20, _with_a(rc, 0.5 * a), 2.0, true)
+					_batch_line(from + o, p + o, 3.6, _with_a(rc, 0.82 * a))
+				_batch_line(from, p, 2.4, Color(1.0, 1.0, 1.0, 0.95 * a))
+				_batch_line(from, from.lerp(p, 0.35), 12.0, _with_a(rc, 0.35 * a))
+				_batch_disc(from, 3.0 + 10.0 * a, _with_a(rc, 0.6 * a))
+				_batch_disc(p, 11.0 + 10.0 * k, _with_a(rc.lightened(0.3), 0.75 * a))
+				_batch_ring(p, 16.0 + 22.0 * k, _with_a(rc, 0.62 * a), true)
+				_batch_ring(from, 10.0 + 14.0 * k, _with_a(rc, 0.5 * a), true)
 			"sniper":
 				var a: float = 1.0 - k
 				var p: Vector2 = targets[0]
@@ -4142,18 +4682,18 @@ func _draw_beams() -> void:
 				var sc: Color = col
 				if branch == "execute":
 					sc = col.lerp(Color(1.0, 0.34, 0.38), 0.55)
-				draw_line(from, p, _with_a(sc, 0.16 * a), 16.0 * (0.4 + 0.6 * a), true)
-				draw_line(from, p, _with_a(sc.lightened(0.25), 0.90 * a), 4.2, true)
-				draw_line(from, p, Color(1.0, 1.0, 1.0, 0.95 * a), 1.7, true)
-				draw_line(from + perp * 5.0, p + perp * 5.0, _with_a(sc, 0.35 * a), 1.2, true)
-				draw_line(from - perp * 5.0, p - perp * 5.0, _with_a(sc, 0.35 * a), 1.2, true)
-				draw_circle(from, 2.0 + 9.0 * a, _with_a(sc.lightened(0.3), 0.6 * a))
-				draw_circle(p, 10.0 + 8.0 * k, _with_a(sc.lightened(0.4), 0.7 * a))
-				draw_arc(p, 14.0 + 16.0 * k, 0.0, TAU, 24, _with_a(sc.lightened(0.3), 0.6 * a), 2.0, true)
+				_batch_line(from, p, 16.0 * (0.4 + 0.6 * a), _with_a(sc, 0.16 * a))
+				_batch_line(from, p, 4.2, _with_a(sc.lightened(0.25), 0.90 * a))
+				_batch_line(from, p, 1.7, Color(1.0, 1.0, 1.0, 0.95 * a))
+				_batch_line(from + perp * 5.0, p + perp * 5.0, 1.2, _with_a(sc, 0.35 * a))
+				_batch_line(from - perp * 5.0, p - perp * 5.0, 1.2, _with_a(sc, 0.35 * a))
+				_batch_disc(from, 2.0 + 9.0 * a, _with_a(sc.lightened(0.3), 0.6 * a))
+				_batch_disc(p, 10.0 + 8.0 * k, _with_a(sc.lightened(0.4), 0.7 * a))
+				_batch_ring(p, 14.0 + 16.0 * k, _with_a(sc.lightened(0.3), 0.6 * a), true)
 				if branch == "execute":
 					var red := Color(1.0, 0.42, 0.44, 0.75 * a)
-					draw_line(p - dir * 16.0 - perp * 10.0, p + dir * 16.0 + perp * 10.0, red, 2.2, true)
-					draw_line(p - dir * 16.0 + perp * 10.0, p + dir * 16.0 - perp * 10.0, red, 2.2, true)
+					_batch_line(p - dir * 16.0 - perp * 10.0, p + dir * 16.0 + perp * 10.0, 2.2, red)
+					_batch_line(p - dir * 16.0 + perp * 10.0, p + dir * 16.0 - perp * 10.0, 2.2, red)
 			"chain":
 				var a: float = 1.0 - k * k
 				var cc: Color = col
@@ -4180,13 +4720,13 @@ func _draw_beams() -> void:
 							pts.append(prev + seg * f + sp * jitter)
 					pts.append(tv)
 					prev = tv
-				draw_polyline(pts, _with_a(cc, 0.22 * a), 10.0 * wm, true)
-				draw_polyline(pts, _with_a(cc.lightened(0.2), 0.85 * a), 4.0 * wm, true)
-				draw_polyline(pts, Color(1.0, 0.95, 1.0, 0.90 * a), 1.6 * wm, true)
+				_batch_polyline(pts, 10.0 * wm, _with_a(cc, 0.22 * a))
+				_batch_polyline(pts, 4.0 * wm, _with_a(cc.lightened(0.2), 0.85 * a))
+				_batch_polyline(pts, 1.6 * wm, Color(1.0, 0.95, 1.0, 0.90 * a))
 				for tv2 in targets:
 					var tp: Vector2 = tv2
-					draw_circle(tp, 8.0, _with_a(cc, 0.35 * a))
-					draw_circle(tp, 4.0, _with_a(cc.lightened(0.4), a))
+					_batch_disc(tp, 8.0, _with_a(cc, 0.35 * a))
+					_batch_disc(tp, 4.0, _with_a(cc.lightened(0.4), a))
 			"splash":
 				var a: float = 1.0 - k * k
 				var p0: Vector2 = targets[0]
@@ -4201,22 +4741,25 @@ func _draw_beams() -> void:
 				elif branch == "toxin":
 					bc = Color(0.80, 0.96, 0.40)
 				if branch == "toxin":
-					draw_circle(cur, 13.0, _with_a(bc, 0.16 * a))
-				draw_line(prev, cur, _with_a(bc, 0.35 * a), 9.0, true)
-				draw_line(prev, cur, _with_a(bc.lightened(0.25), 0.85 * a), 4.5, true)
-				draw_circle(cur, 9.0, _with_a(bc, 0.30 * a))
-				draw_circle(cur, 5.5, _with_a(bc.lightened(0.2), a))
-				draw_circle(cur + Vector2(-1.5, -1.5), 2.2, Color(1.0, 1.0, 0.9, 0.8 * a))
+					_batch_disc(cur, 13.0, _with_a(bc, 0.16 * a))
+				_batch_line(prev, cur, 9.0, _with_a(bc, 0.35 * a))
+				_batch_line(prev, cur, 4.5, _with_a(bc.lightened(0.25), 0.85 * a))
+				_batch_disc(cur, 9.0, _with_a(bc, 0.30 * a))
+				_batch_disc(cur, 5.5, _with_a(bc.lightened(0.2), a))
+				_batch_disc(cur + Vector2(-1.5, -1.5), 2.2, Color(1.0, 1.0, 0.9, 0.8 * a))
 				if k > 0.8:
 					var kk: float = (k - 0.8) / 0.2
-					draw_circle(p0, 8.0 + 14.0 * kk, _with_a(bc.lightened(0.3), 0.4 * (1.0 - kk)))
+					_batch_disc(p0, 8.0 + 14.0 * kk, _with_a(bc.lightened(0.3), 0.4 * (1.0 - kk)))
 			"cone":
 				var p: Vector2 = targets[0]
 				var diff: Vector2 = p - from
 				var clen: float = diff.length()
 				if clen < 1.0:
 					continue
+				# 扇形保留原多边形绘制，先 flush 已积累的合批几何保证前后层级
+				_batch_flush()
 				_draw_cone_fx(from, diff.angle(), deg_to_rad(float(b.get("cone_deg", 60.0)) * 0.5), clen, branch, k, int(b["seed"]))
+				_batch_begin()
 			"single":
 				var a: float = 1.0 - k
 				var p: Vector2 = targets[0]
@@ -4231,20 +4774,21 @@ func _draw_beams() -> void:
 							continue
 						var off: Vector2 = perp * ((float(i) - float(burst - 1) * 0.5) * 4.6)
 						var ai: float = 1.0 - ki
-						draw_line(from + off, p + off, _with_a(col, 0.22 * ai), 7.0, true)
-						draw_line(from + off, p + off, _with_a(col.lightened(0.35), ai), 2.6, true)
-						draw_line(from + off, p + off, Color(1.0, 1.0, 1.0, 0.85 * ai), 1.1, true)
-						draw_circle(p + off, 4.0 + 4.0 * ki, _with_a(col.lightened(0.4), 0.6 * ai))
+						_batch_line(from + off, p + off, 7.0, _with_a(col, 0.22 * ai))
+						_batch_line(from + off, p + off, 2.6, _with_a(col.lightened(0.35), ai))
+						_batch_line(from + off, p + off, 1.1, Color(1.0, 1.0, 1.0, 0.85 * ai))
+						_batch_disc(p + off, 4.0 + 4.0 * ki, _with_a(col.lightened(0.4), 0.6 * ai))
 				else:
-					draw_line(from, p, _with_a(col, 0.22 * a), 9.0, true)
-					draw_line(from, p, _with_a(col.lightened(0.35), a), 3.2, true)
-					draw_line(from, p, Color(1.0, 1.0, 1.0, 0.85 * a), 1.3, true)
-					draw_circle(p, 5.0 + 6.0 * k, _with_a(col.lightened(0.4), 0.55 * a))
+					_batch_line(from, p, 9.0, _with_a(col, 0.22 * a))
+					_batch_line(from, p, 3.2, _with_a(col.lightened(0.35), a))
+					_batch_line(from, p, 1.3, Color(1.0, 1.0, 1.0, 0.85 * a))
+					_batch_disc(p, 5.0 + 6.0 * k, _with_a(col.lightened(0.4), 0.55 * a))
 			_:
 				var a: float = 1.0 - k
 				for tv in targets:
 					var tp: Vector2 = tv
-					draw_line(from, tp, _with_a(col, a), 2.5, true)
+					_batch_line(from, tp, 2.5, _with_a(col, a))
+	_batch_flush()
 
 
 func _sector_pts(center: Vector2, ang: float, half: float, radius: float, steps: int = 10) -> PackedVector2Array:
@@ -4317,6 +4861,8 @@ func _draw_cone_fx(from: Vector2, ang: float, half: float, length: float, branch
 
 
 func _draw_particles() -> void:
+	# v12b：全部粒子写入形状图集合批，1 个 DrawCall 画完（形状/颜色/动画与原绘制一致）
+	_batch_begin()
 	for p in _particles:
 		var lf: float = float(p["life"])
 		var mx: float = maxf(float(p["max"]), 0.001)
@@ -4329,60 +4875,58 @@ func _draw_particles() -> void:
 		if shape != "":
 			match shape:
 				"shard":
-					# 晶体/玻璃碎片：沿速度方向的细长菱形
+					# 晶体/玻璃碎片：沿速度方向的细长菱形 + 高光
 					var v: Vector2 = p["v"]
 					var d: Vector2 = v.normalized() if v.length_squared() > 0.01 else Vector2.RIGHT
-					var nrm := Vector2(-d.y, d.x)
 					var sl: float = maxf(1.4, sz * (0.55 + 0.75 * k))
 					var sw: float = maxf(0.8, sz * 0.42 * (0.35 + 0.65 * k))
-					var tip: Vector2 = pp + d * sl
-					var tail: Vector2 = pp - d * sl * 0.55
-					draw_colored_polygon(PackedVector2Array([tip, pp + nrm * sw, tail, pp - nrm * sw]), Color(c.r, c.g, c.b, a))
-					draw_line(pp - d * sl * 0.2, tip, Color(1.0, 1.0, 1.0, a * 0.55), 1.0, true)
+					_batch_diamond(pp, d, sl, sw, Color(c.r, c.g, c.b, a))
+					_batch_line(pp - d * sl * 0.2, pp + d * sl, 1.0, Color(1.0, 1.0, 1.0, a * 0.55))
 				"drop":
 					# 液滴：圆头 + 速度拖尾 + 高光
 					var v2: Vector2 = p["v"]
 					var rr: float = maxf(0.6, sz * (0.42 + 0.58 * k))
 					if v2.length_squared() > 1.0:
-						draw_line(pp, pp - v2 * 0.045, Color(c.r, c.g, c.b, a * 0.50), maxf(0.8, rr * 0.9), true)
-					draw_circle(pp, rr, Color(c.r, c.g, c.b, a))
-					draw_circle(pp + Vector2(-rr * 0.28, -rr * 0.30), rr * 0.30, Color(1.0, 1.0, 1.0, a * 0.55))
+						_batch_line(pp, pp - v2 * 0.045, maxf(0.8, rr * 0.9), Color(c.r, c.g, c.b, a * 0.50))
+					_batch_disc(pp, rr, Color(c.r, c.g, c.b, a))
+					_batch_disc(pp + Vector2(-rr * 0.28, -rr * 0.30), rr * 0.30, Color(1.0, 1.0, 1.0, a * 0.55))
 				"dust":
 					# 孢子/雾气粉尘：随时间膨胀变淡的双层软团
 					var grow: float = 1.0 + (1.0 - k) * 0.85
-					draw_circle(pp, maxf(0.8, sz * grow), Color(c.r, c.g, c.b, a * 0.58))
-					draw_circle(pp, maxf(0.4, sz * grow * 0.46), Color(c.r, c.g, c.b, a * 0.55))
+					_batch_disc(pp, maxf(0.8, sz * grow), Color(c.r, c.g, c.b, a * 0.58))
+					_batch_disc(pp, maxf(0.4, sz * grow * 0.46), Color(c.r, c.g, c.b, a * 0.55))
 				"glob":
 					# 黏液团：深色外膜 + 亮面高光
 					var gr: float = maxf(0.7, sz * (0.40 + 0.60 * k))
-					draw_circle(pp, gr * 1.24, Color(c.r * 0.42, c.g * 0.42, c.b * 0.42, a * 0.88))
-					draw_circle(pp, gr, Color(c.r, c.g, c.b, a))
-					draw_circle(pp + Vector2(-gr * 0.30, -gr * 0.32), gr * 0.32, Color(1.0, 1.0, 0.92, a * 0.60))
+					_batch_disc(pp, gr * 1.24, Color(c.r * 0.42, c.g * 0.42, c.b * 0.42, a * 0.88))
+					_batch_disc(pp, gr, Color(c.r, c.g, c.b, a))
+					_batch_disc(pp + Vector2(-gr * 0.30, -gr * 0.32), gr * 0.32, Color(1.0, 1.0, 0.92, a * 0.60))
 				"feather":
 					# 羽状轻片：细轴 + 侧羽
 					var v3: Vector2 = p["v"]
 					var d3: Vector2 = v3.normalized() if v3.length_squared() > 0.01 else Vector2.UP
 					var n3 := Vector2(-d3.y, d3.x)
 					var fl: float = maxf(1.5, sz * (0.75 + 0.55 * k))
-					draw_line(pp - d3 * fl, pp + d3 * fl, Color(c.r, c.g, c.b, a * 0.85), maxf(0.8, sz * 0.42), true)
-					draw_line(pp, pp + n3 * fl * 0.75 - d3 * fl * 0.25, Color(c.r, c.g, c.b, a * 0.62), maxf(0.6, sz * 0.30), true)
+					_batch_line(pp - d3 * fl, pp + d3 * fl, maxf(0.8, sz * 0.42), Color(c.r, c.g, c.b, a * 0.85))
+					_batch_line(pp, pp + n3 * fl * 0.75 - d3 * fl * 0.25, maxf(0.6, sz * 0.30), Color(c.r, c.g, c.b, a * 0.62))
 				"slash":
 					# v6：十字斩发光粒子——沿速度方向的亮白长刃 + 垂直短刃 + 中心光核
 					var v4: Vector2 = p["v"]
 					var d4: Vector2 = v4.normalized() if v4.length_squared() > 0.01 else Vector2.RIGHT
 					var n4 := Vector2(-d4.y, d4.x)
 					var arm: float = maxf(2.0, sz * (0.55 + 0.65 * k))
-					draw_line(pp - d4 * arm, pp + d4 * arm, Color(c.r, c.g, c.b, a * 0.38), maxf(2.0, sz * 0.72 * k), true)
-					draw_line(pp - d4 * arm, pp + d4 * arm, Color(1.0, 1.0, 0.96, a * 0.95), maxf(1.0, sz * 0.34 * k + 0.5), true)
-					draw_line(pp - n4 * arm * 0.62, pp + n4 * arm * 0.62, Color(1.0, 0.94, 0.80, a * 0.9), maxf(1.0, sz * 0.26 * k + 0.4), true)
-					draw_circle(pp, maxf(0.8, sz * 0.28 * k), Color(1.0, 1.0, 0.95, a * 0.9))
+					_batch_line(pp - d4 * arm, pp + d4 * arm, maxf(2.0, sz * 0.72 * k), Color(c.r, c.g, c.b, a * 0.38))
+					_batch_line(pp - d4 * arm, pp + d4 * arm, maxf(1.0, sz * 0.34 * k + 0.5), Color(1.0, 1.0, 0.96, a * 0.95))
+					_batch_line(pp - n4 * arm * 0.62, pp + n4 * arm * 0.62, maxf(1.0, sz * 0.26 * k + 0.4), Color(1.0, 0.94, 0.80, a * 0.9))
+					_batch_disc(pp, maxf(0.8, sz * 0.28 * k), Color(1.0, 1.0, 0.95, a * 0.9))
 				_:
-					draw_circle(pp, maxf(0.5, sz * (0.35 + 0.65 * k)), Color(c.r, c.g, c.b, a))
+					_batch_disc(pp, maxf(0.5, sz * (0.35 + 0.65 * k)), Color(c.r, c.g, c.b, a))
 		elif bool(p.get("streak", false)):
 			var v: Vector2 = p["v"]
-			draw_line(pp, pp - v * 0.05, Color(c.r, c.g, c.b, a), maxf(1.0, sz * (0.35 + 0.65 * k)), true)
+			_batch_line(pp, pp - v * 0.05, maxf(1.0, sz * (0.35 + 0.65 * k)), Color(c.r, c.g, c.b, a))
 		else:
-			draw_circle(pp, maxf(0.5, sz * (0.35 + 0.65 * k)), Color(c.r, c.g, c.b, a))
+			_batch_disc(pp, maxf(0.5, sz * (0.35 + 0.65 * k)), Color(c.r, c.g, c.b, a))
+	_batch_flush()
 
 
 func _draw_floaters() -> void:
