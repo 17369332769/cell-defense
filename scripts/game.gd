@@ -77,6 +77,17 @@ var _base_wall: PackedByteArray = PackedByteArray()
 var _tower_cells: Array = []
 # 已出售塔的摘要记录（用于本局 MVP 评选，卖塔后仍保留战绩）
 var _sold_tower_records: Array = []
+# v12 性能：塔布局版本号（渲染器悬停寻路/路线缓存失效键，单调递增）
+var layout_version: int = 0
+# v12 性能：光环有效属性缓存（tower_id -> 有效数值条目）
+var _aura_dirty: bool = true
+var _aura_cache_count: int = -1
+var _aura_cache: Dictionary = {}
+var _aura_sig: Array = []
+var _aura_refs: Array = []
+var _aura_indices: Array = []
+# 塔 id -> 塔字典引用（快速判断来源塔是否仍在场）
+var _tower_by_id: Dictionary = {}
 
 
 func _init() -> void:
@@ -226,6 +237,15 @@ func _reset_runtime() -> void:
 	_wave_snap_kills = 0
 	_wave_snap_leaks = 0
 	_wave_snap_mutation = ""
+	# v12：重置布局版本与光环缓存
+	layout_version += 1
+	_aura_dirty = true
+	_aura_cache_count = -1
+	_aura_cache.clear()
+	_aura_sig.clear()
+	_aura_refs.clear()
+	_aura_indices.clear()
+	_tower_by_id.clear()
 
 
 # ── 最高分存取 ──────────────────────────────────────────
@@ -359,7 +379,7 @@ func update(delta: float) -> void:
 
 	# ② 敌人移动与计时（含漏怪/失败）
 	for e in enemies.duplicate():
-		if _find_enemy(e) < 0:
+		if bool(e.get("_dead", false)):
 			continue
 		if _update_enemy_movement(e, dt):
 			return
@@ -369,7 +389,7 @@ func update(delta: float) -> void:
 	while _dot_timer >= Data.DOT_TICK:
 		_dot_timer -= Data.DOT_TICK
 		for e in enemies.duplicate():
-			if _find_enemy(e) < 0:
+			if bool(e.get("_dead", false)):
 				continue
 			var dps: float = 0.0
 			var src = null
@@ -386,7 +406,8 @@ func update(delta: float) -> void:
 					src = e.get("burn_source", null)
 			if not zones.is_empty() and not _is_flying(e.kind):
 				for z in zones:
-					if e.pos.distance_to(z.pos) <= z.radius:
+					var zr: float = float(z.radius)
+					if e.pos.distance_squared_to(z.pos) <= zr * zr:
 						dps += z.dps
 						if z.dps > top_dps:
 							top_dps = z.dps
@@ -395,10 +416,11 @@ func update(delta: float) -> void:
 				# 击杀归属：来源塔仍在场才计入 kills，已卖则传 null（不报错、不归属）；
 				# 伤害统计仍按来源塔类型记入 damage_by_tower（即使塔已卖）
 				var src_type: String = str(src.get("type", "")) if src is Dictionary else ""
-				var kill_src = src if (src is Dictionary and _find_tower(src) >= 0) else null
+				var kill_src = src if (src is Dictionary and _is_tower_present(src)) else null
 				_damage(e, dps * Data.DOT_TICK, kill_src, true, false, src_type)
 
-	# ④ 塔攻击
+	# ④ 塔攻击（v12d：循环前统一校验一次光环缓存，避免 120 次重复扫光环塔）
+	_ensure_aura_cache()
 	for t in towers:
 		t.cooldown = maxf(0.0, t.cooldown - dt)
 		if str(Data.TOWERS[t.type].shape) == "aura":
@@ -408,7 +430,7 @@ func update(delta: float) -> void:
 			continue
 		if t.cooldown > 0.0:
 			continue
-		var eff: Dictionary = tower_effective_stats(t)
+		var eff: Dictionary = _tower_effective_stats_unchecked(t)
 		var attack_range: float = float(eff.range)
 		var target: Dictionary = _find_target(t.pos, attack_range, t.type == "killer_t", str(t.get("target_mode", "first")))
 		if target.is_empty():
@@ -700,6 +722,7 @@ func _spawn_from_queue(kind: String) -> void:
 		"mutation": mut,
 		"frenzy": false,
 		"regen_pause": 0.0,
+		"_dead": false,
 	}
 	enemies.append(e)
 	if def.is_boss:
@@ -776,6 +799,7 @@ func _summon_children(parent: Dictionary, kind: String, count: int, hp_ratio: fl
 			"mutation": child_mut,
 			"frenzy": false,
 			"regen_pause": 0.0,
+			"_dead": false,
 		}
 		enemies.append(child)
 
@@ -980,6 +1004,8 @@ func _next_hop(cell: Vector2i) -> Vector2i:
 
 
 func _rebuild_flow() -> void:
+	layout_version += 1
+	_aura_dirty = true
 	var cols: int = Data.GRID_COLS
 	_wall = _base_wall.duplicate()
 	_tower_cells.clear()
@@ -1217,6 +1243,9 @@ func try_place_tower(pos: Vector2, type_key: String) -> bool:
 		"damage_dealt": 0.0,
 	}
 	towers.append(tower)
+	_tower_by_id[id] = tower
+	layout_version += 1
+	_aura_dirty = true
 	gold -= int(def.cost)
 	stats.towers_built += 1
 	_rebuild_flow()
@@ -1306,6 +1335,8 @@ func upgrade_tower(tower: Dictionary, branch_key: String = "") -> bool:
 		tower.cooldown_max = float(cfg.cooldown)
 		tower.range = float(cfg.range)
 		tower.cooldown = minf(tower.cooldown, tower.cooldown_max)
+		layout_version += 1
+		_aura_dirty = true
 		event.emit("upgrade", {"pos": tower.pos, "type": type_key, "level": 2, "branch": branch_key})
 		sfx.emit("upgrade")
 		return true
@@ -1325,6 +1356,8 @@ func upgrade_tower(tower: Dictionary, branch_key: String = "") -> bool:
 		tower.cooldown_max = float(cfg2.cooldown)
 		tower.range = float(cfg2.range)
 		tower.cooldown = minf(tower.cooldown, tower.cooldown_max)
+		layout_version += 1
+		_aura_dirty = true
 		event.emit("upgrade", {"pos": tower.pos, "type": type_key, "level": 3, "branch": br})
 		sfx.emit("upgrade")
 		return true
@@ -1353,7 +1386,10 @@ func sell_tower(tower: Dictionary) -> bool:
 		"kills": int(tower.get("kills", 0)),
 	})
 	gold += refund
+	_tower_by_id.erase(int(tower.get("id", -1)))
 	towers.remove_at(idx)
+	layout_version += 1
+	_aura_dirty = true
 	_rebuild_flow()
 	event.emit("sell", {"pos": tower.pos, "type": tower.type, "refund": refund})
 	sfx.emit("sell")
@@ -1425,75 +1461,246 @@ func _aura_mult_for(tower: Dictionary) -> Dictionary:
 	var dmg_mult: float = 1.0
 	var rng_mult: float = 1.0
 	var cd_mult: float = 1.0
+	var tpos: Vector2 = tower.pos
 	for ot in towers:
 		if is_same(ot, tower):
 			continue
 		if str(Data.TOWERS[ot.type].shape) != "aura":
 			continue
 		var cfg_a: Dictionary = Data.tower_config(ot.type, int(ot.level), str(ot.branch))
-		if tower.pos.distance_to(ot.pos) <= float(cfg_a.range):
+		var ar: float = float(cfg_a.range)
+		if tpos.distance_squared_to(ot.pos) <= ar * ar:
 			dmg_mult = maxf(dmg_mult, float(cfg_a.get("damage_mult", 1.0)))
 			rng_mult = maxf(rng_mult, float(cfg_a.get("range_mult", 1.0)))
 			cd_mult = minf(cd_mult, float(cfg_a.get("cd_mult", 1.0)))
 	return {"damage_mult": dmg_mult, "range_mult": rng_mult, "cd_mult": cd_mult}
 
 
+## 塔字典是否仍在场（优先 O(1) 按 id 查引用，异常兜底线性查找）。
+func _is_tower_present(tower) -> bool:
+	if not (tower is Dictionary) or tower.is_empty():
+		return false
+	var tid: int = int(tower.get("id", -1))
+	if tid >= 0 and _tower_by_id.has(tid):
+		return is_same(_tower_by_id[tid], tower)
+	return _find_tower(tower) >= 0
+
+
+## v12：确保光环有效属性缓存与当前塔布局一致（脏标记 / 数量 / 光环签名三项校验）。
+func _ensure_aura_cache() -> void:
+	if _aura_dirty or towers.size() != _aura_cache_count or _aura_refs.size() != _aura_sig.size():
+		_rebuild_aura_cache()
+		return
+	# 快速命中路径：只校验缓存的极少数光环塔（位置/等级/分支/基础字段被外部篡改则失效）
+	for i in range(_aura_refs.size()):
+		var idx: int = int(_aura_indices[i])
+		if idx < 0 or idx >= towers.size() or not is_same(towers[idx], _aura_refs[i]):
+			_rebuild_aura_cache()
+			return
+		var ot: Dictionary = _aura_refs[i]
+		var s: Array = _aura_sig[i]
+		if str(ot.get("type", "")) != str(s[0]) or ot.get("pos", Vector2.ZERO) != s[1] or int(ot.get("level", 0)) != int(s[2]) or str(ot.get("branch", "")) != str(s[3]) or float(ot.get("damage", 0.0)) != float(s[4]) or float(ot.get("cooldown_max", 0.0)) != float(s[5]) or float(ot.get("range", 0.0)) != float(s[6]):
+			_rebuild_aura_cache()
+			return
+
+
+func _rebuild_aura_cache() -> void:
+	_aura_refs.clear()
+	_aura_indices.clear()
+	_aura_sig.clear()
+	_aura_cache.clear()
+	var auras: Array = []
+	for i in range(towers.size()):
+		var ot = towers[i]
+		if not (ot is Dictionary):
+			continue
+		var otype: String = str(ot.get("type", ""))
+		if not Data.TOWERS.has(otype) or str(Data.TOWERS[otype].shape) != "aura":
+			continue
+		var cfg_a: Dictionary = Data.tower_config(otype, int(ot.get("level", 1)), str(ot.get("branch", "")))
+		var ar: float = float(cfg_a.range)
+		auras.append({
+			"ref": ot,
+			"pos": ot.get("pos", Vector2.ZERO),
+			"range_sq": ar * ar,
+			"dmg": float(cfg_a.get("damage_mult", 1.0)),
+			"rng": float(cfg_a.get("range_mult", 1.0)),
+			"cd": float(cfg_a.get("cd_mult", 1.0)),
+		})
+		_aura_refs.append(ot)
+		_aura_indices.append(i)
+		_aura_sig.append([
+			otype,
+			ot.get("pos", Vector2.ZERO),
+			int(ot.get("level", 1)),
+			str(ot.get("branch", "")),
+			float(ot.get("damage", 0.0)),
+			float(ot.get("cooldown_max", 0.0)),
+			float(ot.get("range", 0.0)),
+		])
+	for i in range(towers.size()):
+		var t = towers[i]
+		if t is Dictionary:
+			_cache_effective_for(t, auras)
+	_aura_cache_count = towers.size()
+	_aura_dirty = false
+
+
+## 计算单塔有效属性并写入缓存条目（只遍历光环塔列表，O(T × A)）。
+func _cache_effective_for(t: Dictionary, auras: Array) -> void:
+	var ttype: String = str(t.get("type", ""))
+	var base_dmg: float = float(t.get("damage", 0.0))
+	var base_cd: float = float(t.get("cooldown_max", 0.0))
+	var base_rng: float = float(t.get("range", 0.0))
+	var pos: Vector2 = t.get("pos", Vector2.ZERO)
+	var is_aura: bool = Data.TOWERS.has(ttype) and str(Data.TOWERS[ttype].shape) == "aura"
+	var dmg_mult: float = 1.0
+	var rng_mult: float = 1.0
+	var cd_mult: float = 1.0
+	if not is_aura:
+		for a in auras:
+			if is_same(a.ref, t):
+				continue
+			if pos.distance_squared_to(a.pos) <= float(a.range_sq):
+				if float(a.dmg) > dmg_mult:
+					dmg_mult = float(a.dmg)
+				if float(a.rng) > rng_mult:
+					rng_mult = float(a.rng)
+				if float(a.cd) < cd_mult:
+					cd_mult = float(a.cd)
+	var tid: int = int(t.get("id", -1))
+	if tid < 0:
+		return
+	var eff_stats: Dictionary = {
+		"damage": base_dmg * dmg_mult,
+		"cooldown": base_cd * cd_mult,
+		"range": base_rng * rng_mult,
+		"buffed": dmg_mult != 1.0 or rng_mult != 1.0 or cd_mult != 1.0,
+	}
+	_aura_cache[tid] = {
+		"damage": eff_stats["damage"],
+		"cooldown": eff_stats["cooldown"],
+		"range": eff_stats["range"],
+		"buffed": eff_stats["buffed"],
+		"stats": eff_stats,
+		"ref": t,
+		"base_dmg": base_dmg,
+		"base_cd": base_cd,
+		"base_rng": base_rng,
+		"pos": pos,
+		"type_key": ttype,
+	}
+
+
+func _tower_matches_cache(tower: Dictionary, c: Dictionary) -> bool:
+	if float(tower.get("damage", 0.0)) != float(c.base_dmg):
+		return false
+	if float(tower.get("cooldown_max", 0.0)) != float(c.base_cd):
+		return false
+	if float(tower.get("range", 0.0)) != float(c.base_rng):
+		return false
+	if tower.get("pos", Vector2.ZERO) != c.pos:
+		return false
+	if str(tower.get("type", "")) != str(c.type_key):
+		return false
+	return true
+
+
+## v12d：批量查询前调用一次，确保光环缓存最新。
+func ensure_aura_cache() -> void:
+	_ensure_aura_cache()
+
+
+## v12d：假设调用方已在本帧调用过 ensure_aura_cache()，跳过重复光环扫描；字段被外部篡改时仍安全回退。
+func _tower_effective_stats_unchecked(tower: Dictionary) -> Dictionary:
+	var tid: int = int(tower.get("id", -1))
+	if tid >= 0 and _aura_cache.has(tid):
+		var c: Dictionary = _aura_cache[tid]
+		if is_same(c.ref, tower) and _tower_matches_cache(tower, c):
+			return c.stats
+	return tower_effective_stats(tower)
+
+
+## 供渲染器只读批量读取（同帧先调用 ensure_aura_cache() 一次，消除 O(T×A) 校验开销）。
+func tower_effective_stats_cached(tower: Dictionary) -> Dictionary:
+	return _tower_effective_stats_unchecked(tower)
+
+
 func tower_effective_stats(tower: Dictionary) -> Dictionary:
-	if tower.is_empty() or _find_tower(tower) < 0:
+	if tower.is_empty():
 		return {
 			"damage": float(tower.get("damage", 0.0)),
 			"cooldown": float(tower.get("cooldown_max", 0.0)),
 			"range": float(tower.get("range", 0.0)),
 			"buffed": false,
 		}
-	if Data.TOWERS.has(tower.type) and str(Data.TOWERS[tower.type].shape) == "aura":
-		return {
-			"damage": float(tower.damage),
-			"cooldown": float(tower.cooldown_max),
-			"range": float(tower.range),
-			"buffed": false,
-		}
-	var m: Dictionary = _aura_mult_for(tower)
-	var dmg_mult: float = float(m.damage_mult)
-	var rng_mult: float = float(m.range_mult)
-	var cd_mult: float = float(m.cd_mult)
-	var buffed: bool = dmg_mult != 1.0 or rng_mult != 1.0 or cd_mult != 1.0
+	var rebuilt: bool = false
+	while true:
+		_ensure_aura_cache()
+		var tid: int = int(tower.get("id", -1))
+		if tid >= 0 and _aura_cache.has(tid):
+			var c: Dictionary = _aura_cache[tid]
+			if is_same(c.ref, tower) and _tower_matches_cache(tower, c):
+				return {
+					"damage": float(c.damage),
+					"cooldown": float(c.cooldown),
+					"range": float(c.range),
+					"buffed": bool(c.buffed),
+				}
+		if rebuilt:
+			break
+		# 缓存未命中或字段被外部改动：只在塔确实仍在场时重建一次缓存；副本/外部字典直接退回原始值
+		if _find_tower(tower) < 0:
+			break
+		_aura_dirty = true
+		rebuilt = true
 	return {
-		"damage": float(tower.damage) * dmg_mult,
-		"cooldown": float(tower.cooldown_max) * cd_mult,
-		"range": float(tower.range) * rng_mult,
-		"buffed": buffed,
+		"damage": float(tower.get("damage", 0.0)),
+		"cooldown": float(tower.get("cooldown_max", 0.0)),
+		"range": float(tower.get("range", 0.0)),
+		"buffed": false,
 	}
 
 
 # ── 塔攻击 ──────────────────────────────────────────────
 func _find_target(pos: Vector2, attack_range: float, prefer_boss: bool, target_mode: String = "first") -> Dictionary:
-	var best: Dictionary = {}
-	var best_remaining: float = INF
-	var best_progress: float = -INF
-	var best_boss: Dictionary = {}
-	var best_boss_remaining: float = INF
-	var best_boss_progress: float = -INF
-	for e in enemies:
-		if pos.distance_to(e.pos) > attack_range:
-			continue
-		if e.remaining < best_remaining or (e.remaining == best_remaining and e.progress > best_progress):
-			best = e
-			best_remaining = e.remaining
-			best_progress = e.progress
-		if prefer_boss and Data.ENEMIES[e.kind].is_boss:
-			if e.remaining < best_boss_remaining or (e.remaining == best_boss_remaining and e.progress > best_boss_progress):
-				best_boss = e
-				best_boss_remaining = e.remaining
-				best_boss_progress = e.progress
+	var range_sq: float = attack_range * attack_range
+	var px: float = pos.x
+	var py: float = pos.y
 	if target_mode == "first" or not Data.TARGET_PRIORITIES.has(target_mode):
+		var best: Dictionary = {}
+		var best_remaining: float = INF
+		var best_progress: float = -INF
+		var best_boss: Dictionary = {}
+		var best_boss_remaining: float = INF
+		var best_boss_progress: float = -INF
+		for e in enemies:
+			var ep: Vector2 = e.pos
+			var dx: float = ep.x - px
+			var dy: float = ep.y - py
+			if dx * dx + dy * dy > range_sq:
+				continue
+			var erem: float = e.remaining
+			var eprog: float = e.progress
+			if erem < best_remaining or (erem == best_remaining and eprog > best_progress):
+				best = e
+				best_remaining = erem
+				best_progress = eprog
+			if prefer_boss and Data.ENEMIES[e.kind].is_boss:
+				if erem < best_boss_remaining or (erem == best_boss_remaining and eprog > best_boss_progress):
+					best_boss = e
+					best_boss_remaining = erem
+					best_boss_progress = eprog
 		if not best_boss.is_empty():
 			return best_boss
 		return best
-	# 非 "first" 模式：每次选中都用同一排序键，平手回退到最靠前（remaining 小 / progress 大）
+	# 非 "first" 模式：直接单次遍历（不再白跑一遍 first 循环）
 	var picked: Dictionary = {}
 	for e in enemies:
-		if pos.distance_to(e.pos) > attack_range:
+		var ep: Vector2 = e.pos
+		var dx: float = ep.x - px
+		var dy: float = ep.y - py
+		if dx * dx + dy * dy > range_sq:
 			continue
 		if picked.is_empty():
 			picked = e
@@ -1568,7 +1775,7 @@ func _fire_tower(tower: Dictionary, target: Dictionary, eff: Dictionary) -> void
 			_emit_shot(tower, branch, shot_shape, shot_targets, color, burst_n)
 			sfx.emit("shoot_neutrophil")
 			for _i in range(burst_n):
-				if _find_enemy(target) < 0:
+				if bool(target.get("_dead", false)):
 					break
 				_damage(target, base_dmg, tower)
 		"laser":
@@ -1578,11 +1785,12 @@ func _fire_tower(tower: Dictionary, target: Dictionary, eff: Dictionary) -> void
 			_emit_shot(tower, branch, shot_shape, shot_targets, color, burst_n)
 			sfx.emit("shoot_laser")
 			var lhalf: float = float(cfg.beam_width) * 0.5
+			var lhalf_sq: float = lhalf * lhalf
 			for le in enemies.duplicate():
-				if _find_enemy(le) < 0:
+				if bool(le.get("_dead", false)):
 					continue
 				var closest: Vector2 = Geometry2D.get_closest_point_to_segment(le.pos, tower.pos, lend)
-				if le.pos.distance_to(closest) <= lhalf:
+				if le.pos.distance_squared_to(closest) <= lhalf_sq:
 					_damage(le, base_dmg, tower)
 		"rail":
 			var rdir: Vector2 = (target.pos - tower.pos).normalized()
@@ -1591,12 +1799,13 @@ func _fire_tower(tower: Dictionary, target: Dictionary, eff: Dictionary) -> void
 			_emit_shot(tower, branch, shot_shape, shot_targets, color, burst_n)
 			sfx.emit("shoot_rail")
 			var rhalf: float = float(cfg.beam_width) * 0.5
+			var rhalf_sq: float = rhalf * rhalf
 			var boss_bonus: float = float(cfg.get("boss_bonus", 1.0))
 			for re in enemies.duplicate():
-				if _find_enemy(re) < 0:
+				if bool(re.get("_dead", false)):
 					continue
 				var rclosest: Vector2 = Geometry2D.get_closest_point_to_segment(re.pos, tower.pos, rend)
-				if re.pos.distance_to(rclosest) <= rhalf:
+				if re.pos.distance_squared_to(rclosest) <= rhalf_sq:
 					var rdmg: float = base_dmg
 					if Data.ENEMIES[re.kind].is_boss:
 						rdmg *= boss_bonus
@@ -1622,13 +1831,14 @@ func _fire_tower(tower: Dictionary, target: Dictionary, eff: Dictionary) -> void
 				sfx.emit("shoot_macrophage")
 			var center: Vector2 = target.pos
 			var sradius: float = float(cfg.splash_radius)
+			var sradius_sq: float = sradius * sradius
 			event.emit("splash", {"pos": center, "radius": sradius, "color": color, "branch": branch})
 			var hit: Array = []
 			for se in enemies.duplicate():
-				if _find_enemy(se) >= 0 and se.pos.distance_to(center) <= sradius:
+				if not bool(se.get("_dead", false)) and se.pos.distance_squared_to(center) <= sradius_sq:
 					hit.append(se)
 			for he in hit:
-				if _find_enemy(he) < 0:
+				if bool(he.get("_dead", false)):
 					continue
 				he.slow_timer = maxf(he.slow_timer, float(cfg.slow_time))
 				he.slow_factor = maxf(he.slow_factor if he.slow_timer > 0.0 else 0.0, float(cfg.slow_factor))
@@ -1640,9 +1850,10 @@ func _fire_tower(tower: Dictionary, target: Dictionary, eff: Dictionary) -> void
 				var pool_radius: float = float(cfg.pool_radius)
 				var pool_duration: float = float(cfg.pool_duration)
 				var eff_pool_dps: float = float(cfg.pool_dps) * aura_dmg_mult
+				var overlap_sq: float = Data.POOL_OVERLAP_DIST * Data.POOL_OVERLAP_DIST
 				var near_pools: Array = []
 				for z in zones:
-					if str(z.get("kind", "")) == "pool" and z.pos.distance_to(center) <= Data.POOL_OVERLAP_DIST:
+					if str(z.get("kind", "")) == "pool" and z.pos.distance_squared_to(center) <= overlap_sq:
 						near_pools.append(z)
 				if near_pools.size() >= Data.MAX_OVERLAP_POOLS:
 					# 叠加已达上限：不新增，只刷新 TTL 最短的池子
@@ -1667,7 +1878,7 @@ func _fire_tower(tower: Dictionary, target: Dictionary, eff: Dictionary) -> void
 						"source": tower,
 					})
 			for de in hit:
-				if _find_enemy(de) >= 0:
+				if not bool(de.get("_dead", false)):
 					_damage(de, base_dmg, tower)
 			if branch != "toxin":
 				sfx.emit("splash")
@@ -1683,16 +1894,17 @@ func _fire_tower(tower: Dictionary, target: Dictionary, eff: Dictionary) -> void
 			else:
 				sfx.emit("shoot_nk")
 			var hit_cone: Array = []
+			var eff_range_sq: float = eff_range * eff_range
 			for ce in enemies.duplicate():
-				if _find_enemy(ce) < 0:
+				if bool(ce.get("_dead", false)):
 					continue
-				if tower.pos.distance_to(ce.pos) > eff_range:
+				if tower.pos.distance_squared_to(ce.pos) > eff_range_sq:
 					continue
 				var to_ce: Vector2 = ce.pos - tower.pos
 				if to_ce.length_squared() <= 0.0000000001 or absf(cdir.angle_to(to_ce.normalized())) <= half + 0.0001:
 					hit_cone.append(ce)
 			for he in hit_cone:
-				if _find_enemy(he) < 0:
+				if bool(he.get("_dead", false)):
 					continue
 				if cfg.has("slow_time"):
 					he.slow_timer = maxf(he.slow_timer, float(cfg.slow_time))
@@ -1707,15 +1919,16 @@ func _fire_tower(tower: Dictionary, target: Dictionary, eff: Dictionary) -> void
 			var hit_ids: Array = [target.id]
 			var chain_max: int = int(cfg.chain_count)
 			var chain_range: float = float(cfg.chain_range)
+			var chain_range_sq: float = chain_range * chain_range
 			for _ci in range(chain_max - 1):
 				var last_hit: Dictionary = hit_list[hit_list.size() - 1]
 				var nearest: Dictionary = {}
 				var nearest_d: float = INF
 				for ce in enemies:
-					if hit_ids.has(ce.id):
+					if bool(ce.get("_dead", false)) or hit_ids.has(ce.id):
 						continue
-					var cd: float = last_hit.pos.distance_to(ce.pos)
-					if cd <= chain_range and cd < nearest_d:
+					var cd: float = last_hit.pos.distance_squared_to(ce.pos)
+					if cd <= chain_range_sq and cd < nearest_d:
 						nearest_d = cd
 						nearest = ce
 				if nearest.is_empty():
@@ -1732,17 +1945,17 @@ func _fire_tower(tower: Dictionary, target: Dictionary, eff: Dictionary) -> void
 			var falloff: float = float(cfg.chain_falloff)
 			for hi in range(hit_list.size()):
 				var ch: Dictionary = hit_list[hi]
-				if _find_enemy(ch) < 0:
+				if bool(ch.get("_dead", false)):
 					continue
 				_damage(ch, base_dmg * pow(falloff, float(hi)), tower)
-				if branch == "weaken" and _find_enemy(ch) >= 0:
+				if branch == "weaken" and not bool(ch.get("_dead", false)):
 					ch.vulnerable_bonus = float(cfg.vulnerable_bonus)
 					ch.vulnerable_timer = maxf(ch.vulnerable_timer, float(cfg.vulnerable_time))
 
 
 # ── 统一伤害函数 ────────────────────────────────────────
 func _damage(enemy: Dictionary, amount: float, tower, silent: bool = false, is_execute: bool = false, damage_type: String = "") -> void:
-	if _find_enemy(enemy) < 0:
+	if not _is_enemy_alive(enemy):
 		return
 	var mut_key: String = str(enemy.get("mutation", ""))
 	var mdef: Dictionary = Data.mutation_def(mut_key) if mut_key != "" else {}
@@ -1798,7 +2011,7 @@ func _damage(enemy: Dictionary, amount: float, tower, silent: bool = false, is_e
 			event.emit("boss_skill", {"skill": "summon", "pos": enemy.pos, "kind": str(grp.kind)})
 			sfx.emit("boss_skill")
 	# 死亡
-	if enemy.hp <= 0.0 and _find_enemy(enemy) >= 0:
+	if enemy.hp <= 0.0 and _is_enemy_alive(enemy):
 		var rwd: int = int(round(float(enemy.reward) * (1.0 + route_gold_bonus)))
 		gold += rwd
 		stats.gold_earned += rwd
@@ -1839,7 +2052,18 @@ func _damage(enemy: Dictionary, amount: float, tower, silent: bool = false, is_e
 
 
 # ── 内部查找（按引用身份，避免深比较误命中副本）──
+## 存活判定：已移除敌人带 _dead 标记（O(1)）；缺少标记的外部字典退回线性查找。
+func _is_enemy_alive(enemy: Dictionary) -> bool:
+	if bool(enemy.get("_dead", false)):
+		return false
+	if enemy.has("_dead"):
+		return true
+	return _find_enemy(enemy) >= 0
+
+
 func _find_enemy(enemy: Dictionary) -> int:
+	if bool(enemy.get("_dead", false)):
+		return -1
 	for i in range(enemies.size()):
 		if is_same(enemies[i], enemy):
 			return i
@@ -1847,7 +2071,14 @@ func _find_enemy(enemy: Dictionary) -> int:
 
 
 func _remove_enemy(enemy: Dictionary) -> void:
-	var idx: int = _find_enemy(enemy)
+	if bool(enemy.get("_dead", false)):
+		return
+	var idx: int = -1
+	for i in range(enemies.size()):
+		if is_same(enemies[i], enemy):
+			idx = i
+			break
+	enemy["_dead"] = true
 	if idx >= 0:
 		enemies.remove_at(idx)
 

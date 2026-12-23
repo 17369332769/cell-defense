@@ -202,7 +202,18 @@ static func state_colors(state: String, variant: String = "default") -> Dictiona
 
 # ── StyleBox 与通用绘制 ──────────────────────────────────
 
+static var _sb_cache: Dictionary = {}
+const _SB_CACHE_MAX := 256
+
 static func make_sb(bg: Color, border: Color, radius: int = 12, border_w: int = 1, shadow_col: Color = Color(0, 0, 0, 0), shadow_size: int = 0, shadow_off: Vector2 = Vector2.ZERO) -> StyleBoxFlat:
+	var key: String = "%x|%x|%d|%d|%x|%d|%d|%d" % [
+		bg.to_rgba32(), border.to_rgba32(), radius, border_w,
+		shadow_col.to_rgba32(), shadow_size, int(round(shadow_off.x)), int(round(shadow_off.y))
+	]
+	if _sb_cache.has(key):
+		return _sb_cache[key]
+	if _sb_cache.size() >= _SB_CACHE_MAX:
+		_sb_cache.clear()
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = bg
 	sb.border_color = border
@@ -218,6 +229,7 @@ static func make_sb(bg: Color, border: Color, radius: int = 12, border_w: int = 
 	sb.shadow_size = shadow_size
 	sb.shadow_offset = shadow_off
 	sb.anti_aliasing = true
+	_sb_cache[key] = sb
 	return sb
 
 

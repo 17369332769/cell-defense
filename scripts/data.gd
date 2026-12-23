@@ -880,6 +880,8 @@ const PALETTE := {
 
 # ── 共享工具函数 ──────────────────────────────────────
 
+static var _tower_cfg_cache: Dictionary = {}
+
 # 按 key 查某条升级分支
 static func tower_branch(type_key: String, branch_key: String) -> Dictionary:
 	var def: Dictionary = TOWERS.get(type_key, {})
@@ -889,7 +891,11 @@ static func tower_branch(type_key: String, branch_key: String) -> Dictionary:
 	return {}
 
 # 解析防御塔在该等级/分支下的完整数值配置（1 级用本体；2/3 级用分支 levels[0]/[1] 覆盖本体字段）
+# 返回只读缓存字典（避免每帧高频查询重复 duplicate）
 static func tower_config(type_key: String, level: int, branch_key: String = "") -> Dictionary:
+	var cache_key: String = "%s|%d|%s" % [type_key, level, branch_key]
+	if _tower_cfg_cache.has(cache_key):
+		return _tower_cfg_cache[cache_key]
 	var def: Dictionary = TOWERS.get(type_key, {})
 	if def.is_empty():
 		return {}
@@ -901,6 +907,7 @@ static func tower_config(type_key: String, level: int, branch_key: String = "") 
 			var lv: Dictionary = levels[clampi(level - 2, 0, levels.size() - 1)]
 			for k in lv.keys():
 				cfg[k] = lv[k]
+	_tower_cfg_cache[cache_key] = cfg
 	return cfg
 
 static func map_cell_blocked(map: Dictionary, cell: Vector2i) -> bool:
