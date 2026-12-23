@@ -53,7 +53,7 @@ def main():
         print(f"[font-check] FAIL: missing {FONT_PATH}")
         return 1
     cps = get_otf_codepoints(FONT_PATH)
-    files = sorted(glob.glob(os.path.join(ROOT, "scripts", "*.gd")) + [os.path.join(ROOT, "main.gd")])
+    files = sorted(glob.glob(os.path.join(ROOT, "scripts", "**", "*.gd"), recursive=True) + [os.path.join(ROOT, "main.gd")])
     missing = {}
     for p in files:
         rel = os.path.relpath(p, ROOT)

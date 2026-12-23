@@ -1,0 +1,538 @@
+extends RefCounted
+## 病原体与首领渲染图层：3D 分组精灵、4 档 Boss 变体身份光环、状态环、变异徽记、狂化残影与血盾条。
+
+const Data := preload("res://scripts/data.gd")
+const PALETTE := Data.PALETTE
+const BatchCanvasScript := preload("res://scripts/render/batch_canvas.gd")
+const UnitFallback := preload("res://scripts/render/unit_fallback.gd")
+
+const ATLAS_UV_ARC_DUAL := BatchCanvasScript.ATLAS_UV_ARC_DUAL
+const ATLAS_UV_ARC_TRI := BatchCanvasScript.ATLAS_UV_ARC_TRI
+const V8_ENEMY_FPS := 8.0
+const V8_SPRINTER_FPS := 14.0
+const V8_BOSS_SPRITE_SIZE := 74.0
+const V8_ENEMY_SIZE_MULT := 2.6
+
+var r  # host Renderer (Node2D)
+var b  # BatchCanvas
+
+
+func setup(host) -> void:
+	r = host
+	b = host._batch
+
+
+static func _with_a(c: Color, a: float) -> Color:
+	return Color(c.r, c.g, c.b, clampf(a, 0.0, 1.0))
+
+
+func enemy_dir(e: Dictionary, pos: Vector2) -> Vector2:
+	var eid: int = int(e.get("id", 0))
+	var tc_v = e.get("target_cell", null)
+	if tc_v is Vector2i:
+		var tc: Vector2i = tc_v
+		if Data.cell_in_bounds(tc):
+			var tp: Vector2 = Data.cell_center(tc)
+			var d: Vector2 = tp - pos
+			if d.length_squared() > 16.0:
+				var dn: Vector2 = d.normalized()
+				r._enemy_dirs[eid] = dn
+				return dn
+	var mem = r._enemy_dirs.get(eid, null)
+	if mem is Vector2:
+		return mem
+	return Vector2.RIGHT
+
+
+static func hp_color(ratio: float) -> Color:
+	var good: Color = PALETTE.good
+	var gold: Color = Color(1.0, 0.82, 0.35)
+	var danger: Color = PALETTE.danger
+	if ratio > 0.5:
+		return gold.lerp(good, (ratio - 0.5) * 2.0)
+	return danger.lerp(gold, clampf(ratio * 2.0, 0.0, 1.0))
+
+
+func draw_bars(pos: Vector2, radius: float, hp_ratio: float, shield_ratio: float, show_shield: bool, is_boss: bool, alpha: float) -> void:
+	var w: float = radius * (3.4 if is_boss else 2.4)
+	var h: float = 6.0 if is_boss else 3.6
+	var x: float = pos.x - w * 0.5
+	var y: float = pos.y - radius - (24.0 if is_boss else 10.0)
+	r.draw_rect(Rect2(x - 1.2, y - 1.2, w + 2.4, h + 2.4), Color(0.0, 0.02, 0.04, 0.78 * alpha))
+	var c: Color = hp_color(hp_ratio)
+	r.draw_rect(Rect2(x, y, maxf(1.0, w * hp_ratio), h), _with_a(c, alpha))
+	if is_boss:
+		r.draw_rect(Rect2(x, y, maxf(1.0, w * hp_ratio), h * 0.4), Color(1.0, 1.0, 1.0, 0.22 * alpha))
+	if show_shield and shield_ratio > 0.001:
+		var sy: float = y - (5.2 if is_boss else 3.8)
+		var sh: float = 3.0 if is_boss else 2.2
+		r.draw_rect(Rect2(x - 1.0, sy - 1.0, w + 2.0, sh + 2.0), Color(0.0, 0.03, 0.06, 0.74 * alpha))
+		r.draw_rect(Rect2(x, sy, maxf(1.0, w * shield_ratio), sh), Color(0.42, 0.88, 1.0, alpha))
+
+
+func draw_enemies() -> void:
+	var enemies = r.game.enemies
+	if not (enemies is Array):
+		return
+	var datas: Array = []
+	var groups: Dictionary = {}
+	var group_keys: Array = []
+	for e in enemies:
+		if not (e is Dictionary):
+			continue
+		var d: Dictionary = enemy_stage_data(e)
+		datas.append(d)
+		var k: String = str(d["kind"])
+		if not groups.has(k):
+			groups[k] = []
+			group_keys.append(k)
+		var gl: Array = groups[k]
+		gl.append(d)
+	b.begin()
+	for d in datas:
+		draw_enemy_shadow_glow(d)
+	b.flush(r)
+	for k in group_keys:
+		var ia: Array = groups[k]
+		var etex: Texture2D = r._enemy_sheet_tex(str(k))
+		if etex != null:
+			var fn: int = Data.UI_THEME.sheet_frame_count(etex)
+			var fw: float = float(etex.get_width()) / float(maxi(fn, 1))
+			var fh: float = float(etex.get_height())
+			for d in ia:
+				draw_enemy_sprite_tex(d, etex, fn, fw, fh)
+		else:
+			for d in ia:
+				draw_enemy_sprite(d)
+	b.begin()
+	for d in datas:
+		draw_enemy_top(d)
+		draw_enemy_batch_extras(d)
+	b.flush(r)
+	for d in datas:
+		draw_enemy_bars(d)
+	for d in datas:
+		draw_enemy_name(d)
+
+
+func draw_one_enemy(e: Dictionary) -> void:
+	var d: Dictionary = enemy_stage_data(e)
+	b.begin()
+	draw_enemy_shadow_glow(d)
+	b.flush(r)
+	draw_enemy_sprite(d)
+	b.begin()
+	draw_enemy_top(d)
+	draw_enemy_batch_extras(d)
+	b.flush(r)
+	draw_enemy_bars(d)
+	draw_enemy_name(d)
+
+
+func draw_enemy_batch_extras(d: Dictionary) -> void:
+	var mkey: String = d["mkey"]
+	var is_boss: bool = d["is_boss"]
+	var ar: float = float(d["radius"]) * float(d["appear"])
+	if mkey != "" and Data.MUTATIONS.has(mkey):
+		batch_mutation_mark(d["draw_pos"], ar, mkey, float(d["t"]), float(d["alpha"]), is_boss)
+	if bool(d["frenzy_on"]):
+		batch_frenzy_fx(d["draw_pos"], ar, float(d["t"]), float(d["alpha"]), d["dir"], is_boss)
+
+
+func enemy_stage_data(e: Dictionary) -> Dictionary:
+	var kind: String = str(e.get("kind", "virus"))
+	var def: Dictionary = Data.ENEMIES.get(kind, {})
+	if def.is_empty():
+		def = Data.ENEMIES["virus"]
+	var pos: Vector2 = e.get("pos", Vector2.ZERO)
+	var radius: float = float(e.get("radius", def.get("radius", 12.0)))
+	var hp: float = float(e.get("hp", 1.0))
+	var max_hp: float = maxf(float(e.get("max_hp", 1.0)), 0.001)
+	var age: float = float(e.get("age", 1.0))
+	var flash: float = float(e.get("flash", 0.0))
+	var slow: float = float(e.get("slow_timer", 0.0))
+	var eid: int = int(e.get("id", 0))
+	var t: float = r._time + float(eid) * 0.731
+	var dir: Vector2 = enemy_dir(e, pos)
+	var shield: float = float(e.get("shield", 0.0))
+	var shield_max: float = float(e.get("shield_max", 0.0))
+	var shield_ratio: float = clampf(shield / maxf(shield_max, 0.001), 0.0, 1.0) if shield_max > 0.0 else 0.0
+	var sprint_t: float = float(e.get("sprint_timer", 0.0))
+	var vuln_t: float = float(e.get("vulnerable_timer", 0.0))
+	var poison_t: float = float(e.get("poison_timer", 0.0))
+	var enraged: bool = bool(e.get("enraged", false))
+	var burn_t: float = float(e.get("burn_timer", 0.0))
+	var flying: bool = bool(def.get("flying", false))
+	var appear: float = 1.0
+	var alpha: float = 1.0
+	if age < 0.35:
+		var k: float = clampf(age / 0.35, 0.0, 1.0)
+		appear = 0.35 + 0.65 * (1.0 - pow(1.0 - k, 3.0))
+		alpha = k
+	var col = def.get("color", Color(1.0, 0.4, 0.45))
+	if not (col is Color):
+		col = Color(1.0, 0.4, 0.45)
+	var accent = def.get("accent", Color(1.0, 0.85, 0.85))
+	if not (accent is Color):
+		accent = Color(1.0, 0.85, 0.85)
+	var is_boss: bool = bool(def.get("is_boss", false))
+	var vkey: String = ""
+	var vname: String = "超级细菌"
+	var vtint := Color.WHITE
+	if is_boss:
+		vkey = str(e.get("boss_variant", ""))
+		var vdef: Dictionary = Data.boss_variant_def(vkey) if vkey != "" else {}
+		if not vdef.is_empty():
+			var vc = vdef.get("color", col)
+			if vc is Color:
+				col = vc
+			var va = vdef.get("accent", accent)
+			if va is Color:
+				accent = va
+			vname = str(vdef.get("name", "超级细菌"))
+			var vt = vdef.get("tint", Color.WHITE)
+			if vt is Color:
+				vtint = vt
+		else:
+			vkey = ""
+	var fa: float = clampf(flash / 0.10, 0.0, 1.0)
+	if fa > 0.0:
+		col = col.lerp(Color(1.0, 1.0, 1.0), 0.45 * fa)
+		accent = accent.lerp(Color(1.0, 1.0, 1.0), 0.45 * fa)
+	if sprint_t > 0.0:
+		col = col.lerp(Color(1.0, 1.0, 0.85), 0.25)
+		accent = accent.lerp(Color(1.0, 1.0, 1.0), 0.30)
+	var draw_pos: Vector2 = pos
+	if flying:
+		draw_pos = pos + Vector2(0.0, sin(t * 2.6) * 3.2 - 5.0)
+	return {
+		"e": e, "kind": kind, "def": def, "pos": pos, "radius": radius, "hp": hp, "max_hp": max_hp,
+		"slow": slow, "t": t, "dir": dir, "shield_ratio": shield_ratio, "shield_max": shield_max, "sprint_t": sprint_t,
+		"vuln_t": vuln_t, "poison_t": poison_t, "enraged": enraged, "burn_t": burn_t,
+		"flying": flying, "appear": appear, "alpha": alpha, "col": col, "accent": accent,
+		"is_boss": is_boss, "fa": fa, "draw_pos": draw_pos,
+		"boss_variant": vkey, "boss_name": vname, "boss_tint": vtint,
+		"mkey": str(e.get("mutation", "")), "frenzy_on": bool(e.get("frenzy", false)),
+	}
+
+
+func draw_enemy_shadow_glow(d: Dictionary) -> void:
+	var pos: Vector2 = d["pos"]
+	var radius: float = d["radius"]
+	var alpha: float = d["alpha"]
+	var t: float = d["t"]
+	var col: Color = d["col"]
+	var accent: Color = d["accent"]
+	var draw_pos: Vector2 = d["draw_pos"]
+	var flying: bool = d["flying"]
+	var is_boss: bool = d["is_boss"]
+	var appear: float = d["appear"]
+	if flying:
+		var sr: float = radius * (0.86 - 0.04 * sin(t * 2.6))
+		b.ellipse(pos + Vector2(0.0, radius * 0.95 + 14.0), sr, sr * 0.36, Color(0.0, 0.01, 0.02, 0.27 * alpha))
+	else:
+		var sr2: float = radius * 1.04
+		b.ellipse(pos + Vector2(0.0, radius * 0.92), sr2, sr2 * 0.40, Color(0.0, 0.01, 0.02, 0.36 * alpha))
+	var g_rad: float = radius * appear
+	if g_rad > 1.0:
+		b.disc(draw_pos, g_rad * (1.34 if is_boss else 1.44), Color(col.r, col.g, col.b, (0.12 if is_boss else 0.085) * alpha))
+		b.disc(draw_pos, g_rad * 1.10, Color(accent.r, accent.g, accent.b, 0.065 * alpha))
+
+
+func draw_enemy_sprite_tex(d: Dictionary, etex: Texture2D, fn: int, fw: float, fh: float) -> void:
+	var kind: String = d["kind"]
+	var radius: float = d["radius"]
+	var alpha: float = d["alpha"]
+	var t: float = d["t"]
+	var dir: Vector2 = d["dir"]
+	var sprint_t: float = d["sprint_t"]
+	var is_boss: bool = d["is_boss"]
+	var fa: float = d["fa"]
+	var draw_pos: Vector2 = d["draw_pos"]
+	var appear: float = d["appear"]
+	var efps: float = V8_ENEMY_FPS
+	if kind == "sprinter" and sprint_t > 0.0:
+		efps = V8_SPRINTER_FPS
+	elif is_boss:
+		efps = 6.0
+	var efidx: int = int(floor(t * efps))
+	var esize: float = V8_BOSS_SPRITE_SIZE if is_boss else radius * V8_ENEMY_SIZE_MULT
+	var eh: float = esize * 0.5
+	var erot: float = dir.angle() if (kind == "sprinter" and dir.length_squared() > 0.01) else 0.0
+	var ecol_mod := Color(1.0, 1.0, 1.0, alpha)
+	if fa > 0.0:
+		var ob: float = 1.0 + 1.3 * fa
+		ecol_mod = Color(ob, ob, ob, alpha)
+	if is_boss:
+		var bt: Color = d.get("boss_tint", Color.WHITE)
+		ecol_mod = Color(ecol_mod.r * bt.r, ecol_mod.g * bt.g, ecol_mod.b * bt.b, ecol_mod.a)
+	if erot == 0.0:
+		var wsize: float = esize * appear
+		var dest := Rect2(draw_pos.x - wsize * 0.5, draw_pos.y - wsize * 0.5, wsize, wsize)
+		if fn <= 1:
+			r.draw_texture_rect(etex, dest, false, ecol_mod)
+		else:
+			r.draw_texture_rect_region(etex, dest, Rect2(fw * float(posmod(efidx, fn)), 0.0, fw, fh), ecol_mod)
+	else:
+		r._set_local(draw_pos, erot, Vector2(appear, appear))
+		var dest2 := Rect2(-eh, -eh, esize, esize)
+		if fn <= 1:
+			r.draw_texture_rect(etex, dest2, false, ecol_mod)
+		else:
+			r.draw_texture_rect_region(etex, dest2, Rect2(fw * float(posmod(efidx, fn)), 0.0, fw, fh), ecol_mod)
+		r._reset_local()
+
+
+func draw_enemy_sprite(d: Dictionary) -> void:
+	var kind: String = d["kind"]
+	var radius: float = d["radius"]
+	var alpha: float = d["alpha"]
+	var t: float = d["t"]
+	var dir: Vector2 = d["dir"]
+	var sprint_t: float = d["sprint_t"]
+	var col: Color = d["col"]
+	var accent: Color = d["accent"]
+	var draw_pos: Vector2 = d["draw_pos"]
+	var appear: float = d["appear"]
+	var shield_ratio: float = d["shield_ratio"]
+	var enraged: bool = d["enraged"]
+	var rot: float = dir.angle() if (kind == "bacteria" or kind == "sprinter" or kind == "splitter" or kind == "phage") else 0.0
+	var etex: Texture2D = r._enemy_sheet_tex(kind)
+	if etex != null:
+		var fn: int = Data.UI_THEME.sheet_frame_count(etex)
+		draw_enemy_sprite_tex(d, etex, fn, float(etex.get_width()) / float(maxi(fn, 1)), float(etex.get_height()))
+	else:
+		r._set_local(draw_pos, rot, Vector2(appear, appear))
+		UnitFallback.draw_enemy_body(r, kind, radius, col, accent, t, alpha, dir, sprint_t, shield_ratio, enraged)
+		r._reset_local()
+
+
+func draw_enemy_top(d: Dictionary) -> void:
+	var radius: float = d["radius"]
+	var alpha: float = d["alpha"]
+	var t: float = d["t"]
+	var accent: Color = d["accent"]
+	var is_boss: bool = d["is_boss"]
+	var fa: float = d["fa"]
+	var draw_pos: Vector2 = d["draw_pos"]
+	var appear: float = d["appear"]
+	var slow: float = d["slow"]
+	var vuln_t: float = d["vuln_t"]
+	var poison_t: float = d["poison_t"]
+	var burn_t: float = d["burn_t"]
+	var ar: float = radius * appear
+	var rim_a: float = (0.20 + 0.09 * sin(t * 2.2) + 0.38 * fa) * alpha
+	b.ring(draw_pos, ar + 1.2, Color(accent.r, accent.g, accent.b, clampf(rim_a, 0.0, 0.86)), false)
+	if fa > 0.0:
+		b.disc(draw_pos, ar * 0.95, Color(1.0, 1.0, 1.0, 0.35 * fa * alpha))
+		b.ring(draw_pos, ar + 2.5 + 3.0 * fa, Color(1.0, 1.0, 1.0, 0.50 * fa * alpha), false)
+	if slow > 0.0:
+		var sa: float = clampf(slow / 0.25, 0.0, 1.0)
+		var sr: float = ar + 5.0 + 1.4 * sin(t * 6.0)
+		b.ring(draw_pos, sr, Color(0.55, 0.90, 1.0, 0.68 * sa), false)
+		for k2 in range(3):
+			var fang: float = t * 1.6 + float(k2) * TAU / 3.0
+			var fp: Vector2 = draw_pos + Vector2(cos(fang), sin(fang)) * sr
+			b.disc(fp, 2.2, Color(0.86, 0.97, 1.0, 0.80 * sa))
+	if vuln_t > 0.0:
+		var va: float = clampf(vuln_t / 0.3, 0.0, 1.0)
+		var vp: float = 0.65 + 0.35 * sin(t * 7.0)
+		var vcol := Color(1.0, 0.62, 0.86)
+		b.arc_tile(draw_pos, ar + 6.5, -t * 1.6 + 0.36, ATLAS_UV_ARC_TRI, Color(vcol.r, vcol.g, vcol.b, 0.85 * va))
+		for i in range(3):
+			var ma: float = t * 1.6 + float(i) * TAU / 3.0 + 0.5
+			b.disc(draw_pos + Vector2(cos(ma), sin(ma)) * (ar + 6.5), 1.9, Color(1.0, 0.88, 0.95, 0.9 * va * vp))
+	if poison_t > 0.0:
+		var pa: float = clampf(poison_t / 0.3, 0.0, 1.0)
+		var pcol := Color(0.62, 0.95, 0.35)
+		b.ring(draw_pos, ar + 4.0, Color(pcol.r, pcol.g, pcol.b, 0.28 * pa), false)
+		for i in range(2):
+			var ba: float = t * 2.2 + float(i) * PI
+			var bp: Vector2 = draw_pos + Vector2(cos(ba), sin(ba)) * (ar + 5.0) + Vector2(0.0, -2.5 * sin(t * 3.0 + float(i)))
+			b.disc(bp, 2.4, Color(pcol.r, pcol.g, pcol.b, 0.80 * pa))
+			b.disc(bp + Vector2(-0.7, -0.7), 0.9, Color(1.0, 1.0, 0.82, 0.85 * pa))
+	if burn_t > 0.0:
+		var bna: float = clampf(burn_t / 0.3, 0.0, 1.0)
+		b.disc(draw_pos, ar * 0.98, Color(1.0, 0.34, 0.12, 0.18 * bna))
+		for i in range(2):
+			var fxi: float = (float(i) - 0.5) * ar * 0.95 + sin(t * 9.0 + float(i) * 2.4) * 2.0
+			var fyi: float = -ar * (0.62 + 0.18 * float(i)) - 2.0 * sin(t * 11.0 + float(i) * 1.7)
+			var bpt: Vector2 = draw_pos + Vector2(fxi, fyi + ar * 0.34)
+			var tpt: Vector2 = draw_pos + Vector2(fxi + sin(t * 12.0 + float(i) * 2.3) * 2.4, fyi - ar * 0.64)
+			b.line(bpt, tpt, 4.4, Color(1.0, 0.46, 0.15, 0.80 * bna))
+			b.disc(bpt.lerp(tpt, 0.55), 2.4, Color(1.0, 0.86, 0.38, 0.94 * bna))
+			b.disc(tpt, 1.7, Color(1.0, 0.90, 0.52, 0.88 * bna))
+	var bvar: String = str(d.get("boss_variant", ""))
+	if is_boss and bvar != "":
+		var bcol_b: Color = d["col"]
+		var bacc_b: Color = d["accent"]
+		match bvar:
+			"aegis":
+				b.arc_tile(draw_pos, ar * 1.36, t * 0.85, ATLAS_UV_ARC_DUAL, Color(0.56, 0.92, 1.0, 0.62 * alpha))
+				b.arc_tile(draw_pos, ar * 1.46, -t * 0.65 + PI * 0.5, ATLAS_UV_ARC_DUAL, Color(0.34, 0.74, 1.0, 0.46 * alpha))
+				var n0: float = t * 1.1
+				for q in range(2):
+					var na: float = n0 + float(q) * PI
+					var np: Vector2 = draw_pos + Vector2(cos(na), sin(na)) * (ar * 1.36)
+					b.disc(np, 6.8, Color(0.56, 0.92, 1.0, 0.26 * alpha))
+					b.disc(np, 4.0, Color(0.72, 0.97, 1.0, 0.85 * alpha))
+					b.diamond(np, Vector2(cos(na + PI * 0.5), sin(na + PI * 0.5)), 5.2, 2.2, Color(0.90, 0.99, 1.0, 0.85 * alpha))
+			"brood":
+				var bpulse: float = 0.5 + 0.5 * sin(t * 3.4)
+				for q in range(4):
+					var sa_b: float = t * 1.25 + float(q) * TAU / 4.0
+					var sr_b: float = ar * (1.28 + 0.10 * bpulse) + 2.0 * sin(t * 4.2 + float(q) * 1.3)
+					var sp_b: Vector2 = draw_pos + Vector2(cos(sa_b), sin(sa_b)) * sr_b
+					var srad: float = 4.6 + 1.2 * bpulse
+					b.disc(sp_b, srad * 1.7, Color(bcol_b.r, bcol_b.g, bcol_b.b, 0.26 * alpha))
+					b.disc(sp_b, srad, Color(bacc_b.r, bacc_b.g, bacc_b.b, 0.88 * alpha))
+					b.disc(sp_b, srad * 0.42, Color(1.0, 1.0, 0.88, 0.90 * alpha))
+			"sky_lord":
+				var flap: float = sin(t * 4.2) * 0.22
+				for side_i in range(2):
+					var sgn: float = -1.0 if side_i == 0 else 1.0
+					var wbase: Vector2 = draw_pos + Vector2(sgn * ar * 0.92, -ar * 0.06)
+					for j in range(3):
+						var spread: float = (-0.58 + 0.46 * float(j)) + flap * (0.55 + 0.35 * float(j))
+						var wdir := Vector2(sgn * cos(spread), sin(spread))
+						var wlen: float = ar * (1.05 + 0.28 * float(j)) + 4.0 * sin(t * 5.0 + float(j) * 1.2)
+						b.diamond(wbase + wdir * (wlen * 0.52), wdir, wlen * 0.56, 3.4, Color(0.70, 0.46, 1.0, 0.52 * alpha))
+						b.diamond(wbase + wdir * (wlen * 0.48), wdir, wlen * 0.40, 1.9, Color(bacc_b.r, bacc_b.g, bacc_b.b, 0.85 * alpha))
+						b.line(wbase + wdir * (wlen * 0.18), wbase + wdir * wlen, 1.6, Color(0.90, 0.82, 1.0, 0.70 * alpha))
+						b.disc(wbase + wdir * wlen, 2.2, Color(0.84, 0.96, 1.0, 0.85 * alpha))
+			"apex":
+				b.ring(draw_pos, ar * 1.40, Color(0.96, 0.20, 0.34, 0.50 * alpha), false)
+				b.arc_tile(draw_pos, ar * 1.54, t * 0.95, ATLAS_UV_ARC_DUAL, Color(1.0, 0.78, 0.28, 0.72 * alpha))
+				b.arc_tile(draw_pos, ar * 1.54, -t * 1.15 + PI * 0.5, ATLAS_UV_ARC_DUAL, Color(0.98, 0.24, 0.36, 0.62 * alpha))
+				var st_rot: float = t * 0.7
+				for q in range(4):
+					var st_a: float = st_rot + float(q) * PI * 0.5
+					var st_dv := Vector2(cos(st_a), sin(st_a))
+					var st_p: Vector2 = draw_pos + st_dv * (ar * 1.62)
+					b.disc(st_p, 5.6, Color(1.0, 0.76, 0.26, 0.30 * alpha))
+					b.diamond(st_p, st_dv, 6.8, 2.2, Color(1.0, 0.86, 0.42, 0.92 * alpha))
+					b.disc(st_p, 1.9, Color(1.0, 0.98, 0.88, 0.92 * alpha))
+	var mkey: String = d["mkey"]
+	if mkey != "" and Data.MUTATIONS.has(mkey):
+		var md = Data.MUTATIONS.get(mkey, null)
+		if md is Dictionary:
+			var mc = md.get("color", Color(0.8, 0.9, 1.0))
+			if not (mc is Color):
+				mc = Color(0.8, 0.9, 1.0)
+			var pulse_m: float = 0.5 + 0.5 * sin(t * 3.2)
+			var ring_r: float = ar + 2.2 if not is_boss else ar * 1.20
+			var ring_a: float = (0.52 + 0.28 * pulse_m) * alpha
+			b.arc_tile(draw_pos, ring_r, t * 0.9, ATLAS_UV_ARC_DUAL, Color(mc.r, mc.g, mc.b, ring_a))
+
+
+func draw_enemy_bars(d: Dictionary) -> void:
+	draw_bars(d["pos"], float(d["radius"]), clampf(float(d["hp"]) / float(d["max_hp"]), 0.0, 1.0), float(d["shield_ratio"]), float(d["shield_max"]) > 0.0, bool(d["is_boss"]), float(d["alpha"]))
+
+
+func draw_enemy_name(d: Dictionary) -> void:
+	if not bool(d["is_boss"]) or r._font == null:
+		return
+	var pos: Vector2 = d["pos"]
+	var radius: float = d["radius"]
+	var alpha: float = d["alpha"]
+	var label: String = str(d.get("boss_name", "超级细菌"))
+	var bvar_n: String = str(d.get("boss_variant", ""))
+	var ncol := Color(1.0, 0.86, 0.52, alpha)
+	if bvar_n != "":
+		var acc_n: Color = d["accent"]
+		ncol = acc_n.lerp(Color(1.0, 1.0, 1.0), 0.45)
+		ncol.a = alpha
+	var fs: int = 13
+	var tw: float = r._font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+	var ty: float = pos.y - radius - 37.0
+	r.draw_string(r._font, Vector2(pos.x - tw * 0.5 + 1.2, ty + 1.4), label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.0, 0.0, 0.0, 0.75 * alpha))
+	r.draw_string(r._font, Vector2(pos.x - tw * 0.5, ty), label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, ncol)
+
+
+func batch_mutation_mark(pos: Vector2, ar: float, key: String, _t: float, alpha: float, is_boss: bool) -> void:
+	var md = Data.MUTATIONS.get(key, null)
+	if not (md is Dictionary):
+		return
+	var mc = md.get("color", Color(0.8, 0.9, 1.0))
+	if not (mc is Color):
+		mc = Color(0.8, 0.9, 1.0)
+	var icon: String = str(md.get("icon", "armor"))
+	var off_v: Vector2
+	var br: float
+	if is_boss:
+		off_v = Vector2(ar * 0.70, -ar * 0.72)
+		br = 7.6
+	else:
+		var o: float = ar * 0.74 + 1.5
+		off_v = Vector2(o, -o)
+		br = 5.8
+	var bp: Vector2 = pos + off_v
+	b.disc(bp, br + 1.8, Color(0.015, 0.03, 0.055, 0.90 * alpha))
+	b.ring(bp, br + 1.0, Color(mc.r, mc.g, mc.b, 0.96 * alpha), true)
+	var ic: Color = Color(mc.r, mc.g, mc.b, alpha)
+	var hl: Color = Color(1.0, 1.0, 1.0, 0.85 * alpha)
+	match icon:
+		"armor":
+			var hp := PackedVector2Array()
+			for i in range(6):
+				var a: float = float(i) * TAU / 6.0 - PI * 0.5
+				hp.append(bp + Vector2(cos(a), sin(a)) * br * 0.66)
+			b.poly(hp, Color(mc.r * 0.55, mc.g * 0.55, mc.b * 0.60, alpha * 0.95))
+			b.polyline(hp, 1.7, ic, true)
+			b.line(bp + Vector2(0.0, -br * 0.52), bp + Vector2(0.0, br * 0.52), 1.4, hl)
+		"insulated":
+			var q: float = br * 0.56
+			var sq := PackedVector2Array([
+				bp + Vector2(-q, -q), bp + Vector2(q, -q), bp + Vector2(q, q), bp + Vector2(-q, q),
+			])
+			b.polyline(sq, 1.7, ic, true)
+			var prevp: Vector2 = bp + Vector2(-q * 0.82, 0.0)
+			for i in range(1, 5):
+				var f: float = float(i) / 4.0
+				var curp: Vector2 = bp + Vector2(-q * 0.82 + f * q * 1.64, sin(f * TAU) * br * 0.20)
+				b.line(prevp, curp, 1.6, ic)
+				prevp = curp
+		"swift":
+			for k in range(2):
+				var ox: float = -br * 0.36 + float(k) * br * 0.42
+				var p0: Vector2 = bp + Vector2(ox - br * 0.20, -br * 0.46)
+				var p1: Vector2 = bp + Vector2(ox + br * 0.22, 0.0)
+				var p2: Vector2 = bp + Vector2(ox - br * 0.20, br * 0.46)
+				b.line(p0, p1, 2.0, ic)
+				b.line(p1, p2, 2.0, ic)
+		"frenzy":
+			var z0: Vector2 = bp + Vector2(br * 0.20, -br * 0.66)
+			var z1: Vector2 = bp + Vector2(-br * 0.34, br * 0.04)
+			var z2: Vector2 = bp + Vector2(br * 0.06, br * 0.04)
+			var z3: Vector2 = bp + Vector2(-br * 0.20, br * 0.68)
+			b.line(z0, z1, 2.0, ic)
+			b.line(z1, z2, 2.0, ic)
+			b.line(z2, z3, 2.0, ic)
+		"regen":
+			var l: float = br * 0.50
+			b.line(bp + Vector2(-l, 0.0), bp + Vector2(l, 0.0), 2.3, ic)
+			b.line(bp + Vector2(0.0, -l), bp + Vector2(0.0, l), 2.3, ic)
+			b.disc(bp + Vector2(br * 0.42, -br * 0.42), 1.3, hl)
+		"split":
+			b.disc(bp + Vector2(-br * 0.34, 0.0), br * 0.34, ic)
+			b.disc(bp + Vector2(br * 0.34, 0.0), br * 0.34, ic)
+			b.line(bp + Vector2(0.0, -br * 0.50), bp + Vector2(0.0, br * 0.50), 1.5, Color(0.015, 0.03, 0.055, 0.9 * alpha))
+		_:
+			b.disc(bp, br * 0.42, ic)
+
+
+func batch_frenzy_fx(pos: Vector2, ar: float, t: float, alpha: float, dir: Vector2, is_boss: bool) -> void:
+	var fp: float = 0.5 + 0.5 * sin(t * 11.0)
+	var red := Color(1.0, 0.24, 0.28)
+	b.disc(pos, ar * 1.45 + 3.2 * fp, Color(red.r, red.g, red.b, (0.10 + 0.11 * fp) * alpha))
+	var back: Vector2 = -dir if dir.length_squared() > 0.01 else Vector2.LEFT
+	for k in range(2):
+		var gp: Vector2 = pos + back * (ar * (0.48 + 0.34 * float(k)) + 2.5 * fp)
+		b.ring(gp, ar * (0.94 - 0.16 * float(k)), Color(red.r, red.g, red.b, (0.38 - 0.15 * float(k)) * alpha), true)
+	var n: int = 3 if not is_boss else 4
+	for i in range(n):
+		var ph: float = fposmod(t * 1.9 + float(i) * 0.37, 1.0)
+		var ang: float = -PI * 0.5 + (float(i) - float(n - 1) * 0.5) * 0.62 + sin(t * 5.0 + float(i)) * 0.22
+		var rr: float = ar * (0.92 + 0.35 * ph)
+		var sp: Vector2 = pos + Vector2(cos(ang), sin(ang)) * rr
+		b.disc(sp, (2.4 - 1.2 * ph) * (1.0 + (0.3 if is_boss else 0.0)), Color(1.0, 0.55, 0.38, (1.0 - ph * 0.7) * 0.88 * alpha))

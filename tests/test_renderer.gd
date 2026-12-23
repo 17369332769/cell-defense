@@ -2954,3 +2954,9 @@ func _v14b_checks() -> void:
 	var avg_lim_b: float = 9.5 if assets_ok_b else 18.0
 	_check(avg_chk <= avg_lim_b, "v14b overall avg frame ms <= %.1f: %s" % [avg_lim_b, str(avg_chk)])
 	_check(r._format_preview_stats({"valid": true, "delta_length": 3.2, "delta_bonus": 0.08}) == "路线 +3.2 格 · 击杀金币 +8%", "v14b preview format preserved")
+	# 回归：负半宽/半高（水平/垂直镜像翻转贴图，如骨髓禁区翻转骨头障碍）不得被 batch quad/quad_cs 静默跳过
+	var q_before: int = r._batch.quad_count
+	r._batch.quad(100.0, 100.0, -23.0, 23.0, 0.0, Rect2(0.0, 0.0, 1.0, 1.0), Color.WHITE)
+	r._batch.quad_cs(100.0, 100.0, -23.0, 23.0, 1.0, 0.0, Rect2(0.0, 0.0, 1.0, 1.0), Color.WHITE)
+	_check(r._batch.quad_count == q_before + 2, "batch quad/quad_cs accept negative extents for flipped sprites")
+	r._batch.begin()

@@ -4806,6 +4806,29 @@ func _test_18_v4_maze_route() -> void:
 	check(ek.reward == 10, "enemy.reward 仍存基础赏金 10")
 	check(_events_of("kill")[0].get("gold", -1) == 14 and _events_of("kill")[0].reward == 10, "kill 事件 gold=14、reward=10")
 
+	# 预览路线与真实落塔路线严格一致（含骨髓禁区等长最短路平手场景，不出现预览虚线与真实落塔路线不一致）
+	var gp = _new_game(2, true) # map 2 = marrow（骨髓禁区）
+	gp.gold = 10000
+	var base_route: Array = gp.route.duplicate()
+	var far_cell := Vector2i(1, 9) # 远离路径且非障碍格
+	var pv_far: Array = gp.preview_route_path(far_cell, false)
+	check(pv_far == base_route, "marrow 悬停无关空位 (1,9)：preview_route_path 与当前真实 route 完全一致（不跳变）")
+	check(gp.try_place_tower(Data.cell_center(far_cell), "neutrophil"), "marrow (1,9) 落塔成功")
+	check(gp.route == pv_far, "marrow (1,9) 落塔后真实 route == preview_route_path")
+	var corner_cell := Vector2i(6, 6) # 紧贴路径斜角：无论是否等长微调，预览必须与真实落塔 100% 一致
+	var pv_corner: Array = gp.preview_route_path(corner_cell, false)
+	check(gp.try_place_tower(Data.cell_center(corner_cell), "neutrophil"), "marrow (6,6) 落塔成功")
+	check(gp.route == pv_corner, "marrow (6,6) 落塔后真实 route == preview_route_path")
+	var on_cell: Vector2i = gp.route[mini(6, gp.route.size() - 2)]
+	var pv_on: Array = gp.preview_route_path(on_cell, false)
+	check(pv_on.size() >= 2 and not pv_on.has(on_cell), "marrow 悬停路径格：preview_route_path 合法绕开该格")
+	check(gp.try_place_tower(Data.cell_center(on_cell), "neutrophil"), "marrow 路径格落塔成功")
+	check(gp.route == pv_on, "marrow 路径格落塔后真实 route == preview_route_path")
+	var pv_rm: Array = gp.preview_route_path(on_cell, true)
+	var tw_rm: Dictionary = gp.towers[gp.towers.size() - 1]
+	gp.sell_tower(tw_rm)
+	check(gp.route == pv_rm, "marrow 拆塔后真实 route == preview_route_path(remove=true)")
+
 
 func _test_19_v4_settlement() -> void:
 	_clear_logs()
