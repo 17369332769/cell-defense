@@ -215,7 +215,7 @@ func quad0(cx: float, cy: float, hx: float, hy: float, u0: float, v0: float, u1:
 
 
 func quad(cx: float, cy: float, hx: float, hy: float, rot: float, uv: Rect2, col: Color) -> void:
-	if col.a <= 0.002 or hx <= 0.01 or hy <= 0.01:
+	if col.a <= 0.002 or absf(hx) <= 0.01 or absf(hy) <= 0.01:
 		return
 	if rot == 0.0:
 		quad0(cx, cy, hx, hy, uv.position.x, uv.position.y, uv.end.x, uv.end.y, col)
@@ -251,7 +251,7 @@ func quad(cx: float, cy: float, hx: float, hy: float, rot: float, uv: Rect2, col
 
 
 func quad_cs(cx: float, cy: float, hx: float, hy: float, c: float, s: float, uv: Rect2, col: Color) -> void:
-	if col.a <= 0.002 or hx <= 0.01 or hy <= 0.01:
+	if col.a <= 0.002 or absf(hx) <= 0.01 or absf(hy) <= 0.01:
 		return
 	if quad_n >= cap_quads:
 		reserve(1)
