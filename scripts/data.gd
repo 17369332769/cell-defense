@@ -514,6 +514,108 @@ const ENEMIES := {
 	},
 }
 
+# ── v14b：20 波 4 档 Boss 变体（第 6 / 12 / 16 / 20 波，无尽 24/28/32/36… 循环）──
+# 每档变体覆写外观配色、召唤编组、狂暴阈值/倍率，并附带专属机制（护盾再生脉冲 / 亡语裂解孢子）。
+const BOSS_VARIANT_ORDER: Array[String] = ["aegis", "brood", "sky_lord", "apex"]
+const BOSS_VARIANTS := {
+	"aegis": {
+		"key": "aegis",
+		"tier": 1,
+		"name": "重盾超级细菌",
+		"subtitle": "半血触发护盾再生脉冲，召唤重甲援军",
+		"counter": "留高频/破盾火力，半血补盾时持续集火",
+		"color": Color(1.0, 0.24, 0.42, 1.0),
+		"accent": Color(0.38, 0.90, 1.0, 1.0),
+		"tint": Color(1.02, 0.96, 1.08, 1.0),
+		"hp_mult": 1.00,
+		"speed_mult": 1.00,
+		"shield_mult": 1.15,
+		"summon": [
+			{"threshold": 0.66, "kind": "bacteria", "count": 2},
+			{"threshold": 0.33, "kind": "spore", "count": 4},
+		],
+		"shield_pulse": {"threshold": 0.50, "ratio": 0.55},
+		"enrage_threshold": 0.30,
+		"enrage_mult": 1.45,
+	},
+	"brood": {
+		"key": "brood",
+		"tier": 2,
+		"name": "增殖母体",
+		"subtitle": "召唤分裂菌群，击破时爆裂释放孢子潮",
+		"counter": "提前配 NK 扇形或浆细胞扩散防分裂与亡语",
+		"color": Color(0.24, 0.90, 0.56, 1.0),
+		"accent": Color(0.78, 1.0, 0.40, 1.0),
+		"tint": Color(0.72, 1.18, 0.78, 1.0),
+		"hp_mult": 1.05,
+		"speed_mult": 0.96,
+		"shield_mult": 0.90,
+		"summon": [
+			{"threshold": 0.66, "kind": "splitter", "count": 2},
+			{"threshold": 0.33, "kind": "spore", "count": 5},
+		],
+		"death_burst": {"kind": "spore", "count": 4},
+		"enrage_threshold": 0.30,
+		"enrage_mult": 1.45,
+	},
+	"sky_lord": {
+		"key": "sky_lord",
+		"tier": 3,
+		"name": "空袭噬菌王",
+		"subtitle": "高速突进并召唤空中护卫，35% 血疾风狂暴",
+		"counter": "备好对空塔（杀伤T/浆细胞切「对空」）拦截飞行护卫",
+		"color": Color(0.68, 0.36, 1.0, 1.0),
+		"accent": Color(0.52, 0.92, 1.0, 1.0),
+		"tint": Color(0.88, 0.74, 1.24, 1.0),
+		"hp_mult": 1.05,
+		"speed_mult": 1.15,
+		"shield_mult": 1.05,
+		"summon": [
+			{"threshold": 0.66, "kind": "phage", "count": 2},
+			{"threshold": 0.33, "kind": "aerosol", "count": 5},
+		],
+		"enrage_threshold": 0.35,
+		"enrage_mult": 1.55,
+	},
+	"apex": {
+		"key": "apex",
+		"tier": 4,
+		"name": "终极耐药体",
+		"subtitle": "重盾脉冲 + 精英空地混编护卫 + 35% 终极狂暴",
+		"counter": "满配光环 + 虚弱破防 + 杀伤T处决/穿刺集火斩杀",
+		"color": Color(1.0, 0.18, 0.38, 1.0),
+		"accent": Color(1.0, 0.84, 0.28, 1.0),
+		"tint": Color(1.16, 0.94, 0.72, 1.0),
+		"hp_mult": 1.15,
+		"speed_mult": 1.05,
+		"shield_mult": 1.35,
+		"summon": [
+			{"threshold": 0.66, "kind": "shield", "count": 2},
+			{"threshold": 0.33, "kind": "phage", "count": 2},
+		],
+		"shield_pulse": {"threshold": 0.50, "ratio": 0.50},
+		"enrage_threshold": 0.35,
+		"enrage_mult": 1.60,
+	},
+}
+
+static func boss_variant_def(key: String) -> Dictionary:
+	return BOSS_VARIANTS.get(key, {})
+
+# 按波次号（1 基）返回该波首领变体定义：W1..6 aegis / W7..12 brood / W13..16 sky_lord / W17..20 apex；
+# 无尽 21+ 波每 4 波（W24/28/32/36…）按 4 档顺次循环。
+static func boss_variant_for_wave(wave_number: int) -> Dictionary:
+	if wave_number <= 6:
+		return BOSS_VARIANTS["aegis"]
+	if wave_number <= 12:
+		return BOSS_VARIANTS["brood"]
+	if wave_number <= 16:
+		return BOSS_VARIANTS["sky_lord"]
+	if wave_number <= 20:
+		return BOSS_VARIANTS["apex"]
+	var idx: int = int((wave_number - 21) / 4) % BOSS_VARIANT_ORDER.size()
+	return BOSS_VARIANTS[BOSS_VARIANT_ORDER[idx]]
+
 # ── 波次 ──────────────────────────────────────────────
 # groups: 每组按顺序刷怪。count 数量、interval 每只间隔秒、gap 组末尾额外停顿。
 # hp_scale 乘到该波所有敌人基础血量上（再乘地图 hp_mult 与难度 hp_mult）；速度按 ENEMY_SPEED_PER_WAVE 成长。

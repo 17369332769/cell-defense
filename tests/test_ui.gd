@@ -414,8 +414,10 @@ func _run() -> void:
 	await _test_v9_evo_and_banner()
 	await _test_v10_layout_no_overflow()
 	await _test_v11_declutter()
+	await _test_v14b_boss_variants()
+	await _test_v14c_showcase_button()
 
-	print("=== test_ui v11 结束：PASS=%d FAIL=%d ===" % [_pass_count, _fail_count])
+	print("=== test_ui v14c 结束：PASS=%d FAIL=%d ===" % [_pass_count, _fail_count])
 	root.remove_child(_ui)
 	_ui.queue_free()
 	if FileAccess.file_exists(tut_path):
@@ -4662,4 +4664,284 @@ func _test_v11_declutter() -> void:
 	_ui.selected_tower = {}
 	_ui.selected_build_type = "neutrophil"
 	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(2)
+
+
+func _test_v14b_boss_variants() -> void:
+	print("-- v14b：20 波 4 档 Boss 变体预告与首领警告横幅 --")
+	_ui.tutorial_done = true
+	_ui.tutorial_active = false
+	_ui.tutorial_step = 0
+	_ui.fake_mouse = Vector2(-1, -1)
+	_ui.codex_open = false
+	_ui._boss_warn_t = 0.0
+	_ui._boss_warn_variant = ""
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.mode = "normal"
+	_mock.gold = 999
+	_mock.health = Data.MAX_HEALTH
+	_mock.wave = 0
+	_mock.ready_timer = 4.0
+	_mock.towers.clear()
+	_mock.enemies.clear()
+	_ui.selected_tower = {}
+	_mock.result = {}
+	_eq(Data.TOTAL_WAVES, 20, "v14b: 普通模式总波数 20")
+	_eq(Data.BOSS_VARIANT_ORDER, ["aegis", "brood", "sky_lord", "apex"], "v14b: 4 档 Boss 变体顺序")
+
+	# 1) 普通模式 W6 / W12 / W16 / W20 预告：变体 key、warning_text、变体名/颜色、布局不溢出
+	var expect_keys: Dictionary = {6: "aegis", 12: "brood", 16: "sky_lord", 20: "apex"}
+	for wn in [6, 12, 16, 20]:
+		_mock.state = "ready"
+		_mock.wave = wn - 1
+		var pv: Dictionary = _ui._next_wave_preview()
+		_eq(int(pv["wave"]), wn, "v14b: wave=%d 时预告第 %d 波" % [wn - 1, wn])
+		_eq(bool(pv["has_boss"]), true, "v14b: 第 %d 波含首领" % wn)
+		var bv_raw = pv.get("boss_variant", null)
+		_check(bv_raw is Dictionary and not (bv_raw as Dictionary).is_empty(), "v14b: 第 %d 波返回 boss_variant 字典" % wn)
+		var bv: Dictionary = bv_raw if bv_raw is Dictionary else {}
+		var ekey: String = str(expect_keys[wn])
+		var bdef: Dictionary = Data.boss_variant_def(ekey)
+		_eq(str(bv.get("key", "")), ekey, "v14b: 第 %d 波 boss_variant.key == %s" % [wn, ekey])
+		_eq(str(bv.get("name", "")), str(bdef.get("name", "")), "v14b: 第 %d 波 boss_variant.name == %s" % [wn, str(bdef.get("name", ""))])
+		var bname: String = str(bdef.get("name", ""))
+		var wtxt: String = str(pv.get("warning_text", ""))
+		_check(wtxt.find(bname) >= 0, "v14b: 第 %d 波警告文案含变体名「%s」" % [wn, bname])
+		_check(wtxt.find("首领") >= 0, "v14b: 第 %d 波警告文案含「首领」" % wn)
+		if wn == 20:
+			_check(wtxt.find("最终波") >= 0, "v14b: 第 20 波最终波警告含「最终波」")
+			_eq(wtxt, "最终波 · 首领「%s」来袭！" % bname, "v14b: 第 20 波最终波警告文案")
+			_eq(bool(pv.get("is_final", false)), true, "v14b: 第 20 波 is_final")
+		else:
+			_check(wtxt.find("最终波") < 0, "v14b: 第 %d 波非最终波不含「最终波」" % wn)
+			_eq(wtxt, "首领波 · 「%s」来袭！" % bname, "v14b: 第 %d 波首领波警告文案（含变体名）" % wn)
+			_eq(bool(pv.get("is_final", true)), false, "v14b: 第 %d 波 is_final=false" % wn)
+		# 敌人构成行：Boss 条目显示变体名 + 变体主色，宽度 ≤ 492
+		var segs: Array = _banner_test_segs(wn)
+		var boss_seg: Dictionary = {}
+		for sg in segs:
+			if bool(sg.get("boss", false)):
+				boss_seg = sg
+		_check(not boss_seg.is_empty(), "v14b: 第 %d 波构成行含 Boss 条目" % wn)
+		# 按绘制逻辑套用变体名 / 变体主色
+		boss_seg["text"] = "%s ×1" % bname
+		boss_seg["color"] = bdef.get("color", Color(1, 1, 1, 1))
+		var lay: Dictionary = _ui.banner_enemy_layout(segs)
+		_check(float(lay["total_w"]) <= 492.0, "v14b: 第 %d 波变体名构成行总宽 %.1f ≤ 492" % [wn, float(lay["total_w"])])
+		_check(float(lay["total_w"]) + 28.0 <= 520.0, "v14b: 第 %d 波构成行不溢出 520 宽横幅" % wn)
+		_check(int(lay["n_show"]) >= 1 and int(lay["n_show"]) <= segs.size(), "v14b: 第 %d 波展示条目数合法" % wn)
+		# 横幅实际渲染 3 帧无报错
+		await _wait_frames(3)
+		_check(_ui.ready_banner_visible(), "v14b: 第 %d 波预告横幅可见且绘制无报错" % wn)
+		var br: Rect2 = _ui.ready_banner_rect()
+		_check(br.end.y < Data.FIELD_BOTTOM, "v14b: 第 %d 波横幅在战场可视区内" % wn)
+
+	# 非 Boss 波：boss_variant 为空字典，无警告文案
+	for wn in [1, 4, 11]:
+		_mock.wave = wn - 1
+		var pvn: Dictionary = _ui._next_wave_preview()
+		_eq(bool(pvn["has_boss"]), false, "v14b: 第 %d 波非 Boss 波" % wn)
+		var bvn = pvn.get("boss_variant", "missing")
+		_check(bvn is Dictionary and (bvn as Dictionary).is_empty(), "v14b: 第 %d 波 boss_variant 为空字典" % wn)
+		_eq(str(pvn.get("warning_text", "x")), "", "v14b: 第 %d 波无首领警告文案" % wn)
+	await _wait_frames(2)
+
+	# 2) on_event("boss_spawn", {variant})：记录变体并渲染 4 档警告横幅各 3 帧
+	_mock.state = "fighting"
+	_mock.paused = false
+	_mock.wave = 5
+	for vkey in Data.BOSS_VARIANT_ORDER:
+		var vdef: Dictionary = Data.boss_variant_def(vkey)
+		_ui._boss_warn_t = 0.0
+		_ui._boss_warn_variant = ""
+		_ui.on_event("boss_spawn", {"pos": Vector2(100, 100), "id": 1, "variant": vkey, "name": str(vdef.get("name", ""))})
+		_eq(_ui._boss_warn_t, 2.6, "v14b: boss_spawn(%s) → 警告计时 2.6s" % vkey)
+		_eq(_ui._boss_warn_variant, vkey, "v14b: boss_spawn(%s) 记录 _boss_warn_variant" % vkey)
+		# 标题与副标题自适应宽度校验（BOSS_WARN_RECT 内不溢出）
+		var title_txt: String = "%s来袭！" % str(vdef.get("name", ""))
+		var tf: Array = _ui._fit_text(title_txt, 25, UIScript.BOSS_WARN_RECT.size.x - 26.0 - 10.0 - 44.0)
+		_check(_ui._text_w(str(tf[0]), int(tf[1])) <= UIScript.BOSS_WARN_RECT.size.x - 26.0 - 10.0 - 44.0, "v14b: %s 警告标题不溢出横幅" % vkey)
+		var sf: Array = _ui._fit_text(str(vdef.get("subtitle", "")), 12, UIScript.BOSS_WARN_RECT.size.x - 40.0)
+		_check(_ui._text_w(str(sf[0]), int(sf[1])) <= UIScript.BOSS_WARN_RECT.size.x - 40.0, "v14b: %s 警告副标题不溢出横幅" % vkey)
+		await _wait_frames(3)
+		_check(_ui._boss_warn_t > 0.0 and _ui._boss_warn_t <= 2.6, "v14b: %s 警告横幅渲染 3 帧无报错" % vkey)
+		_eq(_ui._boss_warn_variant, vkey, "v14b: %s 渲染期间变体保持" % vkey)
+
+	# 3) 缺省 boss_spawn（不带 variant）：wave=0 保持空变体（回退默认「超级细菌」）；wave>0 按波次推导
+	_ui._boss_warn_t = 0.0
+	_ui._boss_warn_variant = ""
+	_mock.wave = 0
+	_ui.on_event("boss_spawn", {"kind": "boss", "wave": 6})
+	_eq(_ui._boss_warn_t, 2.6, "v14b: 缺省 boss_spawn 仍启动警告计时")
+	_eq(_ui._boss_warn_variant, "", "v14b: wave=0 缺省 boss_spawn 变体为空（回退默认标题）")
+	await _wait_frames(3)
+	_check(_ui._boss_warn_t > 0.0, "v14b: 缺省变体警告横幅绘制无报错")
+	_ui._boss_warn_t = 0.0
+	_ui._boss_warn_variant = ""
+	_mock.wave = 11
+	_ui.on_event("boss_spawn", {"kind": "boss"})
+	_eq(_ui._boss_warn_variant, "brood", "v14b: wave=11 缺省 boss_spawn 按波次推导变体 brood")
+	await _wait_frames(3)
+	_mock.wave = 19
+	_ui._boss_warn_t = 0.0
+	_ui._boss_warn_variant = ""
+	_ui.on_event("boss_spawn", {})
+	_eq(_ui._boss_warn_variant, "apex", "v14b: wave=19 缺省 boss_spawn 推导变体 apex")
+	await _wait_frames(2)
+
+	# 4) restart / request_restart / back_to_menu / 离开战斗 清空 _boss_warn_variant
+	_ui.on_event("restart", {})
+	_eq(_ui._boss_warn_t, 0.0, "v14b: restart 事件清零警告计时")
+	_eq(_ui._boss_warn_variant, "", "v14b: restart 事件清空 _boss_warn_variant")
+	_ui.on_event("boss_spawn", {"variant": "sky_lord"})
+	_eq(_ui._boss_warn_variant, "sky_lord", "v14b: 重触发 boss_spawn 记录 sky_lord")
+	_ui.request_restart()
+	_eq(_ui._boss_warn_t, 0.0, "v14b: request_restart 清零警告计时")
+	_eq(_ui._boss_warn_variant, "", "v14b: request_restart 清空 _boss_warn_variant")
+	_mock.state = "fighting"
+	_ui.on_event("boss_spawn", {"variant": "brood"})
+	_ui._back_to_menu()
+	_eq(_ui._boss_warn_variant, "", "v14b: _back_to_menu 清空 _boss_warn_variant")
+	_mock.state = "menu"
+	_mock.paused = false
+	await _wait_frames(2)
+	# 开始游戏后变体为空
+	_check(_ui.handle_click(_ui.menu_start_rect().get_center()), "v14b: 菜单点击开始防御")
+	_eq(_mock.state, "ready", "v14b: 开始后进入 ready")
+	_eq(_ui._boss_warn_variant, "", "v14b: 开始游戏后 _boss_warn_variant 为空")
+	# 状态离开 ready/fighting 自动清理
+	_mock.state = "fighting"
+	_ui.on_event("boss_spawn", {"variant": "apex"})
+	_eq(_ui._boss_warn_variant, "apex", "v14b: fighting 下记录 apex")
+	_mock.state = "lost"
+	await _wait_frames(2)
+	_eq(_ui._boss_warn_t, 0.0, "v14b: 离开战斗后警告计时清零")
+	_eq(_ui._boss_warn_variant, "", "v14b: 离开战斗后 _boss_warn_variant 清空")
+	# 旧游戏 null 安全
+	var ui_null = UIScript.new()
+	ui_null.on_event("boss_spawn", {"kind": "boss"})
+	_eq(ui_null._boss_warn_t, 2.6, "v14b: game==null boss_spawn 安全")
+	_eq(ui_null._boss_warn_variant, "", "v14b: game==null 无变体时为空")
+	ui_null.on_event("restart", {})
+	_eq(ui_null._boss_warn_variant, "", "v14b: game==null restart 清空变体")
+	ui_null.free()
+
+	# 恢复初始态
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.mode = "normal"
+	_mock.wave = 0
+	_mock.gold = 150
+	_mock.health = Data.MAX_HEALTH
+	_mock.towers.clear()
+	_mock.enemies.clear()
+	_ui.selected_tower = {}
+	_ui.selected_build_type = "neutrophil"
+	_ui._boss_warn_t = 0.0
+	_ui._boss_warn_variant = ""
+	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(2)
+
+
+func _test_v14c_showcase_button() -> void:
+	print("-- v14c：标题页「演武场 [G]」入口按钮 --")
+	_ui.tutorial_done = true
+	_ui.tutorial_active = false
+	_ui.tutorial_step = 0
+	_ui.fake_mouse = Vector2(-1, -1)
+	_ui.codex_open = false
+	_ui._press_id = ""
+	_ui._press_t = 0.0
+	_check(_ui.has_signal("showcase_requested"), "v14c: 新增 showcase_requested 信号")
+	var ui_sig = UIScript.new()
+	_check(ui_sig.has_signal("showcase_requested"), "v14c: 脚本级声明 showcase_requested 信号")
+	ui_sig.free()
+	_eq(_ui.MENU_HOTKEY_HINT, "左键放塔 · 1-6 选塔 · 空格 召唤 · F 倍速 · P 暂停 · H 免疫手册", "v14c: MENU_HOTKEY_HINT 原文保持不变")
+
+	# 非 menu 状态：返回空矩形
+	_mock.state = "ready"
+	_mock.paused = false
+	await _wait_frames(2)
+	_eq(_ui.showcase_button_rect(), Rect2(), "v14c: ready 状态 showcase_button_rect 为空")
+	_check(_ui.hover_at(Vector2(916, 35)) != "showcase_btn", "v14c: ready 状态原按钮位置不返回 showcase_btn")
+	_mock.state = "fighting"
+	_eq(_ui.showcase_button_rect(), Rect2(), "v14c: fighting 状态 showcase_button_rect 为空")
+	_mock.state = "won"
+	_eq(_ui.showcase_button_rect(), Rect2(), "v14c: won 状态 showcase_button_rect 为空")
+	_mock.state = "ready"
+	_mock.paused = true
+	_eq(_ui.showcase_button_rect(), Rect2(), "v14c: paused 状态 showcase_button_rect 为空")
+	_mock.paused = false
+	var ui_null = UIScript.new()
+	_eq(ui_null.showcase_button_rect(), Rect2(), "v14c: game==null 时 showcase_button_rect 为空")
+	ui_null.free()
+
+	# menu 状态：几何 / 悬停 / 点击 / 信号 / 渲染
+	_mock.state = "menu"
+	_mock.paused = false
+	_mock.towers.clear()
+	_ui.selected_tower = {}
+	_ui.codex_open = false
+	_ui._press_id = ""
+	_ui._press_t = 0.0
+	_mock.sfx.clear()
+	_mock.calls.clear()
+	await _wait_frames(2)
+	var srect: Rect2 = _ui.showcase_button_rect()
+	var crect: Rect2 = _ui.codex_button_rect()
+	_eq(srect, Rect2(848, 18, 136, 34), "v14c: menu 状态 showcase_button_rect == (848,18,136,34)")
+	_eq(crect, Rect2(996, 18, 136, 34), "v14c: codex_button_rect 坐标不变 (996,18,136,34)")
+	_check(not srect.intersects(crect), "v14c: 演武场按钮与免疫手册按钮不重叠")
+	_eq(crect.position.x - srect.end.x, 12.0, "v14c: 演武场按钮紧靠手册按钮左侧 12px")
+	_check(srect.position.x >= 0.0 and srect.end.x <= 1152.0 and srect.position.y >= 0.0, "v14c: 演武场按钮在屏幕内")
+	_check(not srect.intersects(_ui.menu_start_rect()), "v14c: 演武场按钮不与开始按钮重叠")
+	for mi in range(Data.MAPS.size()):
+		_check(not srect.intersects(_ui.map_card_rect(mi)), "v14c: 演武场按钮不与地图卡 %d 重叠" % mi)
+	_eq(_ui.hover_at(srect.get_center()), "showcase_btn", "v14c: hover_at(演武场按钮) == showcase_btn")
+	_eq(_ui.hover_at(crect.get_center()), "codex_btn", "v14c: hover_at(手册按钮) 仍为 codex_btn")
+	_eq(_ui.hover_at(Vector2(srect.position.x - 4.0, srect.get_center().y)), "", "v14c: 按钮左侧间隙 hover 为空")
+
+	var show_events: Array = []
+	var cb_show := func() -> void: show_events.append(1)
+	_ui.showcase_requested.connect(cb_show)
+	_mock.sfx.clear()
+	_mock.calls.clear()
+	_check(_ui.handle_click(srect.get_center()), "v14c: 点击演武场按钮返回 true")
+	_eq(show_events.size(), 1, "v14c: 点击演武场发出 showcase_requested 信号")
+	_eq(_mock.sfx, ["select"], "v14c: 点击演武场发 select 音效")
+	_eq(_ui._press_id, "showcase_btn", "v14c: 点击触发按下反馈 showcase_btn")
+	_eq(_mock.state, "menu", "v14c: 点击演武场保持标题页状态")
+	_eq(_mock.calls.size(), 0, "v14c: 点击演武场不调用 game 方法")
+	# 再次点击仍触发
+	_check(_ui.handle_click(srect.get_center()), "v14c: 再次点击演武场返回 true")
+	_eq(show_events.size(), 2, "v14c: 再次点击再次发信号")
+	# 点手册按钮不会误发演武场信号
+	_check(_ui.handle_click(crect.get_center()), "v14c: 点击手册按钮返回 true")
+	_eq(show_events.size(), 2, "v14c: 点手册按钮不触发 showcase_requested")
+	_eq(_ui.is_codex_open(), true, "v14c: 手册按钮仍正常打开手册")
+	_ui.close_codex()
+	_ui.showcase_requested.disconnect(cb_show)
+
+	# 悬停多帧渲染（含按下态与普通态）无报错
+	_ui._press_id = ""
+	_ui._press_t = 0.0
+	_ui.fake_mouse = srect.get_center()
+	await _wait_frames(3)
+	_eq(_ui._hover_id, "showcase_btn", "v14c: _process 后 _hover_id == showcase_btn")
+	_check(_ui._cursor_pointing, "v14c: 悬停演武场按钮时鼠标指针为手型")
+	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(2)
+	_eq(_ui._hover_id, "", "v14c: 离开按钮后悬停清空")
+	# 菜单非悬停渲染
+	await _wait_frames(2)
+
+	# 恢复初始态
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.sfx.clear()
+	_mock.calls.clear()
+	_ui.fake_mouse = Vector2(-1, -1)
+	_ui._press_id = ""
+	_ui._press_t = 0.0
 	await _wait_frames(2)

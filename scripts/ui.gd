@@ -12,6 +12,8 @@ signal mute_requested
 ## v7：暂停页分轨音量滑条；main.gd 分别接到 audio.set_music_volume / set_sfx_volume。
 signal music_volume_changed(value: float)
 signal sfx_volume_changed(value: float)
+## v14c：标题页「演武场」入口点击时发出；main.gd 接到 showcase.open()（UI 不直接依赖 showcase.gd）。
+signal showcase_requested
 
 # ── 布局常量（绘制与点击命中共用同一套，避免错位）──────
 const CARD_SIZE := Vector2(168, 72)
@@ -65,6 +67,7 @@ var _mouse_pos: Vector2 = Vector2.ZERO
 var _hover_id: String = ""
 var _cursor_pointing: bool = false
 var _boss_warn_t: float = 0.0                    # Boss 警告横幅剩余显示时间（秒）
+var _boss_warn_variant: String = ""              # v14b：当前警告横幅的 Boss 变体 key（"" = 旧版默认超级细菌）
 var _cur_alpha: float = 1.0                      # 面板入场淡入用的当前绘制透明度
 var _panel_flags: Dictionary = {"selected": false, "pause": false, "result": false, "tutorial": false}
 var _panel_anim_t: Dictionary = {"selected": 0.0, "pause": 0.0, "result": 0.0, "tutorial": 0.0}
@@ -266,6 +269,7 @@ func request_restart() -> void:
 	selected_tower = {}
 	selected_build_type = "neutrophil"
 	_boss_warn_t = 0.0
+	_boss_warn_variant = ""
 	codex_open = false
 	result_tab = "waves"
 	_pause_drag = ""
@@ -273,12 +277,19 @@ func request_restart() -> void:
 	game.emit_sfx("click")
 
 
-## main 把 game.event 转发到这里：boss_spawn 触发警告横幅，restart 清掉残留计时，其余安全忽略。
+## main 把 game.event 转发到这里：boss_spawn 触发警告横幅（v14b 记录变体 key），restart 清掉残留状态，其余安全忽略。
 func on_event(kind: String, data: Dictionary) -> void:
 	if kind == "boss_spawn":
 		_boss_warn_t = BOSS_WARN_DURATION
+		_boss_warn_variant = str(data.get("variant", ""))
+		# 兼容旧事件不带 variant：按当前波次推导（仅当 game 存在且波次 > 0）
+		if _boss_warn_variant == "" and game != null:
+			var cur_wave: int = int(_game_get("wave", 0))
+			if cur_wave > 0:
+				_boss_warn_variant = str(Data.boss_variant_for_wave(cur_wave).get("key", ""))
 	elif kind == "restart":
 		_boss_warn_t = 0.0
+		_boss_warn_variant = ""
 		codex_open = false
 		result_tab = "waves"
 		_pause_drag = ""
@@ -323,6 +334,11 @@ func handle_click(pos: Vector2) -> bool:
 				_flash_press("mode_%d" % i)
 				_sfx("select")
 				return true
+		if showcase_button_rect().has_point(pos):
+			_flash_press("showcase_btn")
+			_sfx("select")
+			showcase_requested.emit()
+			return true
 		if codex_button_rect().has_point(pos):
 			_flash_press("codex_btn")
 			open_codex()
@@ -331,6 +347,7 @@ func handle_click(pos: Vector2) -> bool:
 			selected_tower = {}
 			selected_build_type = "neutrophil"
 			_boss_warn_t = 0.0
+			_boss_warn_variant = ""
 			codex_open = false
 			result_tab = "waves"
 			_flash_press("start")
@@ -597,6 +614,13 @@ func toggle_codex() -> void:
 		open_codex()
 
 
+## v14c：演武场入口按钮 —— 仅标题页显示，紧靠免疫手册按钮左侧 12px（不改动 codex_button_rect）
+func showcase_button_rect() -> Rect2:
+	if game != null and str(game.state) == "menu":
+		return Rect2(848, 18, 136, 34)
+	return Rect2()
+
+
 ## 手册入口按钮：标题页右上角；暂停时在暂停面板顶部右上角（不遮标题/按钮）
 func codex_button_rect() -> Rect2:
 	if game == null:
@@ -860,6 +884,7 @@ func _back_to_menu() -> void:
 	selected_tower = {}
 	selected_build_type = "neutrophil"
 	_boss_warn_t = 0.0
+	_boss_warn_variant = ""
 	codex_open = false
 	result_tab = "waves"
 	_pause_drag = ""
@@ -897,6 +922,7 @@ func _process(delta: float) -> void:
 	if state != "ready" and state != "fighting":
 		selected_tower = {}
 		_boss_warn_t = 0.0
+		_boss_warn_variant = ""
 	elif not selected_tower.is_empty():
 		# 只认引用身份：被卖掉 / 重开后的旧引用要清掉
 		var alive: bool = false
@@ -1082,6 +1108,8 @@ func hover_at(pos: Vector2) -> String:
 		for i in range(Data.MODES.size()):
 			if mode_rect(i).has_point(pos):
 				return "mode_%d" % i
+		if showcase_button_rect().has_point(pos):
+			return "showcase_btn"
 		if codex_button_rect().has_point(pos):
 			return "codex_btn"
 		return "start" if MENU_START_RECT.has_point(pos) else ""
@@ -1642,11 +1670,17 @@ func _next_wave_preview() -> Dictionary:
 		if bool(Data.ENEMIES.get(kind, {}).get("is_boss", false)) or kind == "boss":
 			has_boss = true
 	var is_final: bool = _current_mode() == "normal" and next_n == Data.TOTAL_WAVES
+	# v14b：首领波按波次取 4 档 Boss 变体（非 Boss 波为空字典）
+	var boss_variant: Dictionary = Data.boss_variant_for_wave(next_n) if has_boss else {}
+	var boss_variant_name: String = str(boss_variant.get("name", "超级细菌"))
 	var warn_text: String = ""
 	if is_final:
-		warn_text = "最终波 · 首领来袭！" if has_boss else "最终波 · 最后一战！"
+		if has_boss:
+			warn_text = "最终波 · 首领「%s」来袭！" % boss_variant_name
+		else:
+			warn_text = "最终波 · 最后一战！"
 	elif has_boss:
-		warn_text = "首领波 · 首领来袭！"
+		warn_text = "首领波 · 「%s」来袭！" % boss_variant_name
 	var mutation_label: String = ""
 	if mkey != "" and not minfo.is_empty():
 		var mname: String = str(minfo.get("name", mkey))
@@ -1666,6 +1700,7 @@ func _next_wave_preview() -> Dictionary:
 		"mutation_label": mutation_label,
 		"counter_text": counter_text,
 		"has_boss": has_boss,
+		"boss_variant": boss_variant,
 		"is_final": is_final,
 		"warning_text": warn_text,
 		"ability_line": _banner_ability_line(kinds),
@@ -3407,6 +3442,8 @@ func _draw_ready_banner() -> void:
 		counts[kind] = int(counts[kind]) + int(g.get("count", 0))
 	if not order.is_empty():
 		var segs: Array = []
+		var raw_bv = pv.get("boss_variant", {})
+		var bv: Dictionary = raw_bv if raw_bv is Dictionary else {}
 		for kind2 in order:
 			var edef: Dictionary = Data.ENEMIES.get(kind2, {})
 			var nm: String = str(edef.get("name", kind2))
@@ -3414,6 +3451,12 @@ func _draw_ready_banner() -> void:
 			var ecol: Color = edef.get("color", pal.text)
 			if is_boss:
 				ecol = pal.danger
+				# v14b：Boss 条目显示变体名并使用变体主色（仍纳入 banner_enemy_layout 自适应）
+				if not bv.is_empty():
+					nm = str(bv.get("name", nm))
+					var bvc = bv.get("color", null)
+					if bvc is Color:
+						ecol = bvc
 			segs.append({"kind": kind2, "text": "%s ×%d" % [nm, int(counts[kind2])], "color": ecol, "boss": is_boss})
 
 		# v9/v10：自适应布局（迷你 3D 头像替代纯色圆点）：正常 / 压缩间距 / 缩小字号；仍超宽则截断加省略号
@@ -3463,31 +3506,49 @@ func _draw_boss_warning() -> void:
 	if env <= 0.0:
 		return
 	var pulse: float = 0.5 + 0.5 * sin(_time * 8.0)
+	# v14b：按 Boss 变体取主题色（缺省回退旧版红/金配色）
+	var bv: Dictionary = Data.boss_variant_def(_boss_warn_variant)
+	var main_col: Color = Color(1.0, 0.22, 0.30, 1.0)
+	var accent_col: Color = Color(1.0, 0.50, 0.50, 1.0)
+	if not bv.is_empty():
+		var raw_main = bv.get("color", null)
+		if raw_main is Color:
+			main_col = raw_main
+		var raw_acc = bv.get("accent", null)
+		if raw_acc is Color:
+			accent_col = raw_acc
+	# 深色底框保持高对比度，仅叠入少量变体主色；边框 / 外发光 / 顶部高亮条融入变体配色
+	var bg_col := Color(0.14 + main_col.r * 0.06, 0.028 + main_col.g * 0.02, 0.058 + main_col.b * 0.03, 0.93 * env)
 	var warn_sb := UI.make_sb(
-		Color(0.20, 0.035, 0.065, 0.92 * env),
-		Color(1.0, 0.38, 0.44, (0.68 + 0.32 * pulse) * env),
+		bg_col,
+		Color(main_col.r, main_col.g, main_col.b, (0.68 + 0.32 * pulse) * env),
 		14, 2,
-		Color(1.0, 0.22, 0.30, (0.28 + 0.24 * pulse) * env),
+		Color(main_col.r, main_col.g, main_col.b, (0.28 + 0.24 * pulse) * env),
 		14 + int(6.0 * pulse), Vector2(0, 4)
 	)
 	draw_style_box(warn_sb, rect)
 	UI.draw_top_highlight(self, rect, 14, 0.55 * env)
-	draw_rect(Rect2(rect.position.x + 26, rect.position.y, rect.size.x - 52, 2), Color(1.0, 0.50, 0.50, (0.45 + 0.40 * pulse) * env))
+	draw_rect(Rect2(rect.position.x + 26, rect.position.y, rect.size.x - 52, 2), Color(accent_col.r, accent_col.g, accent_col.b, (0.45 + 0.40 * pulse) * env))
 
 	var cx: float = rect.position.x + rect.size.x * 0.5
-	var title := "超级细菌来袭！"
-	var title_size: int = 25
-	var tw: float = _text_w(title, title_size)
+	var bname: String = str(bv.get("name", "超级细菌")) if not bv.is_empty() else "超级细菌"
+	var title: String = "%s来袭！" % bname
 	var icon_w: float = 26.0
 	var gap: float = 10.0
+	var fitted_title: Array = _fit_text(title, 25, rect.size.x - icon_w - gap - 44.0)
+	var title_txt: String = str(fitted_title[0])
+	var title_size: int = int(fitted_title[1])
+	var tw: float = _text_w(title_txt, title_size)
 	var total_w: float = icon_w + gap + tw
 	var start_x: float = cx - total_w * 0.5
-	_draw_warn_triangle(Vector2(start_x + 12.0, rect.position.y + 22.0), 11.0, Color(1.0, 0.84, 0.42, env))
+	_draw_warn_triangle(Vector2(start_x + 12.0, rect.position.y + 22.0), 11.0, Color(accent_col.r, accent_col.g, accent_col.b, env))
 	var tx: float = start_x + icon_w + gap
 	var font: Font = _ui_font()
-	draw_string_outline(font, Vector2(tx, rect.position.y + 30.0), title, HORIZONTAL_ALIGNMENT_LEFT, -1, title_size, 8, Color(1.0, 0.30, 0.35, 0.35 * env))
-	_text_bold(Vector2(tx, rect.position.y + 30.0), title, title_size, Color(1.0, 0.92, 0.72, env), 2)
-	_text_center(cx, rect.position.y + 49.0, "它会召唤援军，并在残血时狂暴", 12, Color(1.0, 0.82, 0.76, 0.94 * env))
+	draw_string_outline(font, Vector2(tx, rect.position.y + 30.0), title_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, title_size, 8, Color(main_col.r, main_col.g, main_col.b, 0.38 * env))
+	_text_bold(Vector2(tx, rect.position.y + 30.0), title_txt, title_size, Color(1.0, 0.92, 0.72, env), 2)
+	# 副标题：变体机制一句（_fit_text 自适应，绝不越界）
+	var sub_txt: String = str(bv.get("subtitle", "它会召唤援军，并在残血时狂暴")) if not bv.is_empty() else "它会召唤援军，并在残血时狂暴"
+	_draw_text_fit_center(cx, rect.position.y + 49.0, sub_txt, 12, Color(1.0, 0.86, 0.80, 0.94 * env), rect.size.x - 40.0)
 
 
 # ── 标题页（4 地图 + 难度 + 模式 + 最高分）──────────────
@@ -3573,8 +3634,35 @@ func _draw_menu() -> void:
 	# v11：底部提示合并为 1 行短提示（删掉玩法长段落与底部胶囊）
 	var hint_col: Color = UI.a(pal.text_dim, 0.92)
 	_draw_text_fit_center(cx, 504, MENU_HOTKEY_HINT, 12, hint_col, 760.0)
-	# v7：右上角免疫手册入口
+	# v7/v14c：右上角入口 —— 演武场（左）+ 免疫手册（右）
+	_draw_showcase_button(showcase_button_rect())
 	_draw_codex_button(codex_button_rect())
+
+
+## v14c：演武场入口按钮（星形图标 + 名称 + [G] 角标；青/紫荧光点缀，风格同免疫手册按钮）
+func _draw_showcase_button(rect: Rect2) -> void:
+	if rect.size.x <= 0.0:
+		return
+	var hovered: bool = _hover_id == "showcase_btn"
+	var state: String = _btn_state("showcase_btn", hovered)
+	var acc: Color = Color(0.72, 0.55, 1.0, 1.0)
+	var cyan: Color = UI.C.cyan
+	var vr: Rect2 = rect
+	if state == "pressed":
+		vr.position.y += UI.PRESS_SINK
+	_chip(vr, acc, false, hovered, hovered, 10)
+	# 青/紫荧光点缀：左上角一丝青色微光
+	draw_circle(Vector2(vr.position.x + 14.0, vr.position.y + 6.0), 1.6, _a(cyan, 0.85 if hovered else 0.55))
+	var cy: float = vr.position.y + vr.size.y * 0.5
+	var icol: Color = Color(0.97, 0.99, 1.0, 0.98) if not hovered else Color(1, 1, 1, 1)
+	UI.draw_icon(self, "star", Vector2(vr.position.x + 17.0, cy), 13.0, UI.a(acc.lerp(cyan, 0.35).lerp(Color(1, 1, 1, 1), 0.25), 0.98))
+	var hk: String = "[G]"
+	var hkw: float = _text_w(hk, 9)
+	var show_hk: bool = vr.size.x > 28.0 + _text_w("演武场", 11) + hkw + 18.0
+	var label_w: float = vr.size.x - 28.0 - 8.0 - ((hkw + 6.0) if show_hk else 0.0)
+	_draw_text_fit(Vector2(vr.position.x + 28.0, cy + 11.0 * 0.36), "演武场", 11, icol, maxf(30.0, label_w), true)
+	if show_hk:
+		_text_right(vr.end.x - 8.0, cy + 3.0, hk, 9, UI.a(cyan.lerp(acc, 0.45), 0.92), true)
 
 
 ## v7：免疫手册入口按钮（书本图标 + 名称 + [H] 角标）

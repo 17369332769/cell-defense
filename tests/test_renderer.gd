@@ -11,6 +11,8 @@ extends SceneTree
 ## v8：3D 6 帧精灵资产（塔/敌/障碍/入口/器官/光效）、流体通道、Additive 发光层与全贴图缺失回退。
 ## v9：悬停预览 3D 幽灵一致性（可放/缺金/禁放 × 有图/回退）、24 套分支进化 3D 形态加载与渲染。
 ## v12：无损性能优化验收（80 塔 + 10 光环 + 悬停空地：每塔仅 1 次 stats、稳态寻路 0 次/帧、批处理不削画质）。
+## v14：攻击特效与打击感升级验收（后坐力/炮口星芒/12 分支光束特效/破盾棱片/合批护航/64 光束高并发）。
+## v14b：20 波 4 档 Boss 差异化视觉（aegis/brood/sky_lord/apex）与 shield_pulse/death_burst 技能专项。
 
 const Data := preload("res://scripts/data.gd")
 const RendererScript := preload("res://scripts/renderer.gd")
@@ -348,7 +350,7 @@ class DirtyTowerStub extends RefCounted:
 	var towers: Array = []
 
 
-enum Phase { PETRI_MENU, PETRI_PLAY, VESSEL_MENU, VESSEL_PLAY, MARROW_MENU, MARROW_PLAY, LYMPH_MENU, LYMPH_PLAY, DIRTY, ENDED, V4_PLAY, V5_PLAY, V6_PLAY, V7_PLAY, V8_PLAY, V9_PLAY, V12_PLAY }
+enum Phase { PETRI_MENU, PETRI_PLAY, VESSEL_MENU, VESSEL_PLAY, MARROW_MENU, MARROW_PLAY, LYMPH_MENU, LYMPH_PLAY, DIRTY, ENDED, V4_PLAY, V5_PLAY, V6_PLAY, V7_PLAY, V8_PLAY, V9_PLAY, V12_PLAY, V14_PLAY, V14B_PLAY }
 
 const V4_START_FRAME := 86
 const V4_END_FRAME := 106
@@ -359,6 +361,10 @@ const V8_END_FRAME := 172
 const V9_END_FRAME := 190
 const V12_START_FRAME := 190
 const V12_END_FRAME := 216
+const V14_START_FRAME := 216
+const V14_END_FRAME := 238
+const V14B_START_FRAME := 238
+const V14B_END_FRAME := 256
 
 var renderer
 var mock
@@ -377,6 +383,10 @@ var _v9_seen: Dictionary = {}
 var _v12_ms_sum: float = 0.0
 var _v12_ms_n: int = 0
 var _v12_times: Array = []
+var _v14_dense_flush: int = 0
+var _v14_dense_quads: int = 0
+var _v14_dense_beams: int = 0
+var _v14_normal_flush: int = 0
 var _v12_tower_count: int = 0
 var _v12_aura_count: int = 0
 var _v12_free_cell: Vector2i = Vector2i(0, 0)
@@ -702,6 +712,10 @@ func _process(delta: float) -> bool:
 			_v9_frame()
 		Phase.V12_PLAY:
 			_v12_frame()
+		Phase.V14_PLAY:
+			_v14_frame()
+		Phase.V14B_PLAY:
+			_v14b_frame()
 
 	if phase == Phase.V4_PLAY and frames >= V4_END_FRAME:
 		_v4_checks()
@@ -735,11 +749,23 @@ func _process(delta: float) -> bool:
 
 	if phase == Phase.V12_PLAY and frames >= V12_END_FRAME:
 		_v12_checks()
-		var avg_ms: float = _perf_sum_ms / float(maxi(_perf_n, 1))
-		print("[test] perf avg_ms=%.2f max_ms=%.2f samples=%d" % [avg_ms, _perf_max_ms, _perf_n])
-		var v12_avg: float = _v12_ms_sum / float(maxi(_v12_ms_n, 1))
-		print("[test] v12 80-tower perf avg_ms=%.2f samples=%d towers=%d auras=%d" % [v12_avg, _v12_ms_n, _v12_tower_count, _v12_aura_count])
+		_start_v14()
+		phase = Phase.V14_PLAY
+
+	if phase == Phase.V14_PLAY and frames >= V14_END_FRAME:
+		_v14_checks()
+		_start_v14b()
+		phase = Phase.V14B_PLAY
+
+	if phase == Phase.V14B_PLAY and frames >= V14B_END_FRAME:
+		_v14b_checks()
+		var avg_ms3: float = _perf_sum_ms / float(maxi(_perf_n, 1))
+		print("[test] perf avg_ms=%.2f max_ms=%.2f samples=%d" % [avg_ms3, _perf_max_ms, _perf_n])
+		var v12_avg3: float = _v12_ms_sum / float(maxi(_v12_ms_n, 1))
+		print("[test] v12 80-tower perf avg_ms=%.2f samples=%d towers=%d auras=%d" % [v12_avg3, _v12_ms_n, _v12_tower_count, _v12_aura_count])
 		print("[test] v12b batch flush=%d quads=%d meshes=%d" % [renderer._batch_flush_count, renderer._batch_quad_count, renderer._batch_meshes.size()])
+		print("[test] v14 64-beam dense flush=%d quads=%d beams=%d normal_flush=%d" % [_v14_dense_flush, _v14_dense_quads, _v14_dense_beams, _v14_normal_flush])
+		print("[test] v14b bosses=5 flush=%d quads=%d" % [renderer._batch_flush_count, renderer._batch_quad_count])
 		print("[test] PASS frames=", frames, " fails=", fails)
 		quit(0 if fails == 0 else 1)
 		return true
@@ -2485,3 +2511,446 @@ func _v12_checks() -> void:
 	_check(r._shape_atlas != null and r._shape_atlas.get_size() == Vector2(256, 128), "v12b shape atlas valid at end")
 	_check(r._batch_mesh_cursor <= 12, "v12b mesh cursor bounded at end: " + str(r._batch_mesh_cursor))
 	_check(r.MAX_PARTICLES == 700 and r.MAX_BEAMS == 64 and r.MAX_RINGS == 64 and r.MAX_FLOATERS == 64, "v12b quality caps intact at end")
+
+
+# ══════════════════════════════════════════════════════════
+# v14 攻击特效与打击感升级验收：后坐力/炮口星芒、全 12 分支 shot 特效、
+# shield_break / hit / boss_skill、高并发 64 光束（dense）护航与 flush 上限
+# ══════════════════════════════════════════════════════════
+
+func _v14_synth_info(type_key: String, branch: String, aim: float, fire_flash: float) -> Dictionary:
+	return {
+		"t": {"aim_angle": aim, "fire_flash": fire_flash, "id": 9001, "level": 2},
+		"type": type_key, "branch": branch, "td": Data.TOWERS[type_key],
+		"id": 9001, "is_sel": false, "hovered": false, "aura": type_key == "dendritic",
+	}
+
+
+func _v14_fire_all(r) -> void:
+	var c_nk: Color = Data.TOWERS["nk"].color
+	var c_mac: Color = Data.TOWERS["macrophage"].color
+	var c_plasma: Color = Data.TOWERS["plasma"].color
+	var c_kt: Color = Data.TOWERS["killer_t"].color
+	var c_neu: Color = Data.TOWERS["neutrophil"].color
+	var c_dend: Color = Data.TOWERS["dendritic"].color
+	# 白细胞：single / burst 3 / burst 5 / laser
+	r.on_event("shot", {"type": "neutrophil", "branch": "", "shape": "single", "from": Vector2(200, 180), "targets": [Vector2(420, 220)], "color": c_neu, "burst": 1})
+	r.on_event("shot", {"type": "neutrophil", "branch": "burst", "shape": "single", "from": Vector2(200, 260), "targets": [Vector2(460, 300)], "color": c_neu, "burst": 3})
+	r.on_event("shot", {"type": "neutrophil", "branch": "burst", "shape": "single", "from": Vector2(220, 340), "targets": [Vector2(500, 360)], "color": c_neu, "burst": 5})
+	r.on_event("shot", {"type": "neutrophil", "branch": "laser", "shape": "laser", "from": Vector2(180, 400), "targets": [Vector2(560, 400)], "color": c_neu})
+	# 巨噬细胞：splash / pool / toxin
+	r.on_event("shot", {"type": "macrophage", "branch": "", "shape": "splash", "from": Vector2(260, 180), "targets": [Vector2(480, 240)], "color": c_mac})
+	r.on_event("shot", {"type": "macrophage", "branch": "pool", "shape": "splash", "from": Vector2(260, 260), "targets": [Vector2(500, 300)], "color": c_mac})
+	r.on_event("shot", {"type": "macrophage", "branch": "toxin", "shape": "splash", "from": Vector2(280, 340), "targets": [Vector2(540, 380)], "color": c_mac})
+	# 浆细胞：chain / storm / weaken（多节点链）
+	r.on_event("shot", {"type": "plasma", "branch": "", "shape": "chain", "from": Vector2(300, 200), "targets": [Vector2(480, 250), Vector2(530, 275), Vector2(580, 255)], "color": c_plasma})
+	r.on_event("shot", {"type": "plasma", "branch": "storm", "shape": "chain", "from": Vector2(320, 300), "targets": [Vector2(500, 320), Vector2(560, 350), Vector2(610, 330), Vector2(660, 360)], "color": c_plasma})
+	r.on_event("shot", {"type": "plasma", "branch": "weaken", "shape": "chain", "from": Vector2(340, 380), "targets": [Vector2(520, 400), Vector2(590, 430)], "color": c_plasma})
+	# 杀伤 T 细胞：sniper / execute / rail
+	r.on_event("shot", {"type": "killer_t", "branch": "", "shape": "sniper", "from": Vector2(220, 440), "targets": [Vector2(620, 460)], "color": c_kt})
+	r.on_event("shot", {"type": "killer_t", "branch": "execute", "shape": "sniper", "from": Vector2(220, 120), "targets": [Vector2(640, 140)], "color": c_kt})
+	r.on_event("shot", {"type": "killer_t", "branch": "rail", "shape": "rail", "from": Vector2(240, 300), "targets": [Vector2(660, 320)], "color": c_kt})
+	# NK：cone base / flame / frost
+	r.on_event("shot", {"type": "nk", "branch": "", "shape": "cone", "from": Vector2(200, 500), "targets": [Vector2(340, 500)], "color": c_nk, "cone_deg": 64.0})
+	r.on_event("shot", {"type": "nk", "branch": "flame", "shape": "cone", "from": Vector2(420, 520), "targets": [Vector2(560, 520)], "color": c_nk, "cone_deg": 64.0})
+	r.on_event("shot", {"type": "nk", "branch": "frost", "shape": "cone", "from": Vector2(640, 520), "targets": [Vector2(780, 520)], "color": c_nk, "cone_deg": 64.0})
+	# 树突（非攻击，仅保证分支表覆盖安全）
+	r.on_event("shot", {"type": "dendritic", "branch": "empower", "shape": "aura", "from": Vector2(100, 300), "targets": [Vector2(140, 300)], "color": c_dend})
+	# 打击感事件
+	r.on_event("shield_break", {"pos": Vector2(500, 260)})
+	r.on_event("hit", {"pos": Vector2(480, 240), "amount": 280.0, "color": c_kt, "heavy": true, "execute": true})
+	r.on_event("hit", {"pos": Vector2(460, 220), "amount": 90.0, "color": c_nk, "heavy": true})
+	var bpos := Vector2(600, 320)
+	r.on_event("boss_skill", {"skill": "summon", "pos": bpos, "kind": "bacteria"})
+	r.on_event("boss_skill", {"skill": "enrage", "pos": bpos})
+
+
+func _v14_fire_dense(r, n: int) -> void:
+	var shapes: Array = ["single", "laser", "rail", "sniper", "chain", "splash", "cone"]
+	var branches: Array = ["", "burst", "execute", "storm", "weaken", "pool", "toxin", "flame", "frost"]
+	for i in range(n):
+		var sh: String = str(shapes[i % shapes.size()])
+		var br: String = str(branches[i % branches.size()])
+		var sfrom := Vector2(100.0 + float(i % 8) * 90.0, 120.0 + float(i / 8) * 48.0)
+		var sto := Vector2(700.0, 160.0 + float(i % 9) * 36.0)
+		var stgs: Array = [sto]
+		if sh == "chain":
+			stgs = [sto, sto + Vector2(40, 22), sto + Vector2(80, -14)]
+		var bburst: int = 5 if (sh == "single" and br == "burst") else 1
+		r.on_event("shot", {"type": "nk", "branch": br, "shape": sh, "from": sfrom, "targets": stgs, "color": Color(0.6, 0.9, 1.0), "burst": bburst, "cone_deg": 64.0})
+
+
+func _v14_make_dummy_particles(r, n: int) -> void:
+	for i in range(n):
+		r._particles.append({
+			"p": Vector2(400.0 + float(i % 20) * 4.0, 300.0), "v": Vector2(10.0, 0.0),
+			"life": 0.2, "max": 0.2, "size": 2.0, "col": Color(1.0, 1.0, 1.0, 0.8),
+			"grav": 0.0, "damp": 1.0, "streak": false, "shape": "",
+		})
+
+
+func _start_v14() -> void:
+	var r = renderer
+	mock.towers.clear()
+	mock.enemies.clear()
+	mock.zones.clear()
+	mock.set_map(0)
+	mock.state = "fighting"
+	mock.gold = 99999
+	mock.health = 20
+	mock.wave = 14
+	mock.wave_mutation = ""
+	mock.wave_mutation_info = {}
+	mock.route_gold_bonus = 0.0
+	mock.auto_towers(_showcase_want(0))
+	mock.add_tower("nk", _find_free_cell("nk"), "", 1)
+	r.hover_enabled = false
+	r.selected_tower = {}
+	r.build_type = "nk"
+	r.mouse_pos = Vector2(420, 250)
+	r._art_force_fallback = false
+	r.on_event("restart", {})
+	for i in range(8):
+		r._process(0.05)
+	_check(r._fade_alpha() == 0.0, "v14 fade drained at start")
+	_check(mock.towers.size() >= 6, "v14 towers ready: " + str(mock.towers.size()))
+
+
+func _v14_frame() -> void:
+	var r = renderer
+	var f: int = frames - V12_END_FRAME
+	match f:
+		1:
+			# 画质常量与 Additive 层不变
+			_check(r.MAX_BEAMS == 64 and r.MAX_RINGS == 64 and r.MAX_PARTICLES == 700 and r.MAX_FLOATERS == 64, "v14 quality caps unchanged")
+			_check(r._add_layer != null and r._add_layer.z_index == 0, "v14 additive z_index 0 preserved")
+			_check(r._add_layer.material is CanvasItemMaterial and r._add_layer.material.blend_mode == CanvasItemMaterial.BLEND_MODE_ADD, "v14 additive blend preserved")
+			# 后坐力：方向与 aim_angle 相反、幅度分级、光环塔为 0
+			var ik: Dictionary = _v14_synth_info("killer_t", "rail", 0.7, 0.12)
+			r._tower_derive(ik)
+			var rec: Vector2 = ik["_recoil"]
+			_check(is_equal_approx(rec.length(), 4.8), "v14 killer_t recoil magnitude: " + str(rec.length()))
+			_check(rec.normalized().dot(Vector2(-cos(0.7), -sin(0.7))) > 0.999, "v14 recoil opposite aim_angle")
+			var iz: Dictionary = _v14_synth_info("killer_t", "rail", 0.7, 0.0)
+			r._tower_derive(iz)
+			_check(iz["_recoil"] == Vector2.ZERO, "v14 zero fire no recoil")
+			var ia: Dictionary = _v14_synth_info("dendritic", "empower", 0.1, 0.12)
+			r._tower_derive(ia)
+			_check(ia["_recoil"] == Vector2.ZERO, "v14 aura tower recoil zero")
+			var im: Dictionary = _v14_synth_info("macrophage", "pool", 0.0, 0.12)
+			r._tower_derive(im)
+			_check(is_equal_approx(im["_recoil"].length(), 3.4), "v14 macrophage recoil 3.4")
+			var ink: Dictionary = _v14_synth_info("nk", "flame", 0.0, 0.12)
+			r._tower_derive(ink)
+			_check(is_equal_approx(ink["_recoil"].length(), 2.6), "v14 nk recoil 2.6")
+			var ipl: Dictionary = _v14_synth_info("plasma", "storm", 0.0, 0.12)
+			r._tower_derive(ipl)
+			_check(is_equal_approx(ipl["_recoil"].length(), 2.4), "v14 plasma recoil 2.4")
+			var ineu: Dictionary = _v14_synth_info("neutrophil", "burst", 0.0, 0.12)
+			r._tower_derive(ineu)
+			_check(is_equal_approx(ineu["_recoil"].length(), 2.2), "v14 neutrophil recoil 2.2")
+			# 准备：触发全分支特效（非密集，≤36 光束）
+			_v14_fire_all(r)
+		2:
+			_check(r._beams.size() >= 15 and r._beams.size() <= 36, "v14 all-branch beams active: " + str(r._beams.size()))
+			_v14_normal_flush = r._batch_flush_count
+			_check(r._batch_flush_count <= 12, "v14 all-branch fx flush count bounded: " + str(r._batch_flush_count))
+			_check(r._add_layer_draws > 0, "v14 additive layer draws fx: " + str(r._add_layer_draws))
+			# 破盾事件：震屏 2.2 / 0.12 + 6 片六边形径向护盾棱片
+			_drain_shake(r)
+			var p_before: int = r._particles.size()
+			r.on_event("shield_break", {"pos": Vector2(520, 320)})
+			_check(is_equal_approx(r._shake_amp, 2.2) and is_equal_approx(r._shake_dur, 0.12), "v14 shield_break shake 2.2/0.12")
+			var shard_n: int = 0
+			for i in range(p_before, r._particles.size()):
+				if str(r._particles[i].get("shape", "")) == "shard":
+					shard_n += 1
+			_check(shard_n >= 6, "v14 shield_break 6 radial shield shards: " + str(shard_n))
+		3:
+			_check(is_equal_approx(r._shake_amp, 2.2), "v14 shield_break shake amp holds")
+			# 清空后触发 64 光束满载高并发（dense_beams）
+			r._beams.clear()
+			_v14_fire_dense(r, 64)
+		4:
+			_check(r._beams.size() == 64, "v14 dense beams count 64: " + str(r._beams.size()))
+			_v14_dense_flush = r._batch_flush_count
+			_v14_dense_quads = r._batch_quad_count
+			_v14_dense_beams = r._beams.size()
+			_check(_v14_dense_flush <= 9, "v14 64-beam dense flush <= 9: " + str(_v14_dense_flush))
+			_check(_v14_dense_quads > 100, "v14 64-beam dense quads rendered: " + str(_v14_dense_quads))
+			_check(r._add_layer_draws > 0, "v14 dense additive layer still draws")
+			_check(r._v12_eff_calls == mock.towers.size(), "v14 tower stats calls unchanged per tower: " + str(r._v12_eff_calls))
+		5:
+			_check(r._beams.size() >= 60, "v14 dense beams persist: " + str(r._beams.size()))
+			_check(r._batch_flush_count <= 9, "v14 dense steady flush <= 9: " + str(r._batch_flush_count))
+		6:
+			# 退化输入安全：起点与终点重合/极短
+			r.on_event("shot", {"type": "neutrophil", "branch": "", "shape": "single", "from": Vector2(300, 300), "targets": [Vector2(300, 300)], "color": Color(0.6, 0.9, 1.0)})
+			r.on_event("shot", {"type": "neutrophil", "branch": "laser", "shape": "laser", "from": Vector2(300, 300), "targets": [Vector2(301, 300)], "color": Color(0.6, 0.9, 1.0)})
+			r.on_event("shot", {"type": "killer_t", "branch": "rail", "shape": "rail", "from": Vector2(300, 300), "targets": [Vector2(300, 300)], "color": Color(0.7, 1.0, 0.9)})
+			r.on_event("shot", {"type": "killer_t", "branch": "execute", "shape": "sniper", "from": Vector2(300, 300), "targets": [Vector2(300, 300)], "color": Color(0.7, 1.0, 0.9)})
+			r.on_event("shot", {"type": "macrophage", "branch": "toxin", "shape": "splash", "from": Vector2(300, 300), "targets": [Vector2(300, 300)], "color": Color(1.0, 0.6, 0.25)})
+			r.on_event("shot", {"type": "plasma", "branch": "weaken", "shape": "chain", "from": Vector2(300, 300), "targets": [Vector2(300, 300)], "color": Color(0.6, 0.8, 1.0)})
+		7:
+			# 无缓存回退路径下再跑一遍全分支特效
+			r._beams.clear()
+			r._art_force_fallback = true
+			_v14_fire_all(r)
+		8:
+			_check(r._art_force_fallback, "v14 fallback mode active")
+			_check(r._batch_flush_count <= 12, "v14 fallback all-branch flush bounded: " + str(r._batch_flush_count))
+			_check(r._beams.size() >= 15, "v14 fallback beams active: " + str(r._beams.size()))
+			r._art_force_fallback = false
+			r._beams.clear()
+			# _hit_feedback 高并发护航：粒子 >= 500 时普通受击不再喷碎屑
+			r._particles.clear()
+			_v14_make_dummy_particles(r, 500)
+			r.on_event("hit", {"pos": Vector2(500, 300), "amount": 5.0, "color": Color(1.0, 1.0, 1.0, 1.0)})
+			_check(r._particles.size() == 500, "v14 hit feedback guard at 500 particles: " + str(r._particles.size()))
+			_drain_shake(r)
+			r._particles.clear()
+			_v14_make_dummy_particles(r, 500)
+			r.on_event("hit", {"pos": Vector2(500, 300), "amount": 300.0, "color": Data.TOWERS["killer_t"].color, "heavy": true, "execute": true})
+			_check(r._particles.size() > 500, "v14 heavy/execute bypasses hit guard: " + str(r._particles.size()))
+		9:
+			_check(is_equal_approx(r._shake_amp, 3.8), "v14 execute shake 3.8 still works")
+			r._particles.clear()
+			r._beams.clear()
+			r._rings.clear()
+			r._floaters.clear()
+		10:
+			_check(r._fade_alpha() == 0.0, "v14 fade drained mid")
+			pass
+		11:
+			pass
+		12:
+			pass
+		13:
+			pass
+		14:
+			pass
+		15:
+			pass
+		16:
+			pass
+		17:
+			pass
+		18:
+			pass
+		19:
+			pass
+		20:
+			pass
+		21:
+			pass
+
+
+func _v14_checks() -> void:
+	var r = renderer
+	_check(r._fade_alpha() == 0.0, "v14 fade drained at end")
+	_check_builtin_font(r, "v14 builtin font compat at end")
+	_check(r.MAX_BEAMS == 64 and r.MAX_RINGS == 64 and r.MAX_PARTICLES == 700 and r.MAX_FLOATERS == 64, "v14 quality caps intact at end")
+	_check(r._add_layer != null and is_instance_valid(r._add_layer) and r._add_layer.z_index == 0, "v14 additive z_index 0 at end")
+	_check(_v14_dense_beams == 64, "v14 dense beam scenario exercised: " + str(_v14_dense_beams))
+	_check(_v14_dense_flush >= 1 and _v14_dense_flush <= 9, "v14 dense flush <= 9 at end: " + str(_v14_dense_flush))
+	_check(_v14_dense_quads > 100, "v14 dense quad count: " + str(_v14_dense_quads))
+	_check(r._art_force_fallback == false, "v14 fallback override restored")
+	_check(r._rings.size() <= r.MAX_RINGS and r._particles.size() <= r.MAX_PARTICLES and r._floaters.size() <= r.MAX_FLOATERS, "v14 fx pools bounded at end")
+	var avg_chk: float = _perf_sum_ms / float(maxi(_perf_n, 1))
+	var assets_ok_v14: bool = Data.UI_THEME.tower_sheet_art("neutrophil") != null
+	var avg_lim: float = 12.0 if assets_ok_v14 else 18.0
+	_check(avg_chk <= avg_lim, "v14 overall avg frame ms <= %.1f: %s" % [avg_lim, str(avg_chk)])
+	_check(r._format_preview_stats({"valid": true, "delta_length": 3.2, "delta_bonus": 0.08}) == "路线 +3.2 格 · 击杀金币 +8%", "v14 preview format preserved")
+
+
+# ══════════════════════════════════════════════════════════
+# v14b 4 档 Boss 差异化视觉与技能专项验收
+# ══════════════════════════════════════════════════════════
+
+func _start_v14b() -> void:
+	var r = renderer
+	mock.towers.clear()
+	mock.enemies.clear()
+	mock.zones.clear()
+	mock.set_map(0)
+	mock.state = "fighting"
+	mock.gold = 99999
+	mock.health = 20
+	mock.wave = 20
+	mock.wave_mutation = ""
+	mock.wave_mutation_info = {}
+	mock.route_gold_bonus = 0.0
+	mock.auto_towers(_showcase_want(0))
+	var vks: Array = ["aegis", "brood", "sky_lord", "apex", ""]
+	var positions: Array = [Vector2(220, 180), Vector2(420, 180), Vector2(620, 180), Vector2(820, 180), Vector2(520, 380)]
+	for i in range(vks.size()):
+		var vk: String = str(vks[i])
+		var ov: Dictionary = {"hp": 600.0, "max_hp": 600.0, "shield": 90.0, "shield_max": 90.0, "age": 2.0}
+		if vk != "":
+			ov["boss_variant"] = vk
+		var e: Dictionary = mock.add_enemy("boss", 4 + i * 4, ov)
+		var epos: Vector2 = positions[i]
+		e["pos"] = epos
+		e["cell"] = Data.pos_to_cell(epos)
+	r.hover_enabled = false
+	r.selected_tower = {}
+	r.build_type = "nk"
+	r.mouse_pos = Vector2(420, 250)
+	r._art_force_fallback = false
+	r.on_event("restart", {})
+	for i in range(8):
+		r._process(0.05)
+	_check(r._fade_alpha() == 0.0, "v14b fade drained at start")
+	_check(mock.enemies.size() == 5, "v14b five bosses spawned: " + str(mock.enemies.size()))
+
+
+func _v14b_frame() -> void:
+	var r = renderer
+	var f: int = frames - V14_END_FRAME
+	match f:
+		1:
+			# 4 档 Boss 派生数据：boss_name / boss_tint / color / accent；默认与未知 key 安全回退
+			var vkeys: Array = ["aegis", "brood", "sky_lord", "apex"]
+			for i in range(4):
+				var d: Dictionary = r._enemy_derive(mock.enemies[i])
+				var vd: Dictionary = Data.boss_variant_def(str(vkeys[i]))
+				_check(bool(d["is_boss"]), "v14b is_boss " + str(vkeys[i]))
+				_check(str(d["boss_variant"]) == str(vkeys[i]), "v14b boss_variant key " + str(vkeys[i]))
+				_check(str(d["boss_name"]) == str(vd.get("name", "")), "v14b boss_name " + str(vkeys[i]) + ": " + str(d["boss_name"]))
+				_check(d["boss_tint"] == vd.get("tint", Color.WHITE), "v14b boss_tint " + str(vkeys[i]))
+				_check(d["col"] == vd.get("color", Color.WHITE), "v14b boss color " + str(vkeys[i]))
+				_check(d["accent"] == vd.get("accent", Color.WHITE), "v14b boss accent " + str(vkeys[i]))
+			var ed: Dictionary = r._enemy_derive(mock.enemies[4])
+			_check(str(ed["boss_variant"]) == "" and str(ed["boss_name"]) == "超级细菌" and ed["boss_tint"] == Color.WHITE, "v14b default boss fallback")
+			_check(ed["col"] == Data.ENEMIES["boss"].color and ed["accent"] == Data.ENEMIES["boss"].accent, "v14b default boss colors preserved")
+			var ebad: Dictionary = r._enemy_derive({"kind": "boss", "boss_variant": "unknown_xyz", "id": 4242, "pos": Vector2(100, 100), "hp": 10.0, "max_hp": 10.0, "age": 1.0})
+			_check(str(ebad["boss_variant"]) == "" and str(ebad["boss_name"]) == "超级细菌" and ebad["boss_tint"] == Color.WHITE, "v14b unknown variant fallback")
+			_check(Data.BOSS_VARIANTS.size() == 4 and Data.BOSS_VARIANT_ORDER.size() == 4, "v14b variant contracts loaded")
+			# 触发 4 档技能：shield_pulse (aegis) —— 冰青+变体 accent 双环 / 12 星尘 / 震屏 3.0/0.16 / 飘字
+			r._rings.clear()
+			r._floaters.clear()
+			_drain_shake(r)
+			var p_before: int = r._particles.size()
+			r.on_event("boss_skill", {"skill": "shield_pulse", "pos": Vector2(300, 300), "amount": 60, "variant": "aegis"})
+			_check(is_equal_approx(r._shake_amp, 3.0) and is_equal_approx(r._shake_dur, 0.16), "v14b shield_pulse shake 3.0/0.16")
+			var has_shield := false
+			var has_ring := false
+			var pulse_aegis_ok := false
+			var vaegis: Dictionary = Data.boss_variant_def("aegis")
+			for rg in r._rings:
+				var kd: String = str(rg.get("kind", ""))
+				if kd == "shield":
+					has_shield = true
+				if kd == "ring":
+					has_ring = true
+				if kd == "pulse":
+					var pc: Color = rg.get("col", Color.BLACK)
+					if pc.is_equal_approx(vaegis["color"]) or pc.is_equal_approx(vaegis["accent"]):
+						pulse_aegis_ok = true
+			_check(has_shield and has_ring, "v14b shield_pulse shield+ring layers")
+			_check(pulse_aegis_ok, "v14b variant pulse uses aegis color/accent")
+			_check(_has_floater_text(r, "护盾再生!"), "v14b shield_pulse floater")
+			_check(r._particles.size() >= p_before + 12, "v14b shield_pulse 12 ring stardust: " + str(r._particles.size() - p_before))
+		2:
+			# death_burst (brood) —— split+toxin 双环 / 14 毒雾粒子 / 震屏 3.4/0.18 / 飘字
+			r._rings.clear()
+			r._floaters.clear()
+			_drain_shake(r)
+			var p_b2: int = r._particles.size()
+			r.on_event("boss_skill", {"skill": "death_burst", "pos": Vector2(500, 320), "kind": "spore", "variant": "brood"})
+			_check(is_equal_approx(r._shake_amp, 3.4) and is_equal_approx(r._shake_dur, 0.18), "v14b death_burst shake 3.4/0.18")
+			var has_split := false
+			var has_toxin := false
+			for rg in r._rings:
+				var kd2: String = str(rg.get("kind", ""))
+				if kd2 == "split":
+					has_split = true
+				if kd2 == "toxin":
+					has_toxin = true
+			_check(has_split and has_toxin, "v14b death_burst split+toxin rings")
+			_check(_has_floater_text(r, "母体裂解!"), "v14b death_burst floater")
+			_check(r._particles.size() >= p_b2 + 14, "v14b death_burst 14 spore particles: " + str(r._particles.size() - p_b2))
+			# boss_spawn 按变体着色
+			r._rings.clear()
+			_drain_shake(r)
+			r.on_event("boss_spawn", {"pos": Vector2(400, 300), "id": 700, "variant": "apex", "name": "终极耐药体"})
+			var spawn_col_ok := false
+			var vapex: Dictionary = Data.boss_variant_def("apex")
+			for rg in r._rings:
+				var sc: Color = rg.get("col", Color.BLACK)
+				if sc.is_equal_approx(vapex["color"]) or sc.is_equal_approx(vapex["accent"]):
+					spawn_col_ok = true
+			_check(spawn_col_ok, "v14b boss_spawn uses variant colors")
+			# Boss 击破浮字：变体名 / 默认回退
+			r._floaters.clear()
+			r.on_event("kill", {"pos": Vector2(300, 300), "kind": "boss", "reward": 120, "variant": "aegis"})
+			_check(_has_floater_text(r, "重盾超级细菌 击破  +120 金"), "v14b variant boss kill floater")
+			r._floaters.clear()
+			r.on_event("kill", {"pos": Vector2(500, 300), "kind": "boss", "reward": 90})
+			_check(_has_floater_text(r, "首领击破  +90 金"), "v14b default boss kill floater")
+			# 全 4 档 + 默认 + 未知 variant：spawn / summon / enrage 混合触发，渲染不崩
+			for vk in ["aegis", "brood", "sky_lord", "apex", "", "bogus"]:
+				r.on_event("boss_spawn", {"pos": Vector2(360, 260), "id": 701, "variant": vk, "name": "x"})
+				r.on_event("boss_skill", {"skill": "summon", "pos": Vector2(420, 260), "variant": vk})
+				r.on_event("boss_skill", {"skill": "enrage", "pos": Vector2(460, 260), "variant": vk})
+			r.on_event("boss_skill", {"skill": "shield_pulse", "pos": Vector2(380, 300), "amount": 40, "variant": "apex"})
+			r.on_event("boss_skill", {"skill": "death_burst", "pos": Vector2(560, 300), "kind": "spore", "variant": "brood"})
+		3:
+			_check(r._batch_flush_count <= 14, "v14b 5 bosses + fx flush bounded: " + str(r._batch_flush_count))
+			_check(r._add_layer_draws > 0, "v14b additive layer draws bosses/fx: " + str(r._add_layer_draws))
+			_check(r._batch_quad_count > 250, "v14b batched quads (aura/tops/fx): " + str(r._batch_quad_count))
+			# 受击白闪叠加变体 tint 路径 + 回退模式渲染 5 档 Boss
+			mock.enemies[0]["flash"] = 0.08
+			r._art_force_fallback = true
+		4:
+			_check(r._art_force_fallback, "v14b fallback mode active")
+			_check(r._batch_flush_count <= 14, "v14b fallback bosses flush bounded: " + str(r._batch_flush_count))
+			mock.enemies[0]["flash"] = 0.0
+		5:
+			r._art_force_fallback = false
+		6:
+			_check(r._art_force_fallback == false, "v14b fallback restored")
+			_check(r._batch_flush_count <= 14, "v14b restored textured bosses flush bounded: " + str(r._batch_flush_count))
+			# 没有变体敌人时非 Boss 仍走原逻辑（快速验证一只普通怪）
+			var gi: Dictionary = mock.add_enemy("virus", 3, {"hp": 20.0, "age": 1.0})
+			gi["pos"] = Vector2(300, 420)
+		7:
+			_check(r._batch_flush_count <= 14, "v14b mixed bosses+normal enemy flush bounded: " + str(r._batch_flush_count))
+		8:
+			pass
+		9:
+			pass
+		10:
+			pass
+		11:
+			pass
+		12:
+			pass
+		13:
+			pass
+		14:
+			pass
+		15:
+			pass
+		16:
+			pass
+		17:
+			pass
+
+
+func _v14b_checks() -> void:
+	var r = renderer
+	_check(r._fade_alpha() == 0.0, "v14b fade drained at end")
+	_check_builtin_font(r, "v14b builtin font compat at end")
+	_check(r.MAX_BEAMS == 64 and r.MAX_RINGS == 64 and r.MAX_PARTICLES == 700 and r.MAX_FLOATERS == 64, "v14b quality caps intact")
+	_check(r._add_layer != null and is_instance_valid(r._add_layer) and r._add_layer.z_index == 0, "v14b additive z_index 0 preserved")
+	_check(r._art_force_fallback == false, "v14b fallback override restored at end")
+	# 64 光束满载 flush 与 80 塔性能样本未回退
+	_check(_v14_dense_beams == 64 and _v14_dense_flush >= 1 and _v14_dense_flush <= 9, "v14b 64-beam dense flush no regression: " + str(_v14_dense_flush))
+	_check(_v12_ms_n >= 16, "v14b 80-tower perf samples present: " + str(_v12_ms_n))
+	_check(r._rings.size() <= r.MAX_RINGS and r._particles.size() <= r.MAX_PARTICLES and r._floaters.size() <= r.MAX_FLOATERS, "v14b fx pools bounded at end")
+	var avg_chk: float = _perf_sum_ms / float(maxi(_perf_n, 1))
+	var assets_ok_b: bool = Data.UI_THEME.tower_sheet_art("neutrophil") != null
+	var avg_lim_b: float = 9.5 if assets_ok_b else 18.0
+	_check(avg_chk <= avg_lim_b, "v14b overall avg frame ms <= %.1f: %s" % [avg_lim_b, str(avg_chk)])
+	_check(r._format_preview_stats({"valid": true, "delta_length": 3.2, "delta_bonus": 0.08}) == "路线 +3.2 格 · 击杀金币 +8%", "v14b preview format preserved")

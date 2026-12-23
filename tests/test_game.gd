@@ -23,11 +23,11 @@ const EVENT_REQUIRED_KEYS := {
 	"restart": [],
 	"wave_start": ["wave", "mutation"],
 	"early_bonus": ["amount"],
-	"boss_spawn": ["pos", "id"],
+	"boss_spawn": ["pos", "id", "variant", "name"],
 	"shot": ["type", "branch", "shape", "from", "targets", "color", "burst"],
 	"splash": ["pos", "radius", "color", "branch"],
 	"hit": ["pos", "amount", "color", "heavy", "execute"],
-	"kill": ["pos", "kind", "reward", "gold", "combo", "combo_mult"],
+	"kill": ["pos", "kind", "reward", "gold", "combo", "combo_mult", "variant"],
 	"leak": ["pos", "kind", "leak"],
 	"place": ["pos", "type"],
 	"upgrade": ["pos", "type", "level", "branch"],
@@ -87,6 +87,7 @@ func _initialize() -> void:
 	_test_20_v6_tactics_and_juice()
 	_test_21_v7_damage_stats_and_boss()
 	_test_22_v12_perf_and_layout()
+	_test_23_v14b_boss_variants()
 	_test_09_allowlists_payloads()
 	_test_10_perf_smoke()
 	_remove_file(_tmp_score_default)
@@ -1693,14 +1694,15 @@ func _test_spawn_fields() -> void:
 	var b: Dictionary = g.enemies[0]
 	check(b.kind == "boss" and approx(b.hp, 950.0) and approx(b.max_hp, 950.0), "[spawn] boss hp=950")
 	check(approx(b.speed, 27.0) and b.reward == 90 and b.leak == 5 and approx(b.radius, 24.0), "[spawn] boss speed/reward/leak/radius")
-	check(approx(b.shield, 150.0) and approx(b.shield_max, 150.0), "[spawn] boss shield=shield_max=150")
+	check(approx(b.shield, 150.0 * 1.15) and approx(b.shield_max, 150.0 * 1.15), "[spawn] 第 1 波 aegis boss shield=shield_max=150*1.15=172.5")
+	check(str(b.get("boss_variant", "")) == "aegis" and b.get("shield_pulsed", true) == false, "[spawn] boss 带 boss_variant=aegis / shield_pulsed=false")
 	check(b.cell == Vector2i(0, 5) and b.target_cell == Vector2i(1, 5) and b.pos == Data.cell_center(Vector2i(0, 5)), "[spawn] boss 从入口格心出发")
 	check(approx(b.remaining, 24.0) and b.progress == 0.0 and b.age == 0.0, "[spawn] 初始 remaining/progress/age")
 	check(b.sprint_timer == 0.0 and b.sprint_cd == 0.0, "[spawn] boss 无冲刺计时")
 	check(b.poison_timer == 0.0 and b.vulnerable_timer == 0.0 and b.enraged == false and b.summoned == 0, "[spawn] 技能状态初始为 0/false")
 	check(_count_events("boss_spawn") == 1 and _count_sfx("boss") == 1, "[spawn] boss 刷出发 boss_spawn + boss 音效")
 	var bsp: Dictionary = _events_of("boss_spawn")[0]
-	check(bsp.pos == Data.cell_center(Vector2i(0, 5)) and bsp.id == b.id, "[spawn] boss_spawn payload {pos,id}")
+	check(bsp.pos == Data.cell_center(Vector2i(0, 5)) and bsp.id == b.id and bsp.get("variant", "") == "aegis" and bsp.get("name", "") == "重盾超级细菌", "[spawn] boss_spawn payload {pos,id,variant,name}")
 
 	g._spawn_from_queue("sprinter")
 	var sp: Dictionary = g.enemies[1]
@@ -2053,27 +2055,34 @@ func _expected_split_children() -> int:
 		var split_count: int = int(Data.ENEMIES["splitter"].split.count)
 		if str(w.get("mutation", "")) == "split_boost" and Data.mutation_applies("split_boost", "splitter"):
 			split_count = int(Data.MUTATIONS["split_boost"].split_count)
+		# v14b：Boss 变体 66% 阈值召唤的分裂菌（如 W12 brood 召唤 2 只 splitter）死亡后也会分裂
+		var bv: Dictionary = Data.boss_variant_for_wave(wi + 1)
+		var summoned_splitters_per_boss: int = 0
+		for s in bv.get("summon", []):
+			if str(s.kind) == "splitter":
+				summoned_splitters_per_boss += int(s.count)
 		for grp in w.groups:
 			if grp.kind == "splitter":
 				total += int(grp.count) * split_count
+			elif grp.kind == "boss" and summoned_splitters_per_boss > 0:
+				total += int(grp.count) * summoned_splitters_per_boss * split_count
 	return total
 
 
 func _expected_summon_children() -> int:
 	var total := 0
-	var per_boss: int = total_boss_minions()
-	for w in Data.WAVES:
+	for wi in range(Data.TOTAL_WAVES):
+		var w: Dictionary = Data.wave_def(wi + 1)
+		var bv: Dictionary = Data.boss_variant_for_wave(wi + 1)
+		var per_boss: int = 0
+		for s in bv.get("summon", Data.ENEMIES["boss"].get("summon", [])):
+			per_boss += int(s.count)
+		if bv.has("death_burst"):
+			per_boss += int(bv.death_burst.count)
 		for grp in w.groups:
 			if grp.kind == "boss":
 				total += int(grp.count) * per_boss
 	return total
-
-
-func total_boss_minions() -> int:
-	var n := 0
-	for s in Data.ENEMIES["boss"].summon:
-		n += int(s.count)
-	return n
 
 
 func _test_08_full_playthrough() -> void:
@@ -2134,7 +2143,7 @@ func _test_08_full_playthrough() -> void:
 	var expected_total: int = _expected_base_enemies() + _expected_split_children() + _expected_summon_children()
 	check(g.stats.kills == expected_total, "击杀数 == 基础敌人 + 分裂子体 + 召唤子体 = %d" % expected_total, "kills=%d" % g.stats.kills)
 	check(g.stats.towers_built == cells.size() and g.stats.gold_earned > 0 and g.stats.damage_dealt > 0.0, "stats 统计合理")
-	check(_count_events("split") == 60, "60 只分裂菌全部触发分裂", "split=%d" % _count_events("split"))
+	check(_count_events("split") == 64, "64 只分裂菌全部触发分裂（60 基础 + W12 增殖母体召唤 4 只）", "split=%d" % _count_events("split"))
 	check(_count_events("boss_skill") > 0, "通关过程触发过 Boss 技能")
 
 	# map.hp_mult / map.gold_mult 生效
@@ -2524,7 +2533,7 @@ func _test_20d_endless_shield_scaling() -> void:
 	g.wave = Data.TOTAL_WAVES
 	g._spawn_from_queue("boss")
 	var b20: Dictionary = g.enemies[g.enemies.size() - 1]
-	check(approx(b20.shield, 150.0), "[v6/endless] 第 20 波 boss 护盾不变：150")
+	check(approx(b20.shield, 150.0 * 1.35) and approx(b20.shield_max, 150.0 * 1.35) and str(b20.get("boss_variant", "")) == "apex", "[v6/endless] 第 20 波 apex boss 护盾 = 150*1.35=202.5（不再有 150 旧值）", "shield=%f" % b20.shield)
 
 	# _summon_children 同步缩放：wave 22 → 80 * 1.10^2 = 96.8
 	var parent: Dictionary = s21
@@ -2962,6 +2971,337 @@ func _test_22b_effective_stats_perf() -> void:
 	check(acc > 0.0, "[v12/perf] 16000 次查询结果非零")
 	check(elapsed_ms < 800.0, "[v12/perf] 80 塔 × 200 轮 tower_effective_stats 耗时 < 800ms（实测 %.2f ms）" % elapsed_ms)
 	check(g._aura_dirty == false and g._aura_cache.size() == 80, "[v12/perf] 查询过程保持缓存命中未重建")
+
+
+# ── 23. v14b：20 波 4 档 Boss 变体（aegis / brood / sky_lord / apex）──
+func _spawn_boss_at(g, wave_num: int, hp_scale: float = 1.0) -> Dictionary:
+	g.wave = wave_num
+	g._wave_hp_scale = hp_scale
+	g._spawn_from_queue("boss")
+	return g.enemies[g.enemies.size() - 1]
+
+
+func _boss_skill_events(skill: String) -> Array:
+	var out: Array = []
+	for ev in _events_of("boss_skill"):
+		if str(ev.get("skill", "")) == skill:
+			out.append(ev)
+	return out
+
+
+func _test_23_v14b_boss_variants() -> void:
+	_test_23a_variant_mapping_and_spawn()
+	_test_23b_aegis_shield_pulse()
+	_test_23c_brood_summon_and_death_burst()
+	_test_23d_sky_lord_flying_and_enrage()
+	_test_23e_apex_full_kit()
+	_test_23f_raw_boss_fallback()
+
+
+func _test_23a_variant_mapping_and_spawn() -> void:
+	_clear_logs()
+	# W1/W6 aegis，W7/W12 brood，W13/W16 sky_lord，W17/W20 apex；无尽 W24/28/32/36 与 W40 循环
+	var cases := [
+		[1, "aegis"], [6, "aegis"], [7, "brood"], [12, "brood"],
+		[13, "sky_lord"], [16, "sky_lord"], [17, "apex"], [20, "apex"],
+		[24, "aegis"], [28, "brood"], [32, "sky_lord"], [36, "apex"], [40, "aegis"],
+	]
+	var map_ok := true
+	for c in cases:
+		var bv: Dictionary = Data.boss_variant_for_wave(int(c[0]))
+		if str(bv.get("key", "")) != str(c[1]):
+			map_ok = false
+			check(false, "[v14b/map] W%d 期望 %s" % [int(c[0]), str(c[1])], str(bv))
+	check(map_ok, "[v14b/map] boss_variant_for_wave 确定性映射：W6 aegis / W12 brood / W16 sky_lord / W20 apex，无尽 W24/28/32/36/40 循环")
+	check(str(Data.boss_variant_def("aegis").get("name", "")) == "重盾超级细菌" and str(Data.boss_variant_def("nope").get("key", "")) == "", "[v14b/map] boss_variant_def 名称与未知 key 返回 {}")
+
+	# 非 Boss 敌人不带变体
+	var gn = _new_game(0, true)
+	_start_clean_wave(gn)
+	gn._spawn_from_queue("virus")
+	var vn: Dictionary = gn.enemies[gn.enemies.size() - 1]
+	check(str(vn.get("boss_variant", "x")) == "" and vn.get("shield_pulsed", true) == false, "[v14b/spawn] 普通敌人 boss_variant=\"\"、shield_pulsed=false")
+	check(gn._boss_variant_of(vn).is_empty(), "[v14b/spawn] 普通敌人 _boss_variant_of 返回 {}（O(1) 跳过）")
+
+	# W6 aegis：HP×1.00 / 移速×1.00 / 护盾×1.15
+	var g6 = _new_game(0, true)
+	_start_clean_wave(g6)
+	_clear_logs()
+	var b6 = _spawn_boss_at(g6, 6)
+	var exp_speed6: float = 27.0 * (1.0 + 0.012 * 5.0) * 1.0
+	check(str(b6.boss_variant) == "aegis" and approx(b6.hp, 950.0) and approx(b6.max_hp, 950.0), "[v14b/spawn] W6 aegis hp=950（×1.00）")
+	check(approx(b6.shield, 150.0 * 1.15) and approx(b6.shield_max, 150.0 * 1.15), "[v14b/spawn] W6 aegis shield=shield_max=150*1.15=172.5", "shield=%f" % b6.shield)
+	check(approx(b6.speed, exp_speed6), "[v14b/spawn] W6 aegis 移速 = 27*(1+0.012*5)*1.00", "speed=%f" % b6.speed)
+	check(b6.shield_pulsed == false, "[v14b/spawn] 新 Boss shield_pulsed=false")
+	var sp6: Dictionary = _events_of("boss_spawn")[0]
+	check(sp6.pos == Data.cell_center(Vector2i(0, 5)) and sp6.id == b6.id and str(sp6.variant) == "aegis" and str(sp6.name) == "重盾超级细菌", "[v14b/spawn] boss_spawn payload 带 variant=aegis / name=重盾超级细菌")
+
+	# W16 sky_lord：HP×1.05 / 移速×1.15 / 护盾×1.05
+	var g16 = _new_game(0, true)
+	_start_clean_wave(g16)
+	_clear_logs()
+	var b16 = _spawn_boss_at(g16, 16)
+	check(str(b16.boss_variant) == "sky_lord" and approx(b16.hp, 950.0 * 1.05) and approx(b16.max_hp, 950.0 * 1.05), "[v14b/spawn] W16 sky_lord hp=max_hp=950*1.05=997.5")
+	check(approx(b16.shield, 150.0 * 1.05) and approx(b16.speed, 27.0 * (1.0 + 0.012 * 15.0) * 1.15), "[v14b/spawn] W16 sky_lord 护盾×1.05=157.5 / 移速×1.15", "shield=%f speed=%f" % [b16.shield, b16.speed])
+	var sp16: Dictionary = _events_of("boss_spawn")[0]
+	check(str(sp16.variant) == "sky_lord" and str(sp16.name) == "空袭噬菌王", "[v14b/spawn] W16 boss_spawn variant/name 正确")
+
+	# W20 apex：HP×1.15 / 护盾×1.35 / 移速×1.05
+	var g20 = _new_game(0, true)
+	_start_clean_wave(g20)
+	_clear_logs()
+	var b20 = _spawn_boss_at(g20, 20)
+	check(str(b20.boss_variant) == "apex" and approx(b20.hp, 950.0 * 1.15) and approx(b20.max_hp, 950.0 * 1.15), "[v14b/spawn] W20 apex hp=max_hp=950*1.15=1092.5")
+	check(approx(b20.shield, 150.0 * 1.35) and approx(b20.shield_max, 150.0 * 1.35), "[v14b/spawn] W20 apex shield=shield_max=150*1.35=202.5", "shield=%f" % b20.shield)
+	check(approx(b20.speed, 27.0 * (1.0 + 0.012 * 19.0) * 1.05), "[v14b/spawn] W20 apex 移速 = 27*(1+0.012*19)*1.05", "speed=%f" % b20.speed)
+	var sp20: Dictionary = _events_of("boss_spawn")[0]
+	check(str(sp20.variant) == "apex" and str(sp20.name) == "终极耐药体", "[v14b/spawn] W20 boss_spawn variant/name 正确")
+
+	# 无尽波次：先乘变体倍率，再乘 ENDLESS_SHIELD_GROWTH
+	var g24 = _new_game(0, true)
+	_start_clean_wave(g24)
+	var b24 = _spawn_boss_at(g24, 24)
+	check(str(b24.boss_variant) == "aegis" and approx(b24.shield, 150.0 * 1.15 * pow(Data.ENDLESS_SHIELD_GROWTH, 4.0), 0.001) and approx(b24.shield_max, 150.0 * 1.15 * pow(Data.ENDLESS_SHIELD_GROWTH, 4.0), 0.001), "[v14b/spawn] 无尽 W24 aegis：护盾 = 150*1.15*1.10^4（变体倍率先乘、再无尽成长）", "shield=%f" % b24.shield)
+	check(approx(b24.hp, 950.0 * 1.0), "[v14b/spawn] 无尽 W24 aegis hp=950*1.00")
+	var g28 = _new_game(0, true)
+	_start_clean_wave(g28)
+	var b28 = _spawn_boss_at(g28, 28)
+	check(str(b28.boss_variant) == "brood" and approx(b28.hp, 950.0 * 1.05) and approx(b28.shield, 150.0 * 0.90 * pow(Data.ENDLESS_SHIELD_GROWTH, 8.0), 0.001), "[v14b/spawn] 无尽 W28 brood：hp=950*1.05 / 护盾=150*0.90*1.10^8", "shield=%f" % b28.shield)
+
+
+func _test_23b_aegis_shield_pulse() -> void:
+	_clear_logs()
+	var g = _new_game(0, true)
+	_start_clean_wave(g)
+	var boss = _spawn_boss_at(g, 6)
+	boss.summoned = 2  # 隔离召唤事件，只验证护盾脉冲
+	boss.shield = 0.0
+	boss.hp = boss.max_hp * 0.52
+	_clear_logs()
+	g._damage(boss, boss.max_hp * 0.01, null, true)  # 51% 血：未到 50%
+	check(not bool(boss.shield_pulsed) and _boss_skill_events("shield_pulse").is_empty() and approx(boss.shield, 0.0), "[v14b/aegis] 51% 血未触发护盾脉冲")
+	_clear_logs()
+	g._damage(boss, boss.max_hp * 0.02, null, true)  # 49% 血：跨过 50%
+	var exp_add: float = boss.shield_max * 0.55
+	check(bool(boss.shield_pulsed) and approx(boss.shield, exp_add, 0.001) and approx(exp_add, 172.5 * 0.55, 0.001), "[v14b/aegis] 49% 血触发一次护盾脉冲：恢复 172.5*0.55=94.875 护盾", "shield=%f" % boss.shield)
+	var pevs: Array = _boss_skill_events("shield_pulse")
+	check(pevs.size() == 1 and approx(float(pevs[0].amount), exp_add, 0.001) and str(pevs[0].variant) == "aegis" and pevs[0].pos == boss.pos, "[v14b/aegis] boss_skill{skill:shield_pulse, amount:94.875, variant:aegis, pos}")
+	check(_has_sfx("boss_skill"), "[v14b/aegis] 护盾脉冲发 boss_skill 音效")
+	# 不重复触发：再次受伤只扣现有护盾，不再补盾
+	_clear_logs()
+	var sh_before: float = boss.shield
+	var hp_before: float = boss.hp
+	g._damage(boss, 10.0, null, true)
+	check(_boss_skill_events("shield_pulse").is_empty() and approx(boss.shield, sh_before - 10.0) and approx(boss.hp, hp_before), "[v14b/aegis] 护盾脉冲只触发一次（再次受伤仅扣盾 10，不重复补盾）", "shield=%f" % boss.shield)
+	# 补盾不超过 shield_max
+	boss.shield_pulsed = false
+	boss.shield = boss.shield_max * 0.9
+	boss.hp = boss.max_hp * 0.49
+	_clear_logs()
+	g._damage(boss, 1.0, null, true)  # 已有 90% 盾 + 脉冲 55% → 封顶 100%
+	check(bool(boss.shield_pulsed) and approx(boss.shield, boss.shield_max), "[v14b/aegis] 脉冲补盾封顶 shield_max（90% + 55% → 100%）", "shield=%f" % boss.shield)
+	# 死亡时不触发
+	var gd = _new_game(0, true)
+	_start_clean_wave(gd)
+	var bd = _spawn_boss_at(gd, 6)
+	bd.summoned = 2
+	bd.shield = 0.0
+	bd.hp = 10.0
+	_clear_logs()
+	gd._damage(bd, 1000.0, null, false)
+	check(gd._find_enemy(bd) < 0 and not bool(bd.shield_pulsed) and _boss_skill_events("shield_pulse").is_empty(), "[v14b/aegis] 死亡时不触发护盾脉冲")
+
+
+func _test_23c_brood_summon_and_death_burst() -> void:
+	_clear_logs()
+	var g = _new_game(0, true)
+	_start_clean_wave(g)
+	var boss = _spawn_boss_at(g, 12)
+	check(str(boss.boss_variant) == "brood" and approx(boss.hp, 950.0 * 1.05) and approx(boss.shield, 150.0 * 0.90) and approx(boss.speed, 27.0 * (1.0 + 0.012 * 11.0) * 0.96), "[v14b/brood] W12 生成：HP×1.05 / 护盾×0.90 / 移速×0.96", "hp=%f shield=%f speed=%f" % [boss.hp, boss.shield, boss.speed])
+	boss.shield = 0.0
+	boss.hp = boss.max_hp * 0.67
+	_clear_logs()
+	g._damage(boss, boss.max_hp * 0.02, null, true)  # 65% 血：跨过 66%
+	check(int(boss.summoned) == 1 and g.enemies.size() == 3, "[v14b/brood] 65% 血触发召唤（Boss + 2 子体）", "summoned=%d n=%d" % [int(boss.summoned), g.enemies.size()])
+	var ch1: Dictionary = g.enemies[1]
+	var ch2: Dictionary = g.enemies[2]
+	check(str(ch1.kind) == "splitter" and str(ch2.kind) == "splitter", "[v14b/brood] 66% 召唤 2 只 splitter（增殖母体专属召唤表）")
+	var sevs: Array = _boss_skill_events("summon")
+	check(sevs.size() == 1 and str(sevs[0].kind) == "splitter" and str(sevs[0].variant) == "brood" and sevs[0].pos == boss.pos, "[v14b/brood] boss_skill{skill:summon, kind:splitter, variant:brood, pos}")
+	check(str(ch1.boss_variant) == "" and ch1.shield_pulsed == false, "[v14b/brood] 召唤子体 boss_variant=\"\"、shield_pulsed=false")
+	# 击杀 Boss：死亡触发 death_burst 爆出 4 只 spore + 击杀事件带 variant
+	boss.hp = 10.0
+	_clear_logs()
+	g._damage(boss, 100000.0, null, false)
+	check(g._find_enemy(boss) < 0, "[v14b/brood] Boss 被击杀并移除")
+	var db_children: Array = []
+	for e in g.enemies:
+		if str(e.kind) == "spore":
+			db_children.append(e)
+	check(db_children.size() == 4 and str(db_children[0].kind) == "spore" and str(db_children[3].kind) == "spore", "[v14b/brood] 亡语裂解：爆出 4 只 spore", "n=%d" % db_children.size())
+	check(g.enemies.size() == 6, "[v14b/brood] 场上剩余 2 只召唤 splitter + 4 只亡语 spore", "enemies=%d" % g.enemies.size())
+	var dbevs: Array = _boss_skill_events("death_burst")
+	check(dbevs.size() == 1 and str(dbevs[0].kind) == "spore" and str(dbevs[0].variant) == "brood" and dbevs[0].pos == boss.pos, "[v14b/brood] boss_skill{skill:death_burst, kind:spore, variant:brood, pos}")
+	var kevs: Array = _events_of("kill")
+	check(kevs.size() == 1 and str(kevs[0].kind) == "boss" and str(kevs[0].get("variant", "")) == "brood", "[v14b/brood] kill 事件保留原字段并带 variant=brood")
+	check(_has_sfx("boss_kill") and _has_sfx("boss_skill"), "[v14b/brood] 击杀发 boss_kill 音效 + 亡语发 boss_skill 音效")
+	check(db_children[0].has("boss_variant") and str(db_children[0].boss_variant) == "" and db_children[0].shield_pulsed == false, "[v14b/brood] 亡语子体不带变体（boss_variant=\"\"、shield_pulsed=false）")
+	# 33% 阈值：spore ×5（同时设置 summoned=1 隔离第一档）
+	var g2 = _new_game(0, true)
+	_start_clean_wave(g2)
+	var boss2 = _spawn_boss_at(g2, 12)
+	boss2.summoned = 1
+	boss2.shield = 0.0
+	boss2.hp = boss2.max_hp * 0.34
+	_clear_logs()
+	g2._damage(boss2, boss2.max_hp * 0.02, null, true)  # 32% 血
+	check(int(boss2.summoned) == 2 and g2.enemies.size() == 6, "[v14b/brood] 32% 血触发第二档召唤：spore ×5", "n=%d" % g2.enemies.size())
+	var spore_n := 0
+	for e in g2.enemies:
+		if str(e.kind) == "spore":
+			spore_n += 1
+	check(spore_n == 5, "[v14b/brood] 33% 阈值召唤 5 只 spore", "spore=%d" % spore_n)
+
+
+func _test_23d_sky_lord_flying_and_enrage() -> void:
+	_clear_logs()
+	var g = _new_game(0, true)
+	_start_clean_wave(g)
+	var boss = _spawn_boss_at(g, 16)
+	boss.shield = 0.0
+	boss.hp = boss.max_hp * 0.67
+	_clear_logs()
+	g._damage(boss, boss.max_hp * 0.02, null, true)  # 65% 血
+	var kids: Array = g.enemies.slice(1)
+	check(int(boss.summoned) == 1 and kids.size() == 2 and str(kids[0].kind) == "phage" and str(kids[1].kind) == "phage", "[v14b/sky_lord] 66% 召唤飞行 phage ×2", "n=%d" % kids.size())
+	var sevs: Array = _boss_skill_events("summon")
+	check(sevs.size() == 1 and str(sevs[0].kind) == "phage" and str(sevs[0].variant) == "sky_lord", "[v14b/sky_lord] summon 事件 kind=phage / variant=sky_lord")
+	var exit_pos: Vector2 = Data.cell_center(g.map.exit)
+	var fly_ok := true
+	for k in kids:
+		if not g._is_flying(str(k.kind)):
+			fly_ok = false
+		if k.cell != boss.cell or k.target_cell != k.cell:
+			fly_ok = false
+		if not approx(float(k.remaining), k.pos.distance_to(exit_pos) / Data.GRID, 0.001):
+			fly_ok = false
+	check(fly_ok, "[v14b/sky_lord] 飞行子体参数正确：cell=target_cell=父格、remaining=直线距离/GRID、_is_flying=true")
+	# 飞行逻辑：直线飞向出口（不受地面流场/格子限制），remaining 按新位置更新
+	var ph: Dictionary = kids[0]
+	ph.speed = 100.0
+	ph.slow_timer = 0.0
+	var dist_before: float = ph.pos.distance_to(exit_pos)
+	g.update(0.05)
+	var dist_after: float = ph.pos.distance_to(exit_pos)
+	check(approx(dist_before - dist_after, 100.0 * 0.05, 0.01), "[v14b/sky_lord] 召唤 phage 按飞行逻辑直线逼近出口：0.05s 前进 5px", "delta=%f" % (dist_before - dist_after))
+	check(approx(float(ph.remaining), dist_after / Data.GRID, 0.001) and ph.target_cell == ph.cell, "[v14b/sky_lord] 飞行移动后 remaining 按到出口直线距离更新、target_cell 跟随所在格")
+
+	# 35% 提前狂暴 + 移速 ×1.55
+	var ge = _new_game(0, true)
+	_start_clean_wave(ge)
+	var be = _spawn_boss_at(ge, 16)
+	be.summoned = 2
+	be.shield = 0.0
+	be.hp = be.max_hp * 0.36
+	_clear_logs()
+	var prev_p: float = be.progress
+	ge.update(0.05)
+	check(not be.enraged and _boss_skill_events("enrage").is_empty() and approx(be.progress - prev_p, 27.0 * (1.0 + 0.012 * 15.0) * 1.15 * 0.05, 0.001), "[v14b/sky_lord] 36% 血（>35%）不狂暴，按变体基础速度移动", "delta=%f" % (be.progress - prev_p))
+	be.hp = be.max_hp * 0.34
+	_clear_logs()
+	prev_p = be.progress
+	ge.update(0.05)
+	check(be.enraged and _has_sfx("boss_skill"), "[v14b/sky_lord] 34% 血（<=35%）提前进入狂暴并发 boss_skill")
+	var eevs: Array = _boss_skill_events("enrage")
+	check(eevs.size() == 1 and str(eevs[0].variant) == "sky_lord" and not eevs[0].has("kind"), "[v14b/sky_lord] enrage 事件带 variant=sky_lord、不带 kind")
+	check(approx(be.progress - prev_p, 27.0 * (1.0 + 0.012 * 15.0) * 1.15 * 1.55 * 0.05, 0.001), "[v14b/sky_lord] 狂暴速度 = 基础(27*1.18*1.15) × 1.55", "delta=%f" % (be.progress - prev_p))
+
+
+func _test_23e_apex_full_kit() -> void:
+	# 召唤两档：66% shield×2 / 33% phage×2
+	_clear_logs()
+	var gs = _new_game(0, true)
+	_start_clean_wave(gs)
+	var bs = _spawn_boss_at(gs, 20)
+	bs.shield = 0.0
+	bs.hp = bs.max_hp * 0.67
+	_clear_logs()
+	gs._damage(bs, bs.max_hp * 0.02, null, true)  # 65%
+	var k1: Array = gs.enemies.slice(1)
+	check(int(bs.summoned) == 1 and k1.size() == 2 and str(k1[0].kind) == "shield" and str(k1[1].kind) == "shield", "[v14b/apex] 66% 召唤 shield ×2", "n=%d" % k1.size())
+	check(approx(k1[0].shield, 80.0) and str(k1[0].boss_variant) == "", "[v14b/apex] 召唤盾兵护盾 80（第 20 波不乘无尽成长）、无变体 key")
+	var sevs: Array = _boss_skill_events("summon")
+	check(sevs.size() == 1 and str(sevs[0].kind) == "shield" and str(sevs[0].variant) == "apex", "[v14b/apex] 第一档 summon 事件 kind=shield / variant=apex")
+	bs.shield_pulsed = true  # 隔离护盾脉冲，只验证第二档召唤
+	bs.hp = bs.max_hp * 0.34
+	var before_n: int = gs.enemies.size()
+	_clear_logs()
+	gs._damage(bs, bs.max_hp * 0.02, null, true)  # 32%
+	var k2: Array = gs.enemies.slice(before_n)
+	check(int(bs.summoned) == 2 and k2.size() == 2 and str(k2[0].kind) == "phage" and str(k2[1].kind) == "phage", "[v14b/apex] 33% 召唤 phage ×2（飞行）", "n=%d" % k2.size())
+	sevs = _boss_skill_events("summon")
+	check(sevs.size() == 1 and str(sevs[0].kind) == "phage" and str(sevs[0].variant) == "apex", "[v14b/apex] 第二档 summon 事件 kind=phage / variant=apex")
+	check(gs._is_flying(str(k2[0].kind)) and k2[0].target_cell == k2[0].cell and approx(float(k2[0].remaining), k2[0].pos.distance_to(Data.cell_center(gs.map.exit)) / Data.GRID, 0.001), "[v14b/apex] 33% 召唤的 phage 飞行参数正确")
+
+	# 50% 护盾脉冲（ratio 0.50）+ 不重复
+	var gp = _new_game(0, true)
+	_start_clean_wave(gp)
+	var bp = _spawn_boss_at(gp, 20)
+	bp.summoned = 2
+	bp.shield = 0.0
+	bp.hp = bp.max_hp * 0.51
+	_clear_logs()
+	gp._damage(bp, bp.max_hp * 0.02, null, true)  # 49%
+	var exp_add: float = bp.shield_max * 0.50
+	check(bool(bp.shield_pulsed) and approx(bp.shield, exp_add, 0.001) and approx(exp_add, 202.5 * 0.50, 0.001), "[v14b/apex] 50% 血触发护盾脉冲：恢复 202.5*0.50=101.25 护盾", "shield=%f" % bp.shield)
+	var pevs: Array = _boss_skill_events("shield_pulse")
+	check(pevs.size() == 1 and approx(float(pevs[0].amount), exp_add, 0.001) and str(pevs[0].variant) == "apex", "[v14b/apex] boss_skill{skill:shield_pulse, amount:101.25, variant:apex}")
+	_clear_logs()
+	gp._damage(bp, 10.0, null, true)
+	check(_boss_skill_events("shield_pulse").is_empty() and approx(bp.shield, exp_add - 10.0, 0.001), "[v14b/apex] 护盾脉冲只触发一次")
+
+	# 35% 狂暴 ×1.60
+	var ge = _new_game(0, true)
+	_start_clean_wave(ge)
+	var be = _spawn_boss_at(ge, 20)
+	be.summoned = 2
+	be.shield = 0.0
+	be.shield_pulsed = true
+	be.hp = be.max_hp * 0.36
+	_clear_logs()
+	var prev_p: float = be.progress
+	ge.update(0.05)
+	check(not be.enraged and _boss_skill_events("enrage").is_empty() and approx(be.progress - prev_p, 27.0 * (1.0 + 0.012 * 19.0) * 1.05 * 0.05, 0.001), "[v14b/apex] 36% 血（>35%）不狂暴", "delta=%f" % (be.progress - prev_p))
+	be.hp = be.max_hp * 0.34
+	_clear_logs()
+	prev_p = be.progress
+	ge.update(0.05)
+	var eevs: Array = _boss_skill_events("enrage")
+	check(be.enraged and eevs.size() == 1 and str(eevs[0].variant) == "apex" and not eevs[0].has("kind"), "[v14b/apex] 34% 血（<=35%）狂暴，enrage 事件带 variant=apex、不带 kind")
+	check(approx(be.progress - prev_p, 27.0 * (1.0 + 0.012 * 19.0) * 1.05 * 1.60 * 0.05, 0.001), "[v14b/apex] 狂暴速度 = 基础(27*1.228*1.05) × 1.60", "delta=%f" % (be.progress - prev_p))
+
+
+func _test_23f_raw_boss_fallback() -> void:
+	# 手写 Boss 字典（不含 boss_variant / shield_pulsed）：全部技能回退 Data.ENEMIES["boss"] 默认逻辑
+	_clear_logs()
+	var g = _new_game(0, true)
+	_start_clean_wave(g)
+	var rb = _make_enemy(g, "boss", Vector2i(5, 5), {"hp": 950.0, "max_hp": 950.0, "shield": 150.0, "remaining": 10.0})
+	check(not rb.has("boss_variant") and not rb.has("shield_pulsed"), "[v14b/compat] 手写 Boss 字典不含 boss_variant/shield_pulsed 键")
+	check(g._boss_variant_of(rb).is_empty(), "[v14b/compat] 无变体 Boss _boss_variant_of 返回 {}，走默认逻辑")
+	_clear_logs()
+	g._damage(rb, 650.0, null, true)  # 650 伤害：盾吸 150，扣血 500 → hp 450 (47.4%)
+	check(approx(rb.shield, 0.0) and approx(rb.hp, 450.0), "[v14b/compat] 准备：护盾吸收 150、扣血 500 → hp 450", "shield=%f hp=%f" % [rb.shield, rb.hp])
+	var sevs: Array = _boss_skill_events("summon")
+	check(sevs.size() == 1 and str(sevs[0].kind) == "bacteria" and str(sevs[0].variant) == "" and int(rb.summoned) == 1, "[v14b/compat] 默认召唤：66% 阈值召唤 bacteria ×2（事件 variant 为空串）")
+	check(_boss_skill_events("shield_pulse").is_empty() and not rb.has("shield_pulsed"), "[v14b/compat] 无变体 Boss 不触发护盾脉冲、不写入 shield_pulsed")
+	# 击杀：无 death_burst，kill 事件 variant 为空串
+	rb.hp = 10.0
+	_clear_logs()
+	g._damage(rb, 1000.0, null, true)
+	var kevs: Array = _events_of("kill")
+	check(g._find_enemy(rb) < 0 and kevs.size() == 1 and str(kevs[0].get("variant", "x")) == "" and _boss_skill_events("death_burst").is_empty(), "[v14b/compat] 无变体 Boss 击杀：无亡语裂解，kill.variant 为空串")
+	check(not _has_sfx("boss_skill"), "[v14b/compat] 无变体 Boss 击杀不额外发 boss_skill 音效")
 
 
 # ── 9. 白名单 / payload / 覆盖度 ────────────────────────

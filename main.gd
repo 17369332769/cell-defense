@@ -8,11 +8,13 @@ const GameCoreScript := preload("res://scripts/game.gd")
 const RendererScript := preload("res://scripts/renderer.gd")
 const UIScript := preload("res://scripts/ui.gd")
 const AudioScript := preload("res://scripts/audio.gd")
+const ShowcaseScript := preload("res://scripts/showcase.gd")
 
 var game
 var renderer
 var ui
 var audio
+var showcase
 
 func _ready() -> void:
 	game = GameCoreScript.new()
@@ -35,7 +37,39 @@ func _ready() -> void:
 		ui.connect("music_volume_changed", Callable(audio, "set_music_volume"))
 	if ui.has_signal("sfx_volume_changed") and audio.has_method("set_sfx_volume"):
 		ui.connect("sfx_volume_changed", Callable(audio, "set_sfx_volume"))
+	# v14c：特效演武场（默认关闭零开销；仅从标题页入口打开）
+	showcase = ShowcaseScript.new()
+	showcase.z_index = 200
+	add_child(showcase)
+	if ui.has_signal("showcase_requested"):
+		ui.connect("showcase_requested", Callable(self, "_open_showcase"))
+	if showcase.has_signal("closed"):
+		showcase.connect("closed", Callable(self, "_on_showcase_closed"))
+	if showcase.has_signal("sfx_requested"):
+		showcase.connect("sfx_requested", Callable(audio, "play"))
 	_sync_audio_to_ui()
+
+func _showcase_open() -> bool:
+	return showcase != null and showcase.has_method("is_open") and bool(showcase.is_open())
+
+func _open_showcase() -> void:
+	if showcase == null or _showcase_open():
+		return
+	if _codex_open() and ui.has_method("close_codex"):
+		ui.close_codex()
+	renderer.visible = false
+	renderer.set_process(false)
+	ui.visible = false
+	ui.set_process(false)
+	showcase.open()
+
+func _on_showcase_closed() -> void:
+	renderer.visible = true
+	renderer.set_process(true)
+	ui.visible = true
+	ui.set_process(true)
+	renderer.queue_redraw()
+	ui.queue_redraw()
 
 func _sync_audio_to_ui() -> void:
 	ui.set("muted", audio.muted)
@@ -60,6 +94,10 @@ func _codex_open() -> bool:
 	return ui != null and ui.has_method("is_codex_open") and bool(ui.is_codex_open())
 
 func _process(delta: float) -> void:
+	if _showcase_open():
+		if audio.has_method("set_boss_intensity"):
+			audio.set_boss_intensity(false)
+		return
 	game.update(minf(delta, 0.05))
 	_sync_audio_to_ui()
 	# v7：Boss 战高压音乐联动
@@ -73,6 +111,12 @@ func _process(delta: float) -> void:
 	renderer.hover_enabled = in_game and not game.paused and not _codex_open() and ui.selected_tower.is_empty() and not ui.is_over_ui(mouse)
 
 func _unhandled_input(event: InputEvent) -> void:
+	if _showcase_open():
+		if event is InputEventKey and event.pressed and not event.echo:
+			showcase.handle_key(event.keycode)
+		elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+			showcase.handle_click(get_global_mouse_position())
+		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		_handle_key(event.keycode)
 	elif event is InputEventMouseButton and event.pressed:
@@ -114,6 +158,9 @@ func _handle_key(keycode: int) -> void:
 			ui.close_codex()
 		return
 	match keycode:
+		KEY_G:
+			if game.state == "menu":
+				_open_showcase()
 		KEY_H:
 			if ui.has_method("toggle_codex"):
 				ui.toggle_codex()
