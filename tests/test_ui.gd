@@ -2041,28 +2041,29 @@ func _test_v4_mutation_banner() -> void:
 	_check(_ui.ready_banner_visible(), "ready 且无 Boss 警告时横幅可见")
 	await _wait_frames(3)
 
-	# 第 12 波（普通最终波）：红字 + 首领
-	_mock.wave = 11
-	var pv12: Dictionary = _ui._next_wave_preview()
-	_eq(pv12["is_final"], true, "普通模式第 12 波 is_final")
-	_eq(pv12["has_boss"], true, "第 12 波含首领")
-	_check(str(pv12["warning_text"]).contains("最终波"), "最终波提示含“最终波”")
-	_check(str(pv12["warning_text"]).contains("首领"), "最终波提示含“首领”")
-	var r12: Rect2 = _ui.ready_banner_rect()
-	_check(r12.size.y > r3.size.y, "最终波横幅比普通变异波更高")
+	# 第 20 波（普通最终波）：红字 + 首领
+	_mock.wave = Data.TOTAL_WAVES - 1
+	var pv20: Dictionary = _ui._next_wave_preview()
+	_eq(pv20["is_final"], true, "普通模式第 20 波 is_final")
+	_eq(pv20["has_boss"], true, "第 20 波含首领")
+	_check(str(pv20["warning_text"]).contains("最终波"), "最终波提示含“最终波”")
+	_check(str(pv20["warning_text"]).contains("首领"), "最终波提示含“首领”")
+	var r20: Rect2 = _ui.ready_banner_rect()
+	_check(r20.size.y > r3.size.y, "最终波横幅比普通变异波更高")
 	await _wait_frames(3)
-	# 无尽模式第 12 波不算最终波
+	# 无尽模式第 20 波不算最终波
 	_mock.mode = "endless"
 	var pve: Dictionary = _ui._next_wave_preview()
 	_eq(pve["is_final"], false, "无尽模式不标最终波")
 	_mock.mode = "normal"
 
-	# 第 11 波（非最终首领波）
-	_mock.wave = 10
-	var pv11: Dictionary = _ui._next_wave_preview()
-	_eq(pv11["is_final"], false, "第 11 波 is_final=false")
-	_eq(pv11["has_boss"], true, "第 11 波 has_boss=true")
-	_check(str(pv11["warning_text"]).contains("首领"), "首领波提示含“首领”")
+	# 第 12 波 / 第 16 波（非最终首领波）
+	for boss_w in [12, 16]:
+		_mock.wave = boss_w - 1
+		var pvb: Dictionary = _ui._next_wave_preview()
+		_eq(pvb["is_final"], false, "第 %d 波 is_final=false" % boss_w)
+		_eq(pvb["has_boss"], true, "第 %d 波 has_boss=true" % boss_w)
+		_check(str(pvb["warning_text"]).contains("首领"), "第 %d 波首领提示含“首领”" % boss_w)
 
 	# 与 Boss 警告互斥：_boss_warn_t > 0 时隐藏 ready 横幅，二者不会同屏重叠
 	_mock.wave = 11
@@ -2222,11 +2223,19 @@ func _test_v4_result() -> void:
 	_eq(int(_ui._wave_log_window(shuffled, 12)[0]["wave"]), 1, "成绩条按波次排序")
 	var log20: Array = []
 	for i in range(20):
-		log20.append({"wave": i + 1, "score": i * 10, "kills": i, "leaks": 0, "mutation": ""})
+		log20.append({"wave": i + 1, "score": i * 10, "kills": i, "leaks": 0, "mutation": "armored" if i == 2 else ""})
 	var win: Array = _ui._wave_log_window(log20, 12)
 	_eq(win.size(), 12, "超过 12 波只取 12 条")
 	_eq(int(win[0]["wave"]), 9, "取最后 12 波（从第 9 波开始）")
 	_eq(int(win[11]["wave"]), 20, "最后一条第 20 波")
+	_eq(_ui._wave_log_window(log20, Data.TOTAL_WAVES).size(), 20, "v13: 普通 20 波全部显示")
+	var log25: Array = []
+	for i in range(25):
+		log25.append({"wave": i + 1, "score": 100 + i * 25, "kills": 10 + i, "leaks": 0, "mutation": ""})
+	var win20: Array = _ui._wave_log_window(log25, Data.TOTAL_WAVES)
+	_eq(win20.size(), 20, "v13: 无尽超过 20 波只取最后 20 条")
+	_eq(int(win20[0]["wave"]), 6, "v13: 无尽 25 波取最后 20 条从第 6 波开始")
+	_eq(int(win20[19]["wave"]), 25, "v13: 无尽 25 波最后一条第 25 波")
 	_eq(_ui._wave_log_window([{"wave": 1}, "bad", null, {"wave": 2}], 12).size(), 2, "非法记录被过滤")
 
 	# 普通胜利：12 波结果 + 用时 + 连击
@@ -4164,7 +4173,7 @@ func _test_v9_evo_and_banner() -> void:
 	var banner_w: float = _ui.ready_banner_rect().size.x
 	_eq(banner_w, 520.0, "v9: 预告横幅宽 520 不变")
 	_check(_ui.has_method("banner_enemy_layout"), "v9: 提供 banner_enemy_layout 布局辅助")
-	for wn in [1, 4, 12]:
+	for wn in [1, 4, 12, 20]:
 		_mock.wave = wn - 1
 		await _wait_frames(3)
 		var segs: Array = _banner_test_segs(wn)
@@ -4177,14 +4186,14 @@ func _test_v9_evo_and_banner() -> void:
 			_eq(segs.size(), 4, "v9: 第 4 波含 4 种敌人")
 			_check(bool(lay["fit"]), "v9: 第 4 波 4 种敌人完整展示无需截断")
 			_eq(int(lay["n_show"]), 4, "v9: 第 4 波 n_show == 4")
-		if wn == 12:
-			_check(segs.size() >= 5, "v9: 第 12 波多敌人混合（%d 种）" % segs.size())
+		if wn == 12 or wn == 20:
+			_check(segs.size() >= 5, "v9: 第 %d 波多敌人混合（%d 种）" % [wn, segs.size()])
 			var has_boss: bool = false
 			for sg in segs:
 				if bool(sg.get("boss", false)):
 					has_boss = true
-			_check(has_boss, "v9: 第 12 波含 Boss")
-			_check(tw <= 492.0, "v9: 第 12 波 Boss 波宽不溢出")
+			_check(has_boss, "v9: 第 %d 波含 Boss" % wn)
+			_check(tw <= 492.0, "v9: 第 %d 波 Boss 波宽不溢出" % wn)
 	# 极端截断：9 种敌人同时出现仍不溢出并走省略号分支
 	var all_segs: Array = []
 	for kind in Data.ENEMY_ORDER:

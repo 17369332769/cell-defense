@@ -40,7 +40,7 @@ static func pos_to_cell(pos: Vector2) -> Vector2i:
 
 # ── 规则数值 ──────────────────────────────────────────
 const MAX_HEALTH := 20
-const TOTAL_WAVES := 12
+const TOTAL_WAVES := 20
 const AUTO_WAVE_DELAY := 4.0        # 清波后自动开始下一波的倒计时（秒）
 const EARLY_CALL_BASE := 5          # 提前召唤奖励基础金币
 const EARLY_CALL_PER_SEC := 2       # 提前召唤每剩余 1 秒额外奖励
@@ -100,7 +100,7 @@ const DIFFICULTIES := [
 ]
 
 const MODES := [
-	{"key": "normal", "name": "普通模式", "desc": "守住 12 波即胜利"},
+	{"key": "normal", "name": "普通模式", "desc": "守住 20 波即胜利"},
 	{"key": "endless", "name": "无尽模式", "desc": "无限波次，冲击最高分"},
 ]
 
@@ -607,10 +607,11 @@ const WAVES := [
 	{
 		"hp_scale": 1.72,
 		"groups": [
-			{"kind": "boss", "count": 2, "interval": 1.6, "gap": 1.2},
-			{"kind": "shield", "count": 4, "interval": 1.0, "gap": 0.8},
-			{"kind": "sprinter", "count": 8, "interval": 0.50, "gap": 0.6},
-			{"kind": "phage", "count": 4, "interval": 0.90, "gap": 0.0},
+			{"kind": "sprinter", "count": 10, "interval": 0.46, "gap": 0.7},
+			{"kind": "shield", "count": 5, "interval": 0.95, "gap": 0.7},
+			{"kind": "aerosol", "count": 12, "interval": 0.38, "gap": 0.6},
+			{"kind": "phage", "count": 5, "interval": 0.85, "gap": 0.6},
+			{"kind": "virus", "count": 14, "interval": 0.38, "gap": 0.0},
 		],
 	},
 	{
@@ -624,9 +625,98 @@ const WAVES := [
 			{"kind": "phage", "count": 4, "interval": 0.90, "gap": 0.0},
 		],
 	},
+	{
+		"hp_scale": 2.00,
+		"groups": [
+			{"kind": "bacteria", "count": 10, "interval": 0.70, "gap": 0.8},
+			{"kind": "shield", "count": 7, "interval": 0.90, "gap": 0.7},
+			{"kind": "phage", "count": 6, "interval": 0.82, "gap": 0.6},
+			{"kind": "virus", "count": 18, "interval": 0.34, "gap": 0.0},
+		],
+	},
+	{
+		"hp_scale": 2.16,
+		"groups": [
+			{"kind": "splitter", "count": 8, "interval": 0.82, "gap": 0.8},
+			{"kind": "spore", "count": 24, "interval": 0.22, "gap": 0.7},
+			{"kind": "sprinter", "count": 10, "interval": 0.45, "gap": 0.6},
+			{"kind": "aerosol", "count": 14, "interval": 0.36, "gap": 0.0},
+		],
+	},
+	{
+		"hp_scale": 2.34,
+		"groups": [
+			{"kind": "shield", "count": 8, "interval": 0.88, "gap": 0.7},
+			{"kind": "bacteria", "count": 10, "interval": 0.68, "gap": 0.7},
+			{"kind": "phage", "count": 7, "interval": 0.80, "gap": 0.6},
+			{"kind": "sprinter", "count": 12, "interval": 0.44, "gap": 0.6},
+			{"kind": "aerosol", "count": 12, "interval": 0.36, "gap": 0.0},
+		],
+	},
+	{
+		"hp_scale": 2.54,
+		"groups": [
+			{"kind": "boss", "count": 2, "interval": 1.6, "gap": 1.0},
+			{"kind": "shield", "count": 8, "interval": 0.88, "gap": 0.7},
+			{"kind": "splitter", "count": 7, "interval": 0.80, "gap": 0.7},
+			{"kind": "phage", "count": 6, "interval": 0.80, "gap": 0.6},
+			{"kind": "spore", "count": 22, "interval": 0.22, "gap": 0.6},
+			{"kind": "aerosol", "count": 14, "interval": 0.35, "gap": 0.0},
+		],
+	},
+	{
+		"hp_scale": 2.76,
+		"groups": [
+			{"kind": "sprinter", "count": 14, "interval": 0.42, "gap": 0.7},
+			{"kind": "spore", "count": 26, "interval": 0.22, "gap": 0.7},
+			{"kind": "aerosol", "count": 16, "interval": 0.34, "gap": 0.6},
+			{"kind": "phage", "count": 8, "interval": 0.76, "gap": 0.6},
+			{"kind": "shield", "count": 7, "interval": 0.86, "gap": 0.0},
+		],
+	},
+	{
+		"hp_scale": 3.00,
+		"groups": [
+			{"kind": "bacteria", "count": 12, "interval": 0.65, "gap": 0.7},
+			{"kind": "splitter", "count": 9, "interval": 0.78, "gap": 0.7},
+			{"kind": "shield", "count": 9, "interval": 0.84, "gap": 0.6},
+			{"kind": "phage", "count": 8, "interval": 0.75, "gap": 0.6},
+			{"kind": "sprinter", "count": 12, "interval": 0.42, "gap": 0.0},
+		],
+	},
+	{
+		"hp_scale": 3.26,
+		"groups": [
+			{"kind": "shield", "count": 10, "interval": 0.82, "gap": 0.7},
+			{"kind": "bacteria", "count": 12, "interval": 0.64, "gap": 0.7},
+			{"kind": "splitter", "count": 8, "interval": 0.76, "gap": 0.6},
+			{"kind": "phage", "count": 9, "interval": 0.74, "gap": 0.6},
+			{"kind": "aerosol", "count": 16, "interval": 0.34, "gap": 0.6},
+			{"kind": "sprinter", "count": 12, "interval": 0.40, "gap": 0.0},
+		],
+	},
+	{
+		"hp_scale": 3.55,
+		"groups": [
+			{"kind": "spore", "count": 24, "interval": 0.22, "gap": 0.7},
+			{"kind": "splitter", "count": 8, "interval": 0.76, "gap": 0.7},
+			{"kind": "boss", "count": 3, "interval": 1.6, "gap": 1.0},
+			{"kind": "shield", "count": 10, "interval": 0.82, "gap": 0.6},
+			{"kind": "aerosol", "count": 16, "interval": 0.34, "gap": 0.6},
+			{"kind": "phage", "count": 8, "interval": 0.74, "gap": 0.0},
+		],
+	},
 ]
 
-# 取第 wave_number 波（1 基）的波次定义：1..12 用 WAVES；之后为无尽模式程序生成（循环 12 波模板并递增血量/节奏，每 4 波追加首领）。
+# 无尽模式（wave > TOTAL_WAVES）平滑衔接参数：
+# - 血量从终局波（第 20 波 hp_scale=3.55）基线单调递增（每波 ×1.14），避免跌回第 1 波造成难度断崖；
+# - 刷怪模板循环后期 6 个非首领高强度编组（W13/14/15/17/18/19），其中第 6 项 W19 含分裂菌，
+#   使无尽模式每 6 波一次的「增殖」变异与第 24/28/32... 每 4 波一次的首领波都能无缝轮转。
+const ENDLESS_HP_GROWTH := 1.14
+const ENDLESS_TEMPLATE_INDICES: Array[int] = [12, 13, 14, 16, 17, 18]
+
+# 取第 wave_number 波（1 基）的波次定义：1..20 用 WAVES（第 6/12/16/20 波首领阶梯）；
+# 21+ 为无尽模式程序生成（承接第 20 波血量基线单调递增、循环后期编组并加快刷怪、每 4 波追加首领）。
 # v4：返回值额外包含 "mutation"（变异 key，""=无）与 "mutation_info"（变异表条目，无则 {}）。
 # 注意：每次返回新字典（不要直接与 Data.WAVES[i] 做整字典 == 比较，应比较 hp_scale/groups 等字段）。
 static func wave_def(wave_number: int) -> Dictionary:
@@ -641,8 +731,10 @@ static func _wave_base(wave_number: int) -> Dictionary:
 	var n: int = WAVES.size()
 	if wave_number <= n:
 		return (WAVES[clampi(wave_number - 1, 0, n - 1)] as Dictionary).duplicate(true)
-	var template: Dictionary = WAVES[(wave_number - 1) % n]
 	var extra: int = wave_number - n
+	var tpl_idx: int = ENDLESS_TEMPLATE_INDICES[(extra - 1) % ENDLESS_TEMPLATE_INDICES.size()]
+	var template: Dictionary = WAVES[tpl_idx]
+	var base_hp: float = float(WAVES[n - 1].get("hp_scale", 1.0))
 	var groups: Array = []
 	for g in template.get("groups", []):
 		var ng: Dictionary = g.duplicate()
@@ -651,20 +743,20 @@ static func _wave_base(wave_number: int) -> Dictionary:
 	if wave_number % 4 == 0:
 		groups.append({
 			"kind": "boss",
-			"count": 1 + int(extra / 12),
+			"count": 3 + int(extra / 12),
 			"interval": 1.4,
 			"gap": 0.8,
 		})
 	return {
-		"hp_scale": float(template.get("hp_scale", 1.0)) * pow(1.16, float(extra)),
+		"hp_scale": base_hp * pow(ENDLESS_HP_GROWTH, float(extra)),
 		"groups": groups,
 	}
 
 # 第 wave_number 波的变异 key（""=无变异）。纯函数：只看波次号与该波刷怪列表，方便测试复现。
 # 规则：wave < MUTATION_START_WAVE → ""；否则从 MUTATION_ORDER[(wave - START) % 6] 开始，
 # 按顺序向后找第一个“可用”变异（applies_to 为空 = 全体可用；否则该波刷怪列表须含对应 kind）。
-# 普通 12 波结果：1-2 无；3 甲壳硬化 / 4 隔热膜 / 5 迅捷 / 6 狂化 / 7 再生 / 8 增殖 /
-# 9 甲壳硬化 / 10 隔热膜 / 11 迅捷 / 12 狂化；无尽模式同规则循环（第 8、10 波外的增殖波自动顺延）。
+# 普通 20 波结果：1-2 无；3-8 / 9-14 / 15-20 恰好完整轮转 3 轮 6 种变异（8/14/20 波均含分裂菌）；
+# 无尽 21+ 波同规则循环（第 26/32/38... 增殖波落到含分裂菌的 W19 模板，同样无缝轮转）。
 static func mutation_for_wave(wave_number: int) -> String:
 	if wave_number < 1:
 		return ""
