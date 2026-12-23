@@ -7,3 +7,6 @@ build/
 # 系统文件
 .DS_Store
 *.tmp
+
+# 本地美术设计草稿与 Blender 临时渲染产物（不入库）
+design/
