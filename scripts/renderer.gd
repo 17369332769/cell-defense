@@ -1350,10 +1350,13 @@ func on_event(kind: String, data: Dictionary) -> void:
 			_add_floater(op + Vector2(-4.0, -36.0), "-%d" % leak, Color(1.0, 0.38, 0.42), 22, 0.9, -40.0, 0.0)
 		"shield_break":
 			var pos: Vector2 = data.get("pos", Vector2.ZERO)
+			_add_shake(2.2, 0.12)
 			_add_ring(pos, 8.0, 40.0, Color(0.45, 0.88, 1.0), 0.36, 4.0, "shield")
 			_add_ring(pos, 4.0, 26.0, Color(0.86, 0.98, 1.0), 0.26, 2.5, "ring")
 			_spawn_burst(pos, Color(0.55, 0.92, 1.0), 16, 70.0, 220.0, 1.8, 3.8, 0.25, 0.5, true, 40.0, 1.8)
 			_spawn_burst(pos, Color(0.90, 0.99, 1.0), 8, 40.0, 140.0, 1.4, 2.6, 0.2, 0.4, false, 20.0, 2.0)
+			# v14：6 片沿六边形径向飞散的青白护盾棱片（清脆炸裂）
+			_spawn_ring_particles(pos, Color(0.70, 0.96, 1.0), 6, 12.0, 120.0, 220.0, 3.0, 4.6, 0.24, 0.45, "shard")
 		"split":
 			var pos: Vector2 = data.get("pos", Vector2.ZERO)
 			var col: Color = Color(0.30, 0.90, 0.66)
@@ -1574,6 +1577,9 @@ func _debris_shape_for_kind(kind_name: String) -> String:
 
 # 受击残影：按材料喷 2-3 颗与击杀同材质的碎屑（轻量，避免每击都放通用爆炸）
 func _hit_feedback(pos: Vector2, c: Color) -> void:
+	# v14：高并发护航——粒子池接近上限时普通受击碎屑让位给重击/处决/破盾/击杀/Boss 演出
+	if _particles.size() >= 500:
+		return
 	var kind_name: String = _nearest_enemy_kind(pos)
 	match kind_name:
 		"virus", "phage":
@@ -3466,6 +3472,24 @@ func _tower_derive(info: Dictionary) -> void:
 	info["_holo_col"] = accent.lerp(base_col, 0.35)
 	info["_holo_glow_col"] = accent.lerp(base_col, 0.45)
 	info["_glow_k"] = 0.5 + 0.5 * sin(phase * 0.9)
+	# v14：开火后坐力偏移（快速后坐、平滑回弹；零额外 DC，由精灵中心偏移实现）
+	var kick_max: float = 0.0
+	if str(td.get("shape", "")) != "aura":
+		match type_key:
+			"killer_t":
+				kick_max = 4.8
+			"macrophage":
+				kick_max = 3.4
+			"nk":
+				kick_max = 2.6
+			"plasma":
+				kick_max = 2.4
+			"neutrophil":
+				kick_max = 2.2
+			_:
+				kick_max = 0.0
+	var kick: float = kick_max * fire * fire
+	info["_recoil"] = Vector2(-cos(aim), -sin(aim)) * kick
 
 
 # v12b 批量阶段 1：地面投影 + 荧光底晕 + 旋转全息科技底座 + 升级上升光环 + 悬停环（全部写入图集合批）
@@ -3576,6 +3600,8 @@ func _draw_tower_base(info: Dictionary, skip_static: bool = false) -> void:
 # v12d 快速路径：组内已查好纹理与帧宽，免每塔重复查字典与取尺寸
 func _draw_tower_sprite_tex(info: Dictionary, ttex: Texture2D, fn: int, fw: float, fh: float) -> void:
 	var pos: Vector2 = info["pos"]
+	var recoil: Vector2 = info.get("_recoil", Vector2.ZERO)
+	var pos_r: Vector2 = pos + recoil
 	var tid: int = int(info["_tid"])
 	var sc: float = float(info["_sc"])
 	var fire: float = float(info["_fire"])
@@ -3592,7 +3618,7 @@ func _draw_tower_sprite_tex(info: Dictionary, ttex: Texture2D, fn: int, fw: floa
 	if uk > 0.0:
 		var white_k: float = pow(uk, 1.6) * 0.62
 		mod_col = mod_col.lerp(Color(1.9, 1.82, 1.55, 1.0), white_k)
-	var dest := Rect2(pos.x - half, pos.y - half, tsize, tsize)
+	var dest := Rect2(pos_r.x - half, pos_r.y - half, tsize, tsize)
 	if fn <= 1:
 		draw_texture_rect(ttex, dest, false, mod_col)
 	else:
@@ -3617,7 +3643,8 @@ func _draw_tower_sprite(info: Dictionary) -> void:
 		var fn: int = Data.UI_THEME.sheet_frame_count(ttex)
 		_draw_tower_sprite_tex(info, ttex, fn, float(ttex.get_width()) / float(maxi(fn, 1)), float(ttex.get_height()))
 	else:
-		_set_local(pos, 0.0, Vector2(sc, sc))
+		var pos_r: Vector2 = pos + (info.get("_recoil", Vector2.ZERO) as Vector2)
+		_set_local(pos_r, 0.0, Vector2(sc, sc))
 		_draw_tower_body(type_key, branch, level, aim, base_col, accent, fire, phase, 1.0)
 		_reset_local()
 
@@ -3653,8 +3680,17 @@ func _draw_tower_top(info: Dictionary, skip_static: bool = false) -> void:
 		var adir := Vector2(cos(aim), sin(aim))
 		var mp: Vector2 = pos + adir * (23.5 * lv_scale + 2.0 * fire)
 		var mcol: Color = accent.lerp(base_col, 0.25).lightened(0.2)
-		_batch_disc(mp, 4.2 + 2.8 * fire, _with_a(mcol, 0.24 + 0.28 * fire))
+		_batch_disc(mp, 4.2 + 2.8 * fire, Color(mcol.r, mcol.g, mcol.b, 0.24 + 0.28 * fire))
 		_batch_disc(mp, 2.0 + 1.2 * fire, Color(1.0, 1.0, 1.0, 0.78))
+		if fire > 0.06:
+			# v14：定向炮口星芒（菱形前冲闪光 + 横向短星芒，全部写入顶层合批）
+			var wk: Color = Color(1.0, 1.0, 1.0, 0.88 * fire)
+			_batch_diamond(mp + adir * (3.5 * fire), adir, 7.0 + 7.0 * fire, 2.2 + 2.4 * fire, _with_a(mcol.lightened(0.25), 0.85 * fire))
+			_batch_diamond(mp + adir * (2.0 * fire), adir, 4.0 + 4.0 * fire, 1.2 + 1.2 * fire, wk)
+			var mperp := Vector2(-adir.y, adir.x)
+			var cross_l: float = 6.5 + 5.0 * fire
+			_batch_line(mp - mperp * cross_l, mp + mperp * cross_l, 1.8 + 1.2 * fire, _with_a(mcol.lightened(0.35), 0.75 * fire))
+			_batch_line(mp - adir * 2.0, mp + adir * (5.0 + 4.0 * fire), 1.6, wk)
 		_batch_ring_ribbon(mp, 5.2 + 3.0 * fire, aim - 0.9, aim + 0.9, 4, 1.3, _with_a(mcol, 0.55))
 	# 等级星点（静态合批已绘制时跳过；单塔独立调用仍照常画）
 	if not skip_static:
@@ -5186,7 +5222,8 @@ func _draw_rings() -> void:
 
 
 func _draw_beams() -> void:
-	# v12c：所有光束的发光线段与端点圆并入图集合批；扇形喷吐（cone）保留原多边形绘制
+	# v14：全 12 分支专属攻击特效（弹头/流光/星花/双螺旋/马赫锥/加速环/免疫 Y 标记等），全部写入同一图集合批
+	var dense_beams: bool = _beams.size() > 36
 	_batch_begin()
 	for b in _beams:
 		var dur: float = maxf(float(b["dur"]), 0.01)
@@ -5203,14 +5240,44 @@ func _draw_beams() -> void:
 				var a: float = 1.0 - k * k
 				var p: Vector2 = targets[0]
 				var diff: Vector2 = p - from
-				if diff.length_squared() < 0.01:
+				var dist: float = diff.length()
+				if dist < 0.01:
 					continue
-				_batch_line(from, p, 14.0, Color(0.45, 0.90, 1.0, 0.20 * a))
-				_batch_line(from, p, 7.0, Color(0.62, 0.96, 1.0, 0.85 * a))
-				_batch_line(from, p, 2.6, Color(1.0, 1.0, 1.0, 0.95 * a))
-				_batch_disc(from, 8.0 + 4.0 * a, Color(0.62, 0.96, 1.0, 0.55 * a))
-				_batch_ring(p, 9.0 + 8.0 * k, Color(0.75, 0.98, 1.0, 0.6 * a), true)
-				_batch_disc(p, 5.0, Color(1.0, 1.0, 1.0, 0.6 * a))
+				var dir: Vector2 = diff / dist
+				var perp := Vector2(-dir.y, dir.x)
+				var muzzle: Vector2 = from + dir * minf(16.0, dist * 0.35) if dist > 4.0 else from
+				# 高能聚焦光柱（外晕/主体/白芯）
+				_batch_line(muzzle, p, 14.0, Color(0.45, 0.90, 1.0, 0.20 * a))
+				_batch_line(muzzle, p, 7.0, Color(0.62, 0.96, 1.0, 0.85 * a))
+				_batch_line(muzzle, p, 2.6, Color(1.0, 1.0, 1.0, 0.95 * a))
+				# 炮口聚焦光圈 + 亮核
+				_batch_disc(muzzle, 7.0 + 4.0 * a, Color(0.62, 0.96, 1.0, 0.50 * a))
+				_batch_ring(muzzle, 9.0 + 5.0 * a, Color(0.80, 0.98, 1.0, 0.65 * a), true)
+				_batch_disc(muzzle, 3.0, Color(1.0, 1.0, 1.0, 0.75 * a))
+				# 缠绕能量丝（高并发时省略次级装饰）
+				if not dense_beams:
+					var seed_l: float = float(int(b.get("seed", 0)) % 11)
+					var prev_h: Vector2 = muzzle
+					for s in range(1, 7):
+						var f: float = float(s) / 6.0
+						var bp: Vector2 = muzzle.lerp(p, f)
+						var offs: float = sin(_time * 28.0 + f * 12.0 + seed_l) * sin(f * PI) * 8.0
+						var hp: Vector2 = bp + perp * offs
+						if s > 1:
+							_batch_line(prev_h, hp, 1.8, Color(0.72, 0.98, 1.0, 0.62 * a))
+						prev_h = hp
+				# 末端旋转炽热十字星花 + 扩张焦灼环
+				_batch_ring(p, 9.0 + 8.0 * k, Color(0.75, 0.98, 1.0, 0.60 * a), true)
+				_batch_disc(p, 11.0 + 6.0 * k, Color(0.62, 0.96, 1.0, 0.32 * a))
+				_batch_disc(p, 5.0, Color(1.0, 1.0, 1.0, 0.78 * a))
+				var rot_l: float = _time * 5.0 + k * 3.0
+				var cs: float = 8.0 + 5.0 * k
+				var star_c := Color(1.0, 0.98, 0.86, 0.88 * a)
+				for q in range(2):
+					var ra: float = rot_l + float(q) * PI * 0.5 + PI * 0.25
+					var rdir := Vector2(cos(ra), sin(ra))
+					_batch_diamond(p + rdir * (cs * 0.55), rdir, cs, 2.0, star_c)
+					_batch_diamond(p - rdir * (cs * 0.55), -rdir, cs, 2.0, star_c)
 			"rail":
 				var a: float = 1.0 - k
 				var p: Vector2 = targets[0]
@@ -5221,16 +5288,51 @@ func _draw_beams() -> void:
 				var dir: Vector2 = diff / dist
 				var perp := Vector2(-dir.y, dir.x)
 				var rc := Color(0.70, 1.0, 0.88)
-				_batch_line(from, p, 24.0 * (0.5 + 0.5 * a), Color(0.45, 1.0, 0.75, 0.16 * a))
-				for sgn in [-1.0, 1.0]:
-					var o: Vector2 = perp * 4.2 * sgn
-					_batch_line(from + o, p + o, 3.6, _with_a(rc, 0.82 * a))
-				_batch_line(from, p, 2.4, Color(1.0, 1.0, 1.0, 0.95 * a))
-				_batch_line(from, from.lerp(p, 0.35), 12.0, _with_a(rc, 0.35 * a))
-				_batch_disc(from, 3.0 + 10.0 * a, _with_a(rc, 0.6 * a))
+				var muzzle: Vector2 = from + dir * minf(16.0, dist * 0.35) if dist > 4.0 else from
+				# 3 级电磁加速环（14/28/44px；高并发时仅保留 1 枚）
+				if dense_beams:
+					if dist > 28.0:
+						var cp0: Vector2 = from + dir * 28.0
+						var rq0: float = 12.0 + 10.0 * k
+						var eq0: float = 3.0 + 2.0 * k
+						var cq0 := Color(0.70, 1.0, 0.88, 0.55 * a)
+						_batch_line(cp0 + perp * rq0, cp0 + dir * eq0, 2.2, cq0)
+						_batch_line(cp0 + perp * rq0, cp0 - dir * eq0, 2.2, cq0)
+						_batch_line(cp0 - perp * rq0, cp0 + dir * eq0, 2.2, cq0)
+						_batch_line(cp0 - perp * rq0, cp0 - dir * eq0, 2.2, cq0)
+				else:
+					for q in range(3):
+						var dq: float = 14.0 * float(q + 1)
+						if dq >= dist:
+							continue
+						var cp: Vector2 = from + dir * dq
+						var rq: float = (11.0 + 2.0 * float(q)) * (1.0 + 1.4 * k)
+						var eq: float = 2.8 + 2.0 * k
+						var cq := Color(0.70, 1.0, 0.88, (0.72 - 0.16 * float(q)) * a)
+						_batch_line(cp + perp * rq, cp + dir * eq, 2.2, cq)
+						_batch_line(cp + perp * rq, cp - dir * eq, 2.2, cq)
+						_batch_line(cp - perp * rq, cp + dir * eq, 2.2, cq)
+						_batch_line(cp - perp * rq, cp - dir * eq, 2.2, cq)
+						_batch_disc(cp + perp * rq, 2.0, Color(0.86, 1.0, 0.94, 0.75 * a))
+						_batch_disc(cp - perp * rq, 2.0, Color(0.86, 1.0, 0.94, 0.75 * a))
+				# 双轨高压电浆 + 白热中芯
+				_batch_line(muzzle, p, 24.0 * (0.5 + 0.5 * a), Color(0.45, 1.0, 0.75, 0.16 * a))
+				_batch_line(muzzle + perp * 4.2, p + perp * 4.2, 3.6, _with_a(rc, 0.82 * a))
+				_batch_line(muzzle - perp * 4.2, p - perp * 4.2, 3.6, _with_a(rc, 0.82 * a))
+				_batch_line(muzzle, muzzle.lerp(p, 0.4), 5.0, _with_a(rc.lightened(0.25), 0.42 * a))
+				_batch_line(muzzle, p, 2.4, Color(1.0, 1.0, 1.0, 0.95 * a))
+				_batch_line(muzzle, muzzle.lerp(p, 0.35), 12.0, _with_a(rc, 0.35 * a))
+				_batch_disc(muzzle, 3.0 + 10.0 * a, _with_a(rc, 0.60 * a))
+				# 命中冲击环 + 4 向贯穿爆裂星芒
 				_batch_disc(p, 11.0 + 10.0 * k, _with_a(rc.lightened(0.3), 0.75 * a))
 				_batch_ring(p, 16.0 + 22.0 * k, _with_a(rc, 0.62 * a), true)
-				_batch_ring(from, 10.0 + 14.0 * k, _with_a(rc, 0.5 * a), true)
+				_batch_ring(muzzle, 10.0 + 14.0 * k, _with_a(rc, 0.50 * a), true)
+				var blen: float = 12.0 + 16.0 * k
+				var rc_hot := Color(0.84, 1.0, 0.94, 0.88 * a)
+				for q in range(4):
+					var ba: float = float(q) * PI * 0.5 + 0.3
+					var bdv := Vector2(cos(ba), sin(ba))
+					_batch_diamond(p + bdv * (blen * 0.85), bdv, blen, 2.8, rc_hot)
 			"sniper":
 				var a: float = 1.0 - k
 				var p: Vector2 = targets[0]
@@ -5243,18 +5345,48 @@ func _draw_beams() -> void:
 				var sc: Color = col
 				if branch == "execute":
 					sc = col.lerp(Color(1.0, 0.34, 0.38), 0.55)
-				_batch_line(from, p, 16.0 * (0.4 + 0.6 * a), _with_a(sc, 0.16 * a))
-				_batch_line(from, p, 4.2, _with_a(sc.lightened(0.25), 0.90 * a))
-				_batch_line(from, p, 1.7, Color(1.0, 1.0, 1.0, 0.95 * a))
-				_batch_line(from + perp * 5.0, p + perp * 5.0, 1.2, _with_a(sc, 0.35 * a))
-				_batch_line(from - perp * 5.0, p - perp * 5.0, 1.2, _with_a(sc, 0.35 * a))
-				_batch_disc(from, 2.0 + 9.0 * a, _with_a(sc.lightened(0.3), 0.6 * a))
-				_batch_disc(p, 10.0 + 8.0 * k, _with_a(sc.lightened(0.4), 0.7 * a))
-				_batch_ring(p, 14.0 + 16.0 * k, _with_a(sc.lightened(0.3), 0.6 * a), true)
+				var muzzle: Vector2 = from + dir * minf(16.0, dist * 0.35) if dist > 4.0 else from
+				# 超高速穿甲光针
+				_batch_line(muzzle, p, 16.0 * (0.4 + 0.6 * a), _with_a(sc, 0.16 * a))
+				_batch_line(muzzle, p, 4.2, _with_a(sc.lightened(0.25), 0.90 * a))
+				_batch_line(muzzle, p, 1.7, Color(1.0, 1.0, 1.0, 0.95 * a))
+				_batch_line(muzzle + perp * 5.0, p + perp * 5.0, 1.2, _with_a(sc, 0.35 * a))
+				_batch_line(muzzle - perp * 5.0, p - perp * 5.0, 1.2, _with_a(sc, 0.35 * a))
+				# 音爆马赫锥环（28% / 62%，高并发时省略）
+				if not dense_beams:
+					var mcol_q := _with_a(sc.lightened(0.35), 0.55 * a)
+					for q in range(2):
+						var fq: float = 0.28 if q == 0 else 0.62
+						var mq: Vector2 = muzzle.lerp(p, fq)
+						var rr: float = (10.0 + 16.0 * k) * (0.72 + 0.28 * float(q) + 0.35 * float(q) * k)
+						_batch_line(mq - dir * 5.0, mq + perp * rr + dir * 4.0, 2.0, mcol_q)
+						_batch_line(mq - dir * 5.0, mq - perp * rr + dir * 4.0, 2.0, mcol_q)
+						_batch_disc(mq, 2.2, Color(1.0, 1.0, 1.0, 0.60 * a))
+				# 炮口 + 命中锁定准星
+				_batch_disc(muzzle, 2.0 + 9.0 * a, _with_a(sc.lightened(0.3), 0.60 * a))
+				_batch_disc(p, 10.0 + 8.0 * k, _with_a(sc.lightened(0.4), 0.70 * a))
+				_batch_ring(p, 14.0 + 16.0 * k, _with_a(sc.lightened(0.3), 0.60 * a), true)
+				var r_lock: float = 18.0 + 10.0 * k
+				var rot_s: float = _time * 2.5 + 0.4
+				for q in range(4):
+					var la: float = rot_s + float(q) * PI * 0.5
+					var ldv := Vector2(cos(la), sin(la))
+					_batch_line(p + ldv * r_lock, p + ldv * (r_lock + 7.0), 2.0, _with_a(sc.lightened(0.35), 0.85 * a))
 				if branch == "execute":
-					var red := Color(1.0, 0.42, 0.44, 0.75 * a)
-					_batch_line(p - dir * 16.0 - perp * 10.0, p + dir * 16.0 + perp * 10.0, 2.2, red)
-					_batch_line(p - dir * 16.0 + perp * 10.0, p + dir * 16.0 - perp * 10.0, 2.2, red)
+					# 绯红-琥珀金双色 + 交叉斩击双锐利菱刃 + 收缩红金锁定四角框
+					var gold_c := Color(1.0, 0.80, 0.34)
+					_batch_line(muzzle, p, 2.0, Color(gold_c.r, gold_c.g, gold_c.b, 0.75 * a))
+					var slash_len: float = 26.0 + 16.0 * k
+					_batch_diamond(p, dir.rotated(0.6), slash_len, 4.2, Color(1.0, 0.36, 0.40, 0.90 * a))
+					_batch_diamond(p, dir.rotated(-0.6), slash_len, 4.2, Color(gold_c.r, gold_c.g, gold_c.b, 0.90 * a))
+					_batch_diamond(p, dir.rotated(0.6), slash_len * 0.55, 1.6, Color(1.0, 1.0, 0.95, 0.90 * a))
+					var box_r: float = lerpf(26.0, 12.0, k)
+					for q in range(4):
+						var sx: float = 1.0 if (q == 0 or q == 3) else -1.0
+						var sy: float = -1.0 if q < 2 else 1.0
+						var corner: Vector2 = p + Vector2(sx * box_r, sy * box_r)
+						_batch_line(corner, corner - Vector2(sx * 6.0, 0.0), 2.0, Color(gold_c.r, gold_c.g, gold_c.b, 0.85 * a))
+						_batch_line(corner, corner - Vector2(0.0, sy * 6.0), 2.0, Color(1.0, 0.38, 0.42, 0.85 * a))
 			"chain":
 				var a: float = 1.0 - k * k
 				var cc: Color = col
@@ -5265,10 +5397,17 @@ func _draw_beams() -> void:
 				elif branch == "storm":
 					cc = Color(0.86, 0.62, 1.0)
 					wm = 1.35
-				var pts := PackedVector2Array()
-				pts.append(from)
-				var prev: Vector2 = from
 				var seed_i: float = float(int(b["seed"]) % 7)
+				var t0: Vector2 = targets[0]
+				var d0: Vector2 = t0 - from
+				var d0l: float = d0.length()
+				var start_c: Vector2 = from
+				if d0l > 4.0:
+					start_c = from + d0 / d0l * minf(16.0, d0l * 0.35)
+				# 主锯齿电弧
+				var pts := PackedVector2Array()
+				pts.append(start_c)
+				var prev: Vector2 = start_c
 				for i in range(targets.size()):
 					var tv: Vector2 = targets[i]
 					var seg: Vector2 = tv - prev
@@ -5284,64 +5423,175 @@ func _draw_beams() -> void:
 				_batch_polyline(pts, 10.0 * wm, _with_a(cc, 0.22 * a))
 				_batch_polyline(pts, 4.0 * wm, _with_a(cc.lightened(0.2), 0.85 * a))
 				_batch_polyline(pts, 1.6 * wm, Color(1.0, 0.95, 1.0, 0.90 * a))
-				for tv2 in targets:
-					var tp: Vector2 = tv2
-					_batch_disc(tp, 8.0, _with_a(cc, 0.35 * a))
-					_batch_disc(tp, 4.0, _with_a(cc.lightened(0.4), a))
+				# 低透明度错相位副电花（高并发时省略）
+				if not dense_beams:
+					var prev2: Vector2 = start_c
+					var sub_c := _with_a(cc.lightened(0.1), 0.35 * a)
+					for i in range(targets.size()):
+						var tv2: Vector2 = targets[i]
+						var seg2: Vector2 = tv2 - prev2
+						if seg2.length_squared() > 0.01:
+							var sdir2: Vector2 = seg2.normalized()
+							var sp2 := Vector2(-sdir2.y, sdir2.x)
+							var pp2: Vector2 = prev2
+							for s in range(1, 4):
+								var f2: float = float(s) / 4.0
+								var j2: float = sin(_time * 58.0 + float(s) * 2.7 + float(i) * 1.9 + seed_i * 0.7 + 2.1) * 6.0 * wm
+								var pc2: Vector2 = prev2 + seg2 * f2 + sp2 * j2
+								_batch_line(pp2, pc2, 1.4, sub_c)
+								pp2 = pc2
+							_batch_line(pp2, tv2, 1.4, sub_c)
+						prev2 = tv2
+				# 节点标记 / 虚弱破防光珠与收缩菱形框
+				var prev_n: Vector2 = start_c
+				var rot_y: float = _time * 3.0 + k * 4.0
+				for i in range(targets.size()):
+					var tp: Vector2 = targets[i]
+					if branch == "weaken":
+						var bead_f: float = clampf(k * 1.6 - float(i) * 0.12, 0.0, 1.0)
+						var bead: Vector2 = prev_n.lerp(tp, bead_f)
+						_batch_disc(bead, 5.5, _with_a(cc.lightened(0.25), 0.40 * a))
+						_batch_disc(bead, 3.0, Color(1.0, 0.96, 1.0, 0.95 * a))
+						_batch_disc(tp, 6.0, _with_a(cc, 0.30 * a))
+						var rr2: float = lerpf(16.0, 8.0, k)
+						var wc := Color(1.0, 0.66, 0.90, 0.85 * a)
+						_batch_line(tp + Vector2(rr2, 0.0), tp + Vector2(0.0, rr2), 2.0, wc)
+						_batch_line(tp + Vector2(0.0, rr2), tp + Vector2(-rr2, 0.0), 2.0, wc)
+						_batch_line(tp + Vector2(-rr2, 0.0), tp + Vector2(0.0, -rr2), 2.0, wc)
+						_batch_line(tp + Vector2(0.0, -rr2), tp + Vector2(rr2, 0.0), 2.0, wc)
+						_batch_disc(tp, 2.6, Color(1.0, 0.94, 1.0, 0.90 * a))
+					else:
+						_batch_disc(tp, 8.0, _with_a(cc, 0.35 * a))
+						_batch_disc(tp, 4.0, _with_a(cc.lightened(0.4), a))
+						# 免疫抗体 Y 形三叉荧光标记（旋转）
+						for q in range(3):
+							var ya: float = rot_y + float(q) * TAU / 3.0
+							var ydv := Vector2(cos(ya), sin(ya))
+							_batch_line(tp + ydv * 4.0, tp + ydv * 10.5, 1.8, Color(1.0, 0.98, 0.90, 0.85 * a))
+							_batch_disc(tp + ydv * 11.0, 1.6, _with_a(cc.lightened(0.45), 0.90 * a))
+					prev_n = tp
 			"splash":
 				var a: float = 1.0 - k * k
 				var p0: Vector2 = targets[0]
 				var dist: float = from.distance_to(p0)
+				var dir_s: Vector2 = (p0 - from) / dist if dist > 0.001 else Vector2.RIGHT
+				var m_off_s: float = minf(16.0, dist * 0.35) if dist > 4.0 else 0.0
+				var src_s: Vector2 = from + dir_s * m_off_s
 				var arc_h: float = minf(46.0, dist * 0.28)
-				var cur: Vector2 = from.lerp(p0, k) + Vector2(0.0, -sin(k * PI) * arc_h)
+				var cur: Vector2 = src_s.lerp(p0, k) + Vector2(0.0, -sin(k * PI) * arc_h)
 				var pk: float = maxf(0.0, k - 0.12)
-				var prev: Vector2 = from.lerp(p0, pk) + Vector2(0.0, -sin(pk * PI) * arc_h)
+				var prev: Vector2 = src_s.lerp(p0, pk) + Vector2(0.0, -sin(pk * PI) * arc_h)
 				var bc: Color = col
 				if branch == "pool":
 					bc = Color(0.70, 0.95, 0.30)
 				elif branch == "toxin":
 					bc = Color(0.80, 0.96, 0.40)
+				# 地面投影（高度越高越小越淡）
+				var ground_p: Vector2 = from.lerp(p0, k)
+				var hgt: float = sin(k * PI)
+				var sh_r: float = 9.0 - 3.5 * hgt
+				_batch_ellipse(ground_p, sh_r, sh_r * 0.42, Color(0.0, 0.01, 0.03, (0.34 - 0.16 * hgt) * a))
+				# 3 颗落后渐小的尾滴
+				for t_i in range(3):
+					var kk_t: float = maxf(0.0, k - 0.06 * float(t_i + 1))
+					if kk_t <= 0.0:
+						continue
+					var tp_d: Vector2 = src_s.lerp(p0, kk_t) + Vector2(0.0, -sin(kk_t * PI) * arc_h)
+					var dr: float = 4.6 - 0.9 * float(t_i)
+					_batch_disc(tp_d, dr + 1.6, _with_a(bc, 0.24 * a))
+					_batch_disc(tp_d, dr, _with_a(bc.lightened(0.15), 0.75 * a))
+				# 分支专属：腐蚀池酸绿核+冒泡 / 毒雾外晕+旋转双毒云团
 				if branch == "toxin":
 					_batch_disc(cur, 13.0, _with_a(bc, 0.16 * a))
+					var rot_t: float = _time * 5.0 + k * 6.0
+					for q in range(2):
+						var da: float = rot_t + float(q) * PI
+						var cp_t: Vector2 = cur + Vector2(cos(da), sin(da)) * 7.0
+						_batch_disc(cp_t, 5.5, _with_a(bc.lightened(0.2), 0.34 * a))
+						_batch_disc(cp_t, 2.6, Color(1.0, 1.0, 0.85, 0.50 * a))
+				elif branch == "pool":
+					_batch_ring(cur + Vector2(-3.0, 2.0), 3.2 + 2.0 * sin(_time * 18.0), Color(0.86, 1.0, 0.52, 0.55 * a), true)
+					_batch_disc(cur + Vector2(-2.0, 1.0), 2.0, Color(0.90, 1.0, 0.60, 0.70 * a))
+				# 立体抛物线弹体
 				_batch_line(prev, cur, 9.0, _with_a(bc, 0.35 * a))
 				_batch_line(prev, cur, 4.5, _with_a(bc.lightened(0.25), 0.85 * a))
 				_batch_disc(cur, 9.0, _with_a(bc, 0.30 * a))
 				_batch_disc(cur, 5.5, _with_a(bc.lightened(0.2), a))
 				_batch_disc(cur + Vector2(-1.5, -1.5), 2.2, Color(1.0, 1.0, 0.9, 0.8 * a))
-				if k > 0.8:
-					var kk: float = (k - 0.8) / 0.2
-					_batch_disc(p0, 8.0 + 14.0 * kk, _with_a(bc.lightened(0.3), 0.4 * (1.0 - kk)))
+				# 落地溅射水花（4 条斜上飞溅短液线）
+				if k > 0.78:
+					var kk2: float = (k - 0.78) / 0.22
+					_batch_disc(p0, 8.0 + 14.0 * kk2, _with_a(bc.lightened(0.3), 0.4 * (1.0 - kk2)))
+					for q in range(4):
+						var ang_f: float = -PI * 0.5 + (float(q) - 1.5) * 0.55
+						var fdir := Vector2(cos(ang_f), sin(ang_f))
+						var rad0: float = 6.0 + 14.0 * kk2
+						var rad1: float = rad0 + 7.0 + 4.0 * kk2
+						var fa_s: float = 0.75 * (1.0 - kk2 * 0.7) * a
+						_batch_line(p0 + fdir * rad0, p0 + fdir * rad1, 2.4, _with_a(bc.lightened(0.25), fa_s))
+						_batch_disc(p0 + fdir * rad1, 2.0, _with_a(bc.lightened(0.35), fa_s + 0.08))
 			"cone":
 				var p: Vector2 = targets[0]
 				var diff: Vector2 = p - from
 				var clen: float = diff.length()
 				if clen < 1.0:
 					continue
-				# v12d：扇形喷吐直接并入光束合批，保持全部光束+扇形 1 DC
-				_batch_cone_fx(from, diff.angle(), deg_to_rad(float(b.get("cone_deg", 60.0)) * 0.5), clen, branch, k, int(b["seed"]))
+				_batch_cone_fx(from, diff.angle(), deg_to_rad(float(b.get("cone_deg", 60.0)) * 0.5), clen, branch, k, int(b["seed"]), dense_beams)
 			"single":
-				var a: float = 1.0 - k
 				var p: Vector2 = targets[0]
+				var diff: Vector2 = p - from
+				var dist: float = diff.length()
+				var dir: Vector2 = diff / dist if dist > 0.001 else Vector2.RIGHT
+				var perp := Vector2(-dir.y, dir.x)
+				var m_off: float = minf(16.0, dist * 0.35) if dist > 4.0 else 0.0
+				var muzzle: Vector2 = from + dir * m_off
+				var flen: float = maxf(dist - m_off, 1.0)
 				var burst: int = clampi(int(b.get("burst", 1)), 1, 5)
 				if burst > 1:
-					var diff: Vector2 = p - from
-					var dir: Vector2 = diff.normalized() if diff.length_squared() > 0.01 else Vector2.RIGHT
-					var perp := Vector2(-dir.y, dir.x)
+					var raw_step: float = 0.085
+					var raw_base: float = k * 1.55
 					for i in range(burst):
-						var ki: float = clampf(k * 1.35 - float(i) * 0.075, 0.0, 1.0)
-						if ki <= 0.0 or ki >= 1.0:
+						var raw_i: float = raw_base - float(i) * raw_step
+						var ai: float = clampf(1.0 - maxf(0.0, raw_i - 1.0) / 0.24, 0.0, 1.0)
+						if raw_i <= 0.0 or ai <= 0.01:
 							continue
-						var off: Vector2 = perp * ((float(i) - float(burst - 1) * 0.5) * 4.6)
-						var ai: float = 1.0 - ki
-						_batch_line(from + off, p + off, 7.0, _with_a(col, 0.22 * ai))
-						_batch_line(from + off, p + off, 2.6, _with_a(col.lightened(0.35), ai))
-						_batch_line(from + off, p + off, 1.1, Color(1.0, 1.0, 1.0, 0.85 * ai))
-						_batch_disc(p + off, 4.0 + 4.0 * ki, _with_a(col.lightened(0.4), 0.6 * ai))
+						var head_k: float = minf(1.0, raw_i * 1.45)
+						var tail_k: float = maxf(0.0, head_k - 0.42)
+						var side_off: float = (float(i) - float(burst - 1) * 0.5) * 4.6
+						var head: Vector2 = muzzle + dir * (flen * head_k) + perp * (side_off + sin(head_k * PI) * side_off * 0.55)
+						var tail: Vector2 = muzzle + dir * (flen * tail_k) + perp * (side_off + sin(tail_k * PI) * side_off * 0.55)
+						_batch_line(tail, head, 7.0, _with_a(col, 0.26 * ai))
+						_batch_line(tail, head, 2.6, _with_a(col.lightened(0.35), 0.85 * ai))
+						_batch_line(tail.lerp(head, 0.4), head, 1.2, Color(1.0, 1.0, 1.0, 0.80 * ai))
+						_batch_diamond(head, dir, 7.5, 3.0, _with_a(col.lightened(0.25), 0.95 * ai))
+						_batch_diamond(head, dir, 4.2, 1.5, Color(1.0, 1.0, 1.0, 0.92 * ai))
+						_batch_disc(head, 4.6, _with_a(col.lightened(0.4), 0.40 * ai))
+						_batch_disc(muzzle, 5.5, _with_a(col.lightened(0.35), 0.30 * ai * (1.0 - head_k * 0.7)))
+						if head_k >= 0.85:
+							var hk: float = clampf((head_k - 0.85) / 0.15, 0.0, 1.0)
+							_batch_disc(p, 6.0 + 6.0 * hk, _with_a(col.lightened(0.4), 0.45 * ai))
+							_batch_diamond(p, dir, 9.0 + 4.0 * hk, 2.2, Color(1.0, 1.0, 1.0, 0.85 * ai))
+							_batch_diamond(p, perp, 7.0 + 4.0 * hk, 2.0, _with_a(col.lightened(0.35), 0.85 * ai))
 				else:
-					_batch_line(from, p, 9.0, _with_a(col, 0.22 * a))
-					_batch_line(from, p, 3.2, _with_a(col.lightened(0.35), a))
-					_batch_line(from, p, 1.3, Color(1.0, 1.0, 1.0, 0.85 * a))
-					_batch_disc(p, 5.0 + 6.0 * k, _with_a(col.lightened(0.4), 0.55 * a))
+					var raw_s: float = k * 1.45
+					var ai_s: float = clampf(1.0 - maxf(0.0, raw_s - 1.0) / 0.45, 0.0, 1.0)
+					if raw_s > 0.0 and ai_s > 0.01:
+						var head_k: float = minf(1.0, raw_s)
+						var tail_k: float = maxf(0.0, head_k - 0.42)
+						var head: Vector2 = muzzle + dir * (flen * head_k)
+						var tail: Vector2 = muzzle + dir * (flen * tail_k)
+						_batch_line(tail, head, 7.0, _with_a(col, 0.26 * ai_s))
+						_batch_line(tail, head, 2.6, _with_a(col.lightened(0.35), 0.85 * ai_s))
+						_batch_line(tail.lerp(head, 0.4), head, 1.2, Color(1.0, 1.0, 1.0, 0.80 * ai_s))
+						_batch_diamond(head, dir, 7.5, 3.0, _with_a(col.lightened(0.25), 0.95 * ai_s))
+						_batch_diamond(head, dir, 4.2, 1.5, Color(1.0, 1.0, 1.0, 0.92 * ai_s))
+						_batch_disc(head, 4.6, _with_a(col.lightened(0.4), 0.40 * ai_s))
+						_batch_disc(muzzle, 5.5, _with_a(col.lightened(0.35), 0.30 * ai_s * (1.0 - head_k * 0.7)))
+						if head_k >= 0.85:
+							var hk2: float = clampf((head_k - 0.85) / 0.15, 0.0, 1.0)
+							_batch_disc(p, 6.0 + 6.0 * hk2, _with_a(col.lightened(0.4), 0.45 * ai_s))
+							_batch_diamond(p, dir, 9.0 + 4.0 * hk2, 2.2, Color(1.0, 1.0, 1.0, 0.85 * ai_s))
+							_batch_diamond(p, perp, 7.0 + 4.0 * hk2, 2.0, _with_a(col.lightened(0.35), 0.85 * ai_s))
 			_:
 				var a: float = 1.0 - k
 				for tv in targets:
@@ -5359,10 +5609,11 @@ func _sector_pts(center: Vector2, ang: float, half: float, radius: float, steps:
 	return out
 
 
-func _batch_cone_fx(from: Vector2, ang: float, half: float, length: float, branch: String, k: float, seed_i: int) -> void:
+func _batch_cone_fx(from: Vector2, ang: float, half: float, length: float, branch: String, k: float, seed_i: int, dense: bool = false) -> void:
 	var a: float = (1.0 - k) * (1.0 - 0.35 * k)
 	var grow: float = 1.0 - pow(1.0 - minf(k * 2.2, 1.0), 3.0)
 	var rad: float = length * (0.42 + 0.58 * grow)
+	var fwd := Vector2(cos(ang), sin(ang))
 	match branch:
 		"flame":
 			var c_out := Color(1.0, 0.30, 0.10)
@@ -5372,14 +5623,25 @@ func _batch_cone_fx(from: Vector2, ang: float, half: float, length: float, branc
 			_batch_poly(_sector_pts(from, ang, half * 0.86, rad * 0.84, 10), Color(c_mid.r, c_mid.g, c_mid.b, 0.24 * a))
 			_batch_poly(_sector_pts(from, ang, half * 0.66, rad * 0.60, 8), Color(c_in.r, c_in.g, c_in.b, 0.30 * a))
 			_batch_ring_ribbon(from, rad * 0.96, ang - half, ang + half, 14, 3.0, Color(c_out.r, c_out.g, c_out.b, 0.55 * a))
-			for i in range(7):
-				var f: float = float(i) / 6.0
+			# 滚烫前锋弧（亮橙白外缘）
+			_batch_ring_ribbon(from, rad * 0.99, ang - half * 0.96, ang + half * 0.96, 14, 1.8, Color(1.0, 0.86, 0.55, 0.55 * a))
+			# 拉长菱形火舌（沿径向前冲，替代呆板直线）
+			var flame_n: int = 5 if dense else 7
+			for i in range(flame_n):
+				var f: float = float(i) / float(maxi(flame_n - 1, 1))
 				var ra: float = ang - half * 0.82 + half * 1.64 * f
 				var rdv := Vector2(cos(ra), sin(ra))
 				var rl: float = rad * (0.68 + 0.28 * sin(_time * 17.0 + float(i) * 1.3 + float(seed_i) * 0.7))
-				_batch_line(from + rdv * 9.0, from + rdv * rl, 3.0, Color(1.0, 0.56, 0.18, 0.72 * a))
-				_batch_line(from + rdv * 10.0, from + rdv * rl * 0.72, 1.5, Color(1.0, 0.88, 0.48, 0.70 * a))
-			_batch_disc(from + Vector2(cos(ang), sin(ang)) * 12.0, 8.0 + 4.0 * a, Color(1.0, 0.78, 0.35, 0.55 * a))
+				var r0: float = 9.0 + 3.0 * float(i % 2)
+				var rseg: float = rl - r0
+				if rseg > 2.0:
+					var fsw: float = 2.6 + 1.2 * sin(_time * 19.0 + float(i) * 1.9)
+					_batch_diamond(from + rdv * (r0 + rseg * 0.55), rdv, rseg * 0.55, fsw, Color(1.0, 0.56, 0.18, 0.74 * a))
+					_batch_diamond(from + rdv * (r0 + rseg * 0.45), rdv, rseg * 0.32, fsw * 0.52, Color(1.0, 0.90, 0.52, 0.72 * a))
+			# 炮口炽热火球核
+			_batch_disc(from + fwd * 12.0, 9.0 + 5.0 * a, Color(1.0, 0.60, 0.22, 0.50 * a))
+			_batch_disc(from + fwd * 12.0, 5.5 + 3.0 * a, Color(1.0, 0.88, 0.50, 0.72 * a))
+			_batch_disc(from + fwd * 12.0, 2.8, Color(1.0, 0.98, 0.88, 0.9 * a))
 		"frost":
 			var f_out := Color(0.48, 0.82, 1.0)
 			var f_mid := Color(0.74, 0.93, 1.0)
@@ -5388,35 +5650,52 @@ func _batch_cone_fx(from: Vector2, ang: float, half: float, length: float, branc
 			_batch_poly(_sector_pts(from, ang, half * 0.86, rad * 0.84, 10), Color(f_mid.r, f_mid.g, f_mid.b, 0.21 * a))
 			_batch_poly(_sector_pts(from, ang, half * 0.64, rad * 0.58, 8), Color(f_in.r, f_in.g, f_in.b, 0.26 * a))
 			_batch_ring_ribbon(from, rad * 0.96, ang - half, ang + half, 14, 2.6, Color(f_out.r, f_out.g, f_out.b, 0.62 * a))
-			for i in range(7):
-				var f: float = float(i) / 6.0
+			_batch_ring_ribbon(from, rad * 0.99, ang - half * 0.94, ang + half * 0.94, 14, 1.6, Color(0.94, 0.99, 1.0, 0.48 * a))
+			var fl_n: int = 4 if dense else 7
+			for i in range(fl_n):
+				var f: float = float(i) / float(maxi(fl_n - 1, 1))
 				var ra: float = ang - half * 0.86 + half * 1.72 * f
 				var rdv := Vector2(cos(ra), sin(ra))
 				var rl: float = rad * (0.72 + 0.24 * sin(_time * 15.0 + float(i) * 1.7 + float(seed_i)))
 				_batch_line(from + rdv * 10.0, from + rdv * rl, 1.8, Color(0.86, 0.98, 1.0, 0.55 * a))
-			for i in range(4):
+			# 6 芒晶莹冰晶雪花
+			var snow_n: int = 3 if dense else 4
+			for i in range(snow_n):
 				var ha: float = ang + (float(i) / 3.0 - 0.5) * half * 1.45
 				var hd: float = rad * (0.46 + 0.42 * fposmod(float(i) * 0.37 + float(seed_i) * 0.13, 1.0))
 				var hp: Vector2 = from + Vector2(cos(ha), sin(ha)) * hd + Vector2(sin(_time * 3.0 + float(i)) * 3.0, cos(_time * 2.6 + float(i)) * 2.0)
 				var hs: float = 3.6 + 1.0 * sin(_time * 8.0 + float(i) * 1.3)
-				_batch_line(hp - Vector2(hs, 0.0), hp + Vector2(hs, 0.0), 1.6, Color(1.0, 1.0, 1.0, 0.85 * a))
-				_batch_line(hp - Vector2(0.0, hs), hp + Vector2(0.0, hs), 1.6, Color(1.0, 1.0, 1.0, 0.85 * a))
-				_batch_disc(hp, 1.7, Color(0.92, 0.99, 1.0, 0.9 * a))
+				for q in range(3):
+					var sa: float = float(q) * PI / 3.0 + _time * 0.8 + float(i) * 0.4
+					var sdv := Vector2(cos(sa), sin(sa))
+					_batch_line(hp - sdv * hs, hp + sdv * hs, 1.5, Color(0.95, 1.0, 1.0, 0.85 * a))
+				_batch_disc(hp, 1.7, Color(0.92, 0.99, 1.0, 0.90 * a))
+			# 沿径向刺出的锐利冰棱尖刺
+			var spike_n: int = 3 if dense else 5
+			for i in range(spike_n):
+				var sa2: float = ang + (float(i) / float(maxi(spike_n - 1, 1)) - 0.5) * half * 1.5
+				var sdv2 := Vector2(cos(sa2), sin(sa2))
+				var slen: float = rad * (0.44 + 0.34 * fposmod(float(i) * 0.29 + float(seed_i) * 0.11, 1.0))
+				_batch_diamond(from + sdv2 * slen, sdv2, 10.0 + 5.0 * a, 2.4, Color(0.86, 0.98, 1.0, 0.76 * a))
+				_batch_diamond(from + sdv2 * slen, sdv2, 6.0 + 3.0 * a, 1.2, Color(1.0, 1.0, 1.0, 0.80 * a))
+			_batch_disc(from + fwd * 12.0, 6.5 + 3.0 * a, Color(0.80, 0.96, 1.0, 0.50 * a))
 		_:
 			var n_col := Color(1.0, 0.52, 0.62)
 			var n_acc := Color(1.0, 0.86, 0.90)
 			_batch_poly(_sector_pts(from, ang, half, rad, 12), Color(n_col.r, n_col.g, n_col.b, 0.15 * a))
 			_batch_poly(_sector_pts(from, ang, half * 0.82, rad * 0.78, 10), Color(n_acc.r, n_acc.g, n_acc.b, 0.16 * a))
 			_batch_ring_ribbon(from, rad * 0.96, ang - half, ang + half, 12, 2.2, Color(n_col.r, n_col.g, n_col.b, 0.45 * a))
-			for i in range(8):
-				var f: float = (float(i) + 0.5) / 8.0
+			_batch_ring_ribbon(from, rad * 0.99, ang - half * 0.92, ang + half * 0.92, 12, 1.6, Color(1.0, 0.88, 0.92, 0.50 * a))
+			var n_sp: int = 5 if dense else 8
+			for i in range(n_sp):
+				var f: float = (float(i) + 0.5) / float(n_sp)
 				var ra: float = ang - half * 0.86 + half * 1.72 * f
 				var rdv := Vector2(cos(ra), sin(ra))
 				var dist: float = rad * (0.55 + 0.42 * fposmod(float(i) * 0.37 + float(seed_i) * 0.17, 1.0))
 				var pp: Vector2 = from + rdv * dist
-				_batch_line(pp - rdv * 9.0, pp, 2.2, Color(n_col.r, n_col.g, n_col.b, 0.45 * a))
-				_batch_disc(pp, 3.0 + 0.8 * sin(_time * 20.0 + float(i)), Color(n_acc.r, n_acc.g, n_acc.b, 0.88 * a))
-			_batch_disc(from + Vector2(cos(ang), sin(ang)) * 14.0, 7.5, Color(n_acc.r, n_acc.g, n_acc.b, 0.6 * a))
+				_batch_diamond(pp, rdv, 8.5 + 2.0 * sin(_time * 20.0 + float(i)), 2.2, Color(n_acc.r, n_acc.g, n_acc.b, 0.85 * a))
+				_batch_disc(pp - rdv * 3.0, 2.4, Color(n_acc.r, n_acc.g, n_acc.b, 0.80 * a))
+			_batch_disc(from + fwd * 14.0, 7.5, Color(n_acc.r, n_acc.g, n_acc.b, 0.60 * a))
 
 
 func _draw_cone_fx(from: Vector2, ang: float, half: float, length: float, branch: String, k: float, seed_i: int) -> void:
@@ -6388,6 +6667,7 @@ func _draw_add_layer(ci: CanvasItem) -> void:
 			_add_glow_at(ci, glow_tex, zpos, zr * 0.9, Color(zc.r, zc.g, zc.b, 0.10 * zfade))
 			q_clouds.append([zpos, csz, csz * 0.92, Color(zc.r, zc.g, zc.b, (0.20 + 0.07 * zpulse) * zfade), 0.0])
 
+	var dense_add: bool = _beams.size() > 36
 	for b in _beams:
 		if not (b is Dictionary):
 			continue
@@ -6408,17 +6688,46 @@ func _draw_add_layer(ci: CanvasItem) -> void:
 			continue
 		var core_col: Color = bcol.lightened(0.45)
 		match bshape:
-			"laser", "rail", "sniper", "single":
+			"single":
+				# v14：高亮辉光点跟随飞行弹头实时位置（连发时跟随主前锋弹头），不再固定在终点
+				var tp0 = tgs[0]
+				if tp0 is Vector2:
+					var tp_v: Vector2 = tp0
+					var sdiff: Vector2 = tp_v - from_v
+					var sdist: float = sdiff.length()
+					var sdir: Vector2 = sdiff / sdist if sdist > 0.001 else Vector2.RIGHT
+					var sm_off: float = minf(16.0, sdist * 0.35) if sdist > 4.0 else 0.0
+					var smuzzle: Vector2 = from_v + sdir * sm_off
+					var sflen: float = maxf(sdist - sm_off, 1.0)
+					var sburst: int = clampi(int(b.get("burst", 1)), 1, 5)
+					var head_k: float = minf(1.0, bk * (1.55 if sburst > 1 else 1.45) * 1.45)
+					var shead: Vector2 = smuzzle + sdir * (sflen * head_k)
+					if sburst > 1:
+						var sperp := Vector2(-sdir.y, sdir.x)
+						var sside: float = (0.0 - float(sburst - 1) * 0.5) * 4.6
+						shead += sperp * (sside + sin(head_k * PI) * sside * 0.55)
+					_add_glow_at(ci, glow_tex, shead, 15.0 + 8.0 * ba, Color(core_col.r, core_col.g, core_col.b, 0.42 * ba))
+					q_rings.append([tp_v, 16.0 + 18.0 * bk, Color(core_col.r, core_col.g, core_col.b, 0.38 * ba)])
+					q_lines.append([smuzzle, shead, 3.0, Color(core_col.r, core_col.g, core_col.b, 0.42 * ba)])
+			"laser", "rail", "sniper":
 				var tp0 = tgs[0]
 				if tp0 is Vector2:
 					var tp_v: Vector2 = tp0
 					_add_glow_at(ci, glow_tex, tp_v, 16.0 + 10.0 * ba, Color(core_col.r, core_col.g, core_col.b, 0.36 * ba))
-					if bshape == "laser" or bshape == "rail":
-						_add_glow_at(ci, glow_tex, from_v, 16.0, Color(core_col.r, core_col.g, core_col.b, 0.30 * ba))
+					_add_glow_at(ci, glow_tex, from_v, 16.0, Color(core_col.r, core_col.g, core_col.b, 0.30 * ba))
+					if (bshape == "rail" or bshape == "sniper") and not dense_add:
+						# v14：rail / sniper 中段追加耀斑（同一 glow 桶，0 新增 DC）
+						_add_glow_at(ci, glow_tex, from_v.lerp(tp_v, 0.5), 14.0, Color(core_col.r, core_col.g, core_col.b, 0.22 * ba))
 					q_rings.append([tp_v, 16.0 + 18.0 * bk, Color(core_col.r, core_col.g, core_col.b, 0.42 * ba)])
 					q_lines.append([from_v, tp_v, 3.0, Color(core_col.r, core_col.g, core_col.b, 0.42 * ba)])
 			"chain":
 				var prev: Vector2 = from_v
+				var first_ch = tgs[0]
+				if first_ch is Vector2:
+					var dch: Vector2 = first_ch - from_v
+					var dlch: float = dch.length()
+					if dlch > 4.0:
+						prev = from_v + dch / dlch * minf(16.0, dlch * 0.35)
 				var ch_col := Color(1.0, 0.92, 1.0, 0.32 * ba)
 				var gl_col := Color(bcol.r, bcol.g, bcol.b, 0.42 * ba)
 				for tv in tgs:
@@ -6441,9 +6750,17 @@ func _draw_add_layer(ci: CanvasItem) -> void:
 							ccol = Color(0.66, 0.92, 1.0)
 						q_clouds.append([from_v + cdir * 0.52, clen_c * 0.48, minf(clen_c * 0.48, 40.0), Color(ccol.r, ccol.g, ccol.b, 0.30 * (1.0 - bk * 0.55)), cdir.angle()])
 			"splash":
+				# v14：发光球跟随抛物线实时坐标，自带荧光体积感
 				var tp2 = tgs[0]
 				if tp2 is Vector2:
-					_add_glow_at(ci, glow_tex, tp2, 18.0 + 10.0 * (1.0 - bk), Color(bcol.r, bcol.g, bcol.b, 0.28 * ba))
+					var p0_v: Vector2 = tp2
+					var ds: float = from_v.distance_to(p0_v)
+					var dir_s: Vector2 = (p0_v - from_v) / ds if ds > 0.001 else Vector2.RIGHT
+					var m_off_s: float = minf(16.0, ds * 0.35) if ds > 4.0 else 0.0
+					var src_s: Vector2 = from_v + dir_s * m_off_s
+					var arc_h_s: float = minf(46.0, ds * 0.28)
+					var cur_s: Vector2 = src_s.lerp(p0_v, bk) + Vector2(0.0, -sin(bk * PI) * arc_h_s)
+					_add_glow_at(ci, glow_tex, cur_s, 20.0 + 6.0 * ba, Color(bcol.r, bcol.g, bcol.b, 0.34 * ba))
 
 	for rg in _rings:
 		if not (rg is Dictionary):
