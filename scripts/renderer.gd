@@ -6120,10 +6120,14 @@ func _pq_pop(heap: Array) -> Vector2:
 
 
 # 假设在 place_cell 放塔（remove=false）/ 拆塔（remove=true）后的新最短路（格序列）；
-# 规则与 game._compute_flow 一致：8 向、对角不切墙角。仅预览时每帧调用一次（286 格）。
+# 优先直接调用 game.preview_route_path()，与真实流场和 _next_hop 步进规则 100% 一致，杜绝等长路线平手跳变；
+# 若 mock 未实现该方法，则回退同样的出口倒算流场 + 对角优先步进。
 func _preview_route_path(place_cell: Vector2i, remove: bool) -> Array:
 	if game == null:
 		return []
+	if game.has_method("preview_route_path"):
+		var res = game.preview_route_path(place_cell, remove)
+		return res if res is Array else []
 	var map: Dictionary = _get_map()
 	var cols: int = Data.GRID_COLS
 	var rows: int = Data.GRID_ROWS
@@ -6155,62 +6159,77 @@ func _preview_route_path(place_cell: Vector2i, remove: bool) -> Array:
 		walls[place_cell.y * cols + place_cell.x] = 0 if remove else 1
 	walls[entry_c.y * cols + entry_c.x] = 0
 	walls[exit_c.y * cols + exit_c.x] = 0
-	var dist := PackedFloat32Array()
-	dist.resize(n)
-	dist.fill(INF)
-	var prev := PackedInt32Array()
-	prev.resize(n)
-	prev.fill(-1)
-	var e_idx: int = entry_c.y * cols + entry_c.x
+	var neigh: Array[Vector2i] = [
+		Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
+		Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1),
+	]
+	var flow := PackedFloat32Array()
+	flow.resize(n)
+	flow.fill(INF)
 	var x_idx: int = exit_c.y * cols + exit_c.x
-	dist[e_idx] = 0.0
-	var heap: Array = [Vector2(0.0, float(e_idx))]
+	flow[x_idx] = 0.0
+	var heap: Array = [Vector2(0.0, float(x_idx))]
 	var diag: float = float(Data.DIAG_COST)
 	while not heap.is_empty():
 		var top: Vector2 = _pq_pop(heap)
 		var d: float = top.x
 		var idx: int = int(top.y)
-		if d > dist[idx]:
+		if d > flow[idx]:
 			continue
-		if idx == x_idx:
-			break
 		var c: int = idx % cols
 		var r: int = int(float(idx) / float(cols))
-		for dy in range(-1, 2):
-			for dx in range(-1, 2):
-				if dx == 0 and dy == 0:
+		for i in range(8):
+			var dir: Vector2i = neigh[i]
+			var nc: int = c + dir.x
+			var nr: int = r + dir.y
+			if nc < 0 or nc >= cols or nr < 0 or nr >= rows:
+				continue
+			var nidx: int = nr * cols + nc
+			if walls[nidx] != 0:
+				continue
+			var step: float = 1.0
+			if i >= 4:
+				if walls[r * cols + nc] != 0 or walls[nr * cols + c] != 0:
 					continue
-				var nc: int = c + dx
-				var nr: int = r + dy
-				if nc < 0 or nc >= cols or nr < 0 or nr >= rows:
-					continue
-				var nidx: int = nr * cols + nc
-				if walls[nidx] != 0:
-					continue
-				var step: float = 1.0
-				if dx != 0 and dy != 0:
-					if walls[r * cols + nc] != 0 or walls[nr * cols + c] != 0:
-						continue
-					step = diag
-				var nd: float = d + step
-				if nd < dist[nidx]:
-					dist[nidx] = nd
-					prev[nidx] = idx
-					_pq_push(heap, Vector2(nd, float(nidx)))
-	if prev[x_idx] < 0:
+				step = diag
+			var nd: float = d + step
+			if nd < flow[nidx]:
+				flow[nidx] = nd
+				_pq_push(heap, Vector2(nd, float(nidx)))
+	if flow[entry_c.y * cols + entry_c.x] >= INF:
 		return []
-	var out: Array = []
-	var cur: int = x_idx
+	var out: Array = [entry_c]
+	var cur: Vector2i = entry_c
 	var guard: int = 0
-	while cur >= 0 and guard < n + 2:
-		out.push_front(Vector2i(cur % cols, int(float(cur) / float(cols))))
-		if cur == e_idx:
-			break
-		cur = prev[cur]
+	while cur != exit_c and guard < 400:
 		guard += 1
-	if out.is_empty() or out[0] != entry_c:
-		return []
-	return out
+		var best: Vector2i = cur
+		var best_cost: float = INF
+		var best_flow: float = INF
+		for i in range(8):
+			var dir: Vector2i = neigh[i]
+			var nc: int = cur.x + dir.x
+			var nr: int = cur.y + dir.y
+			if nc < 0 or nc >= cols or nr < 0 or nr >= rows:
+				continue
+			var nidx: int = nr * cols + nc
+			if walls[nidx] != 0:
+				continue
+			if i >= 4 and (walls[cur.y * cols + nc] != 0 or walls[nr * cols + cur.x] != 0):
+				continue
+			var f: float = flow[nidx]
+			if f >= INF:
+				continue
+			var cost: float = (diag if i >= 4 else 1.0) + f
+			if cost < best_cost - 0.001 or (absf(cost - best_cost) <= 0.001 and f < best_flow):
+				best_cost = cost
+				best_flow = f
+				best = Vector2i(nc, nr)
+		if best == cur:
+			return []
+		out.append(best)
+		cur = best
+	return out if cur == exit_c else []
 
 
 func _path_sample(pts: PackedVector2Array, cum: PackedFloat32Array, d: float) -> Vector2:

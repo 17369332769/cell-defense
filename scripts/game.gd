@@ -996,6 +996,10 @@ func _can_step(from_cell: Vector2i, to_cell: Vector2i) -> bool:
 
 
 func _next_hop(cell: Vector2i) -> Vector2i:
+	return _next_hop_with(cell, _wall, _flow)
+
+
+func _next_hop_with(cell: Vector2i, walls: PackedByteArray, flow: PackedFloat32Array) -> Vector2i:
 	if not Data.cell_in_bounds(cell):
 		return cell
 	var cols: int = Data.GRID_COLS
@@ -1012,22 +1016,45 @@ func _next_hop(cell: Vector2i) -> Vector2i:
 		if nc < 0 or nc >= cols or nr < 0 or nr >= rows:
 			continue
 		var nidx: int = nr * cols + nc
-		if _wall[nidx] != 0:
+		if walls[nidx] != 0:
 			continue
 		if i >= 4:
-			if _wall[r * cols + nc] != 0 or _wall[nr * cols + c] != 0:
+			if walls[r * cols + nc] != 0 or walls[nr * cols + c] != 0:
 				continue
-		var f: float = _flow[nidx]
+		var f: float = flow[nidx]
 		if f >= INF_DIST:
 			continue
 		var step: float = float(Data.DIAG_COST) if i >= 4 else 1.0
 		var cost: float = step + f
-		# 只在最短路边上选下一跳；同代价时沿用旧规则取流场距离最小者（优先对角推进）
+		# 只在最短路边上选下一跳；同代价时取流场距离最小者（优先对角推进）
 		if cost < best_cost - 0.001 or (absf(cost - best_cost) <= 0.001 and f < best_flow):
 			best_cost = cost
 			best_flow = f
 			best = Vector2i(nc, nr)
 	return best
+
+
+func _trace_route_with(walls: PackedByteArray, flow: PackedFloat32Array) -> Array:
+	var start_cell: Vector2i = map.entry
+	var goal_cell: Vector2i = map.exit
+	if not Data.cell_in_bounds(start_cell) or not Data.cell_in_bounds(goal_cell):
+		return []
+	if flow[start_cell.y * Data.GRID_COLS + start_cell.x] >= INF_DIST:
+		return []
+	var out: Array = []
+	var cell: Vector2i = start_cell
+	out.append(cell)
+	var guard: int = 0
+	while cell != goal_cell and guard < 400:
+		guard += 1
+		var nxt: Vector2i = _next_hop_with(cell, walls, flow)
+		if nxt == cell:
+			return []
+		out.append(nxt)
+		cell = nxt
+	if cell != goal_cell:
+		return []
+	return out
 
 
 func _rebuild_flow() -> void:
@@ -1057,24 +1084,7 @@ func _rebuild_flow() -> void:
 
 
 func _rebuild_route() -> void:
-	route.clear()
-	var start_cell: Vector2i = map.entry
-	var goal_cell: Vector2i = map.exit
-	if _flow_dist(start_cell) >= INF_DIST:
-		return
-	var cell: Vector2i = start_cell
-	route.append(cell)
-	var guard: int = 0
-	while cell != goal_cell and guard < 400:
-		guard += 1
-		var nxt: Vector2i = _next_hop(cell)
-		if nxt == cell:
-			route.clear()
-			return
-		route.append(nxt)
-		cell = nxt
-	if cell != goal_cell:
-		route.clear()
+	route = _trace_route_with(_wall, _flow)
 
 
 ## 当前迷宫路线的可见化指标：沿 route 相邻格心累计长度（格）、直线基准、绕行系数与金币加成。
@@ -1139,6 +1149,31 @@ func preview_route_stats(cell: Vector2i, remove: bool = false) -> Dictionary:
 		"delta_length": d - route_length,
 		"delta_bonus": bonus - route_gold_bonus,
 	}
+
+
+## 预览：假设在 cell 放塔（remove=false）或拆塔（remove=true）后的完整路线格序列。
+## 与 _rebuild_flow/_rebuild_route 共用同一套流场与 _next_hop_with 步进规则，保证预览虚线与真实放塔路线 100% 一致。
+func preview_route_path(cell: Vector2i, remove: bool = false) -> Array:
+	if not Data.cell_in_bounds(cell):
+		return []
+	var cols: int = Data.GRID_COLS
+	var idx: int = cell.y * cols + cell.x
+	var walls: PackedByteArray = _wall.duplicate()
+	if remove:
+		var found: bool = false
+		for t in towers:
+			if t.cell == cell:
+				found = true
+				break
+		if not found:
+			return []
+		walls[idx] = 0
+	else:
+		if cell == map.entry or cell == map.exit or walls[idx] != 0:
+			return []
+		walls[idx] = 1
+	var flow: PackedFloat32Array = _compute_flow_with_walls(walls, -1)
+	return _trace_route_with(walls, flow)
 
 
 # ── 放置与合法性 ────────────────────────────────────────
