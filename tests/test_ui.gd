@@ -5247,6 +5247,12 @@ func _test_v14c_showcase_button() -> void:
 	_eq(_ui.hover_at(srect.get_center()), "", "v15: 备战窗打开时原演武场位置无 hover")
 	_ui.close_menu_prep()
 
+	# 架构重构防回归：宿主 Control 必须定义 Godot 生命周期回调（防止拆出 RefCounted 视图后漏转发导致整层不可见）
+	_check(_ui.has_method("_draw"), "arch: ui.gd 必须定义 _draw() 回调")
+	_check(_ui.has_method("_process"), "arch: ui.gd 必须定义 _process() 回调")
+	_check(_ui.has_method("_input"), "arch: ui.gd 必须定义 _input() 回调")
+	_check(_ui.has_method("_ready"), "arch: ui.gd 必须定义 _ready() 回调")
+
 	# 恢复初始态
 	_mock.state = "ready"
 	_mock.paused = false

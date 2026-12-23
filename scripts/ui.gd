@@ -770,6 +770,9 @@ func _next_wave_preview() -> Dictionary:
 func _process(delta: float) -> void:
 	_menu_view._process(delta)
 
+func _draw() -> void:
+	_menu_view._draw()
+
 func _ready_banner_height(pv: Dictionary) -> float:
 	return _overlay_view._ready_banner_height(pv)
 
