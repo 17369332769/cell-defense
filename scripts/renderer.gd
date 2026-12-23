@@ -7,6 +7,7 @@ const Data := preload("res://scripts/data.gd")
 const PALETTE := Data.PALETTE
 const UITheme := preload("res://scripts/ui_theme.gd")
 const AssetCacheScript := preload("res://scripts/render/asset_cache.gd")
+const BatchCanvasScript := preload("res://scripts/render/batch_canvas.gd")
 const UnitFallback := preload("res://scripts/render/unit_fallback.gd")
 
 # ── 接口契约（由 main 每帧设置）──────────────────────────
@@ -70,59 +71,36 @@ var _preview_route: Array = []
 var _route_annotation_drawn: bool = false   # 本帧是否绘制了路线金币加成自由文字（预览胶囊存在时应为 false）
 var _preview_capsule_drawn: bool = false    # 本帧是否绘制了预览统计胶囊
 
-# v12b：高精抗锯齿矢量形状图集（纯白 + Alpha）与零 transform 旋转 Quad 批处理器
-const SHAPE_ATLAS_W := 256
-const SHAPE_ATLAS_H := 128
-const SHAPE_TILE := 64.0
-const SHAPE_COLS := 4
-const SHAPE_ROWS := 2
-const SHAPE_AA := 1.2
-const ATLAS_UV_DISC := Rect2(0.0, 0.0, 0.25, 0.5)
-const ATLAS_UV_RING_THIN := Rect2(0.25, 0.0, 0.25, 0.5)
-const ATLAS_UV_RING_MED := Rect2(0.5, 0.0, 0.25, 0.5)
-const ATLAS_UV_ARC_HALF := Rect2(0.75, 0.0, 0.25, 0.5)
-const ATLAS_UV_ARC_DUAL := Rect2(0.0, 0.5, 0.25, 0.5)
-const ATLAS_UV_ARC_TRI := Rect2(0.25, 0.5, 0.25, 0.5)
-const ATLAS_UV_LV1_HOLO := Rect2(0.5, 0.5, 0.25, 0.5)
-const ATLAS_UV_LINE := Rect2(0.75, 0.5, 0.25, 0.5)
-const ATLAS_UV_POINT := Vector2(32.5 / 256.0, 32.5 / 128.0)
-const SHAPE_K_DISC := 32.0 / 28.0
-const SHAPE_K_RING_THIN := 32.0 / 26.0
-const SHAPE_K_RING_MED := 32.0 / 24.0
-const SHAPE_K_ARC := 32.0 / 25.0
-const SHAPE_K_LV1 := 32.0 / 26.0
-# v12d：tile 7 (LINE_CAPSULE) 中段纯垂直抗锯齿切片 UV（任意半径画锐利 AA 圆环/弧带）
-const ATLAS_RIBBON_U := 224.5 / 256.0
-const ATLAS_RIBBON_V0 := 92.4 / 128.0
-const ATLAS_RIBBON_V1 := 99.6 / 128.0
-const UV_DISC_0 := Vector2(0.0, 0.0)
-const UV_DISC_1 := Vector2(0.25, 0.0)
-const UV_DISC_2 := Vector2(0.25, 0.5)
-const UV_DISC_3 := Vector2(0.0, 0.5)
-const UV_RING_THIN_0 := Vector2(0.25, 0.0)
-const UV_RING_THIN_1 := Vector2(0.5, 0.0)
-const UV_RING_THIN_2 := Vector2(0.5, 0.5)
-const UV_RING_THIN_3 := Vector2(0.25, 0.5)
-const UV_RING_MED_0 := Vector2(0.5, 0.0)
-const UV_RING_MED_1 := Vector2(0.75, 0.0)
-const UV_RING_MED_2 := Vector2(0.75, 0.5)
-const UV_RING_MED_3 := Vector2(0.5, 0.5)
-const UV_RIBBON_IN := Vector2(ATLAS_RIBBON_U, ATLAS_RIBBON_V0)
-const UV_RIBBON_OUT := Vector2(ATLAS_RIBBON_U, ATLAS_RIBBON_V1)
+# v12b：高精抗锯齿矢量形状图集与 GPU 批处理画布（委托 BatchCanvas）
+const ATLAS_UV_ARC_HALF := BatchCanvasScript.ATLAS_UV_ARC_HALF
+const ATLAS_UV_ARC_DUAL := BatchCanvasScript.ATLAS_UV_ARC_DUAL
+const ATLAS_UV_ARC_TRI := BatchCanvasScript.ATLAS_UV_ARC_TRI
+const ATLAS_UV_LV1_HOLO := BatchCanvasScript.ATLAS_UV_LV1_HOLO
+const SHAPE_K_ARC := BatchCanvasScript.SHAPE_K_ARC
 static var _shared_shape_atlas: ImageTexture = null
-static var _shared_quad_idx := PackedInt32Array()
-var _shape_atlas: ImageTexture = null
+var _batch = BatchCanvasScript.new()
 var _tw_cache: Dictionary = {}
-var _batch_meshes: Array = []
-var _batch_mesh_cursor: int = 0
-var _b_verts := PackedVector2Array()
-var _b_uvs := PackedVector2Array()
-var _b_cols := PackedColorArray()
-var _b_cap_quads: int = 0
-var _b_v: int = 0
-var _b_quad_n: int = 0
-var _batch_flush_count: int = 0     # 本帧合批 flush 次数（≈ 合批 DrawCall 数；测试/调试）
-var _batch_quad_count: int = 0      # 本帧写入批处理的 Quad 数（测试/调试）
+var _shape_atlas: ImageTexture:
+	get:
+		return _batch.shape_atlas
+var _batch_meshes: Array:
+	get:
+		return _batch.meshes
+var _batch_mesh_cursor: int:
+	get:
+		return _batch.mesh_cursor
+	set(v):
+		_batch.mesh_cursor = v
+var _batch_flush_count: int:
+	get:
+		return _batch.flush_count
+	set(v):
+		_batch.flush_count = v
+var _batch_quad_count: int:
+	get:
+		return _batch.quad_count
+	set(v):
+		_batch.quad_count = v
 # v12d：静态世界层 / 静态塔层 / 光环连线 / 加法线层缓存（仅布局或切图变化时重建）
 var _grid_mesh: ArrayMesh = null
 var _grid_mesh_key: String = ""
@@ -276,640 +254,100 @@ func _fx_tex(key: String) -> Texture2D:
 
 
 # ══════════════════════════════════════════════════════════
-# v12b：程序化抗锯齿形状图集 + 零 transform 旋转 Quad 批处理
+# v12b：程序化抗锯齿形状图集 + 零 transform 旋转 Quad 批处理（转发 BatchCanvas）
 # ══════════════════════════════════════════════════════════
 
 func _ensure_shape_atlas() -> void:
-	if _shape_atlas != null:
-		return
-	if _shared_shape_atlas == null:
-		_shared_shape_atlas = _build_shape_atlas()
-	_shape_atlas = _shared_shape_atlas
-
-
-static func _sd_arc(x: float, y: float, radius: float, hw: float, c0: float, c1: float) -> float:
-	var r: float = sqrt(x * x + y * y)
-	var ang: float = atan2(y, x)
-	var mid: float = (c0 + c1) * 0.5
-	var hs: float = (c1 - c0) * 0.5
-	var da: float = wrapf(ang - mid, -PI, PI)
-	if absf(da) <= hs:
-		return absf(r - radius) - hw
-	var ea: float = mid + (hs if da > 0.0 else -hs)
-	var ex: float = cos(ea) * radius
-	var ey: float = sin(ea) * radius
-	return sqrt((x - ex) * (x - ex) + (y - ey) * (y - ey)) - hw
-
-
-static func _shape_tile_sd(tile: int, x: float, y: float) -> float:
-	match tile:
-		0:
-			# DISC：实心圆 r=28
-			return sqrt(x * x + y * y) - 28.0
-		1:
-			# RING_THIN：细完整圆环
-			return absf(sqrt(x * x + y * y) - 26.0) - 1.05
-		2:
-			# RING_MED：中粗完整圆环
-			return absf(sqrt(x * x + y * y) - 24.0) - 2.4
-		3:
-			# ARC_HALF：单段 0..210° 旋转能量弧
-			return _sd_arc(x, y, 25.0, 2.2, 0.0, deg_to_rad(210.0))
-		4:
-			# ARC_DUAL：对称双段 0..108° + 180..288°
-			return minf(_sd_arc(x, y, 25.0, 2.2, 0.0, deg_to_rad(108.0)), _sd_arc(x, y, 25.0, 2.2, PI, PI + deg_to_rad(108.0)))
-		5:
-			# ARC_TRI：三段均分 42° 裂弧（间隔 120°）
-			var d5: float = _sd_arc(x, y, 25.0, 2.6, -deg_to_rad(21.0), deg_to_rad(21.0))
-			d5 = minf(d5, _sd_arc(x, y, 25.0, 2.6, TAU / 3.0 - deg_to_rad(21.0), TAU / 3.0 + deg_to_rad(21.0)))
-			d5 = minf(d5, _sd_arc(x, y, 25.0, 2.6, 2.0 * TAU / 3.0 - deg_to_rad(21.0), 2.0 * TAU / 3.0 + deg_to_rad(21.0)))
-			return d5
-		6:
-			# LV1_HOLO：主弧 240° + 副弧 120° + 6 径向刻度
-			var d6: float = _sd_arc(x, y, 26.0, 1.35, 0.0, deg_to_rad(240.0))
-			d6 = minf(d6, _sd_arc(x, y, 22.0, 1.0, PI, PI + deg_to_rad(120.0)))
-			for i in range(6):
-				var a: float = float(i) * TAU / 6.0
-				var ca: float = cos(a)
-				var sa: float = sin(a)
-				var proj: float = clampf(x * ca + y * sa, 24.2, 27.6)
-				var dx: float = x - ca * proj
-				var dy: float = y - sa * proj
-				d6 = minf(d6, sqrt(dx * dx + dy * dy) - 0.8)
-			return d6
-		_:
-			# LINE_CAPSULE：水平圆头亮线（总长 57、厚 5）
-			var qx: float = maxf(absf(x) - 26.0, 0.0)
-			return sqrt(qx * qx + y * y) - 2.5
-
-
-static func _build_shape_atlas() -> ImageTexture:
-	var w: int = SHAPE_ATLAS_W
-	var h: int = SHAPE_ATLAS_H
-	var data := PackedByteArray()
-	data.resize(w * h * 4)
-	data.fill(0)
-	var aa: float = SHAPE_AA
-	for ty in range(SHAPE_ROWS):
-		for tx in range(SHAPE_COLS):
-			var tile: int = ty * SHAPE_COLS + tx
-			for py in range(64):
-				var yy: float = float(py) + 0.5 - 32.0
-				var row_off: int = (ty * 64 + py) * w
-				for px in range(64):
-					var xx: float = float(px) + 0.5 - 32.0
-					var sd: float = _shape_tile_sd(tile, xx, yy)
-					var a: float = clampf(0.5 - sd / aa, 0.0, 1.0)
-					if a <= 0.0:
-						continue
-					var idx: int = (row_off + tx * 64 + px) * 4
-					data[idx] = 255
-					data[idx + 1] = 255
-					data[idx + 2] = 255
-					data[idx + 3] = int(round(a * 255.0))
-	var img: Image = Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, data)
-	return ImageTexture.create_from_image(img)
-
-
-static func _ensure_shared_quad_idx(need_quads: int) -> void:
-	var cur_quads: int = _shared_quad_idx.size() / 6
-	if cur_quads >= need_quads:
-		return
-	var cap: int = maxi(4096, cur_quads * 2)
-	while cap < need_quads:
-		cap *= 2
-	_shared_quad_idx.resize(cap * 6)
-	for q in range(cur_quads, cap):
-		var b: int = q << 2
-		var j: int = q * 6
-		_shared_quad_idx[j] = b
-		_shared_quad_idx[j + 1] = b + 1
-		_shared_quad_idx[j + 2] = b + 2
-		_shared_quad_idx[j + 3] = b
-		_shared_quad_idx[j + 4] = b + 2
-		_shared_quad_idx[j + 5] = b + 3
+	_batch.ensure_atlas()
+	_shared_shape_atlas = _batch.shape_atlas
 
 
 func _batch_reserve(add_quads: int) -> void:
-	var need: int = _b_quad_n + add_quads
-	if need <= _b_cap_quads:
-		return
-	var cap: int = maxi(2048, _b_cap_quads * 2)
-	while cap < need:
-		cap *= 2
-	_b_cap_quads = cap
-	var vcap: int = cap << 2
-	_b_verts.resize(vcap)
-	_b_uvs.resize(vcap)
-	_b_cols.resize(vcap)
-	_ensure_shared_quad_idx(cap)
+	_batch.reserve(add_quads)
 
 
 func _batch_begin() -> void:
-	if _b_cap_quads < 2048:
-		_batch_reserve(2048)
-	_b_v = 0
-	_b_quad_n = 0
+	_batch.begin()
 
 
 func _batch_quad0(cx: float, cy: float, hx: float, hy: float, u0: float, v0: float, u1: float, v1: float, col: Color) -> void:
-	if _b_quad_n >= _b_cap_quads:
-		_batch_reserve(1)
-	var b: int = _b_v
-	_b_v = b + 4
-	_b_quad_n += 1
-	_b_verts[b] = Vector2(cx - hx, cy - hy)
-	_b_verts[b + 1] = Vector2(cx + hx, cy - hy)
-	_b_verts[b + 2] = Vector2(cx + hx, cy + hy)
-	_b_verts[b + 3] = Vector2(cx - hx, cy + hy)
-	_b_uvs[b] = Vector2(u0, v0)
-	_b_uvs[b + 1] = Vector2(u1, v0)
-	_b_uvs[b + 2] = Vector2(u1, v1)
-	_b_uvs[b + 3] = Vector2(u0, v1)
-	_b_cols[b] = col
-	_b_cols[b + 1] = col
-	_b_cols[b + 2] = col
-	_b_cols[b + 3] = col
-	_batch_quad_count += 1
+	_batch.quad0(cx, cy, hx, hy, u0, v0, u1, v1, col)
 
 
 func _batch_quad(cx: float, cy: float, hx: float, hy: float, rot: float, uv: Rect2, col: Color) -> void:
-	if col.a <= 0.002 or hx <= 0.01 or hy <= 0.01:
-		return
-	if rot == 0.0:
-		_batch_quad0(cx, cy, hx, hy, uv.position.x, uv.position.y, uv.end.x, uv.end.y, col)
-		return
-	if _b_quad_n >= _b_cap_quads:
-		_batch_reserve(1)
-	var b: int = _b_v
-	_b_v = b + 4
-	_b_quad_n += 1
-	var c: float = cos(rot)
-	var s: float = sin(rot)
-	var ax: float = hx * c
-	var ay: float = hx * s
-	var bx: float = -hy * s
-	var by: float = hy * c
-	_b_verts[b] = Vector2(cx - ax - bx, cy - ay - by)
-	_b_verts[b + 1] = Vector2(cx + ax - bx, cy + ay - by)
-	_b_verts[b + 2] = Vector2(cx + ax + bx, cy + ay + by)
-	_b_verts[b + 3] = Vector2(cx - ax + bx, cy - ay + by)
-	var u0: float = uv.position.x
-	var v0: float = uv.position.y
-	var u1: float = uv.end.x
-	var v1: float = uv.end.y
-	_b_uvs[b] = Vector2(u0, v0)
-	_b_uvs[b + 1] = Vector2(u1, v0)
-	_b_uvs[b + 2] = Vector2(u1, v1)
-	_b_uvs[b + 3] = Vector2(u0, v1)
-	_b_cols[b] = col
-	_b_cols[b + 1] = col
-	_b_cols[b + 2] = col
-	_b_cols[b + 3] = col
-	_batch_quad_count += 1
+	_batch.quad(cx, cy, hx, hy, rot, uv, col)
 
 
 func _batch_quad_cs(cx: float, cy: float, hx: float, hy: float, c: float, s: float, uv: Rect2, col: Color) -> void:
-	if col.a <= 0.002 or hx <= 0.01 or hy <= 0.01:
-		return
-	if _b_quad_n >= _b_cap_quads:
-		_batch_reserve(1)
-	var b: int = _b_v
-	_b_v = b + 4
-	_b_quad_n += 1
-	var ax: float = hx * c
-	var ay: float = hx * s
-	var bx: float = -hy * s
-	var by: float = hy * c
-	_b_verts[b] = Vector2(cx - ax - bx, cy - ay - by)
-	_b_verts[b + 1] = Vector2(cx + ax - bx, cy + ay - by)
-	_b_verts[b + 2] = Vector2(cx + ax + bx, cy + ay + by)
-	_b_verts[b + 3] = Vector2(cx - ax + bx, cy - ay + by)
-	var u0: float = uv.position.x
-	var v0: float = uv.position.y
-	var u1: float = uv.end.x
-	var v1: float = uv.end.y
-	_b_uvs[b] = Vector2(u0, v0)
-	_b_uvs[b + 1] = Vector2(u1, v0)
-	_b_uvs[b + 2] = Vector2(u1, v1)
-	_b_uvs[b + 3] = Vector2(u0, v1)
-	_b_cols[b] = col
-	_b_cols[b + 1] = col
-	_b_cols[b + 2] = col
-	_b_cols[b + 3] = col
-	_batch_quad_count += 1
+	_batch.quad_cs(cx, cy, hx, hy, c, s, uv, col)
 
 
 func _batch_tri(p0: Vector2, p1: Vector2, p2: Vector2, col: Color) -> void:
-	if col.a <= 0.002:
-		return
-	if _b_quad_n >= _b_cap_quads:
-		_batch_reserve(1)
-	var b: int = _b_v
-	_b_v = b + 4
-	_b_quad_n += 1
-	_b_verts[b] = p0
-	_b_verts[b + 1] = p1
-	_b_verts[b + 2] = p2
-	_b_verts[b + 3] = p2
-	_b_uvs[b] = ATLAS_UV_POINT
-	_b_uvs[b + 1] = ATLAS_UV_POINT
-	_b_uvs[b + 2] = ATLAS_UV_POINT
-	_b_uvs[b + 3] = ATLAS_UV_POINT
-	_b_cols[b] = col
-	_b_cols[b + 1] = col
-	_b_cols[b + 2] = col
-	_b_cols[b + 3] = col
-	_batch_quad_count += 1
+	_batch.tri(p0, p1, p2, col)
 
 
 func _batch_poly(pts: PackedVector2Array, col: Color) -> void:
-	if col.a <= 0.002 or pts.size() < 3:
-		return
-	var p0: Vector2 = pts[0]
-	var n: int = pts.size()
-	var i: int = 1
-	# 每两片相邻三角形合并为 1 个 Quad，省一半顶点数
-	while i + 2 < n:
-		if _b_quad_n >= _b_cap_quads:
-			_batch_reserve(1)
-		var b: int = _b_v
-		_b_v = b + 4
-		_b_quad_n += 1
-		_b_verts[b] = p0
-		_b_verts[b + 1] = pts[i]
-		_b_verts[b + 2] = pts[i + 1]
-		_b_verts[b + 3] = pts[i + 2]
-		_b_uvs[b] = ATLAS_UV_POINT
-		_b_uvs[b + 1] = ATLAS_UV_POINT
-		_b_uvs[b + 2] = ATLAS_UV_POINT
-		_b_uvs[b + 3] = ATLAS_UV_POINT
-		_b_cols[b] = col
-		_b_cols[b + 1] = col
-		_b_cols[b + 2] = col
-		_b_cols[b + 3] = col
-		_batch_quad_count += 1
-		i += 2
-	if i + 1 < n:
-		_batch_tri(p0, pts[i], pts[i + 1], col)
+	_batch.poly(pts, col)
 
 
 func _batch_polyline(pts: PackedVector2Array, width: float, col: Color, closed: bool = false) -> void:
-	if pts.size() < 2 or col.a <= 0.002:
-		return
-	for i in range(pts.size() - 1):
-		_batch_line(pts[i], pts[i + 1], width, col)
-	if closed:
-		_batch_line(pts[pts.size() - 1], pts[0], width, col)
+	_batch.polyline(pts, width, col, closed)
 
 
-# v12d：任意半径 100% 锐利抗锯齿圆环/弧带（角递推零循环 trig + 中段垂直 AA 切片，大圈绝不发糊）
 func _batch_ring_ribbon(pos: Vector2, r: float, a0: float, a1: float, segs: int, width: float, col: Color) -> void:
-	if r <= 0.1 or col.a <= 0.002 or segs < 2:
-		return
-	var span: float = a1 - a0
-	if absf(span) < 0.0001:
-		return
-	_batch_reserve(segs)
-	var hh: float = maxf(width, 0.8) * 0.5 + 1.05
-	var r_in: float = maxf(0.0, r - hh)
-	var r_out: float = r + hh
-	var step: float = span / float(segs)
-	var dc: float = cos(step)
-	var ds: float = sin(step)
-	var ux: float = cos(a0)
-	var uy: float = sin(a0)
-	var px: float = pos.x
-	var py: float = pos.y
-	var in_x: float = px + ux * r_in
-	var in_y: float = py + uy * r_in
-	var out_x: float = px + ux * r_out
-	var out_y: float = py + uy * r_out
-	var uv_in := Vector2(ATLAS_RIBBON_U, ATLAS_RIBBON_V0)
-	var uv_out := Vector2(ATLAS_RIBBON_U, ATLAS_RIBBON_V1)
-	var b: int = _b_v
-	for _i in range(segs):
-		var nx: float = ux * dc - uy * ds
-		var ny: float = ux * ds + uy * dc
-		ux = nx
-		uy = ny
-		var nin_x: float = px + ux * r_in
-		var nin_y: float = py + uy * r_in
-		var nout_x: float = px + ux * r_out
-		var nout_y: float = py + uy * r_out
-		_b_verts[b] = Vector2(in_x, in_y)
-		_b_verts[b + 1] = Vector2(out_x, out_y)
-		_b_verts[b + 2] = Vector2(nout_x, nout_y)
-		_b_verts[b + 3] = Vector2(nin_x, nin_y)
-		_b_uvs[b] = uv_in
-		_b_uvs[b + 1] = uv_out
-		_b_uvs[b + 2] = uv_out
-		_b_uvs[b + 3] = uv_in
-		_b_cols[b] = col
-		_b_cols[b + 1] = col
-		_b_cols[b + 2] = col
-		_b_cols[b + 3] = col
-		b += 4
-		in_x = nin_x
-		in_y = nin_y
-		out_x = nout_x
-		out_y = nout_y
-	_b_v = b
-	_b_quad_n += segs
-	_batch_quad_count += segs
+	_batch.ring_ribbon(pos, r, a0, a1, segs, width, col)
 
 
-# v12d：锐利抗锯齿折线带（用于腐蚀池有机描边等，无缝对接且 1 DC）
 func _batch_ribbon_polyline(pts: PackedVector2Array, width: float, col: Color, closed: bool = false) -> void:
-	var n: int = pts.size()
-	if n < 2 or col.a <= 0.002:
-		return
-	var segs: int = n if closed else (n - 1)
-	_batch_reserve(segs)
-	var hh: float = maxf(width, 0.8) * 0.5 + 1.05
-	var uv_in := Vector2(ATLAS_RIBBON_U, ATLAS_RIBBON_V0)
-	var uv_out := Vector2(ATLAS_RIBBON_U, ATLAS_RIBBON_V1)
-	var b: int = _b_v
-	for i in range(segs):
-		var p0: Vector2 = pts[i]
-		var p1: Vector2 = pts[(i + 1) % n]
-		var d: Vector2 = p1 - p0
-		var l: float = d.length()
-		if l < 0.001:
-			continue
-		var nx: float = -d.y / l * hh
-		var ny: float = d.x / l * hh
-		_b_verts[b] = Vector2(p0.x - nx, p0.y - ny)
-		_b_verts[b + 1] = Vector2(p0.x + nx, p0.y + ny)
-		_b_verts[b + 2] = Vector2(p1.x + nx, p1.y + ny)
-		_b_verts[b + 3] = Vector2(p1.x - nx, p1.y - ny)
-		_b_uvs[b] = uv_in
-		_b_uvs[b + 1] = uv_out
-		_b_uvs[b + 2] = uv_out
-		_b_uvs[b + 3] = uv_in
-		_b_cols[b] = col
-		_b_cols[b + 1] = col
-		_b_cols[b + 2] = col
-		_b_cols[b + 3] = col
-		b += 4
-		_b_quad_n += 1
-		_batch_quad_count += 1
-	_b_v = b
+	_batch.ribbon_polyline(pts, width, col, closed)
 
 
 func _batch_quad0_uv(cx: float, cy: float, hx: float, hy: float, uv0: Vector2, uv1: Vector2, uv2: Vector2, uv3: Vector2, col: Color) -> void:
-	if _b_quad_n >= _b_cap_quads:
-		_batch_reserve(1)
-	var b: int = _b_v
-	_b_v = b + 4
-	_b_quad_n += 1
-	_b_verts[b] = Vector2(cx - hx, cy - hy)
-	_b_verts[b + 1] = Vector2(cx + hx, cy - hy)
-	_b_verts[b + 2] = Vector2(cx + hx, cy + hy)
-	_b_verts[b + 3] = Vector2(cx - hx, cy + hy)
-	_b_uvs[b] = uv0
-	_b_uvs[b + 1] = uv1
-	_b_uvs[b + 2] = uv2
-	_b_uvs[b + 3] = uv3
-	_b_cols[b] = col
-	_b_cols[b + 1] = col
-	_b_cols[b + 2] = col
-	_b_cols[b + 3] = col
-	_batch_quad_count += 1
+	_batch.quad0_uv(cx, cy, hx, hy, uv0, uv1, uv2, uv3, col)
 
 
 func _batch_disc(pos: Vector2, r: float, col: Color) -> void:
-	if r <= 0.05 or col.a <= 0.002:
-		return
-	if _b_quad_n >= _b_cap_quads:
-		_batch_reserve(1)
-	var h: float = r * SHAPE_K_DISC
-	var cx: float = pos.x
-	var cy: float = pos.y
-	var b: int = _b_v
-	_b_v = b + 4
-	_b_quad_n += 1
-	_b_verts[b] = Vector2(cx - h, cy - h)
-	_b_verts[b + 1] = Vector2(cx + h, cy - h)
-	_b_verts[b + 2] = Vector2(cx + h, cy + h)
-	_b_verts[b + 3] = Vector2(cx - h, cy + h)
-	_b_uvs[b] = UV_DISC_0
-	_b_uvs[b + 1] = UV_DISC_1
-	_b_uvs[b + 2] = UV_DISC_2
-	_b_uvs[b + 3] = UV_DISC_3
-	_b_cols[b] = col
-	_b_cols[b + 1] = col
-	_b_cols[b + 2] = col
-	_b_cols[b + 3] = col
-	_batch_quad_count += 1
+	_batch.disc(pos, r, col)
 
 
 func _batch_ellipse(pos: Vector2, rx: float, ry: float, col: Color) -> void:
-	if rx <= 0.05 or ry <= 0.05 or col.a <= 0.002:
-		return
-	if _b_quad_n >= _b_cap_quads:
-		_batch_reserve(1)
-	var hx: float = rx * SHAPE_K_DISC
-	var hy: float = ry * SHAPE_K_DISC
-	var cx: float = pos.x
-	var cy: float = pos.y
-	var b: int = _b_v
-	_b_v = b + 4
-	_b_quad_n += 1
-	_b_verts[b] = Vector2(cx - hx, cy - hy)
-	_b_verts[b + 1] = Vector2(cx + hx, cy - hy)
-	_b_verts[b + 2] = Vector2(cx + hx, cy + hy)
-	_b_verts[b + 3] = Vector2(cx - hx, cy + hy)
-	_b_uvs[b] = UV_DISC_0
-	_b_uvs[b + 1] = UV_DISC_1
-	_b_uvs[b + 2] = UV_DISC_2
-	_b_uvs[b + 3] = UV_DISC_3
-	_b_cols[b] = col
-	_b_cols[b + 1] = col
-	_b_cols[b + 2] = col
-	_b_cols[b + 3] = col
-	_batch_quad_count += 1
+	_batch.ellipse(pos, rx, ry, col)
 
 
 func _batch_rect(rect: Rect2, col: Color) -> void:
-	if col.a <= 0.002:
-		return
-	if _b_quad_n >= _b_cap_quads:
-		_batch_reserve(1)
-	var x0: float = rect.position.x
-	var y0: float = rect.position.y
-	var x1: float = x0 + rect.size.x
-	var y1: float = y0 + rect.size.y
-	var b: int = _b_v
-	_b_v = b + 4
-	_b_quad_n += 1
-	_b_verts[b] = Vector2(x0, y0)
-	_b_verts[b + 1] = Vector2(x1, y0)
-	_b_verts[b + 2] = Vector2(x1, y1)
-	_b_verts[b + 3] = Vector2(x0, y1)
-	_b_uvs[b] = ATLAS_UV_POINT
-	_b_uvs[b + 1] = ATLAS_UV_POINT
-	_b_uvs[b + 2] = ATLAS_UV_POINT
-	_b_uvs[b + 3] = ATLAS_UV_POINT
-	_b_cols[b] = col
-	_b_cols[b + 1] = col
-	_b_cols[b + 2] = col
-	_b_cols[b + 3] = col
-	_batch_quad_count += 1
+	_batch.rect(rect, col)
 
 
 func _batch_ring(pos: Vector2, r: float, col: Color, thick: bool = false) -> void:
-	if r <= 0.05 or col.a <= 0.002:
-		return
-	if _b_quad_n >= _b_cap_quads:
-		_batch_reserve(1)
-	var cx: float = pos.x
-	var cy: float = pos.y
-	var b: int = _b_v
-	_b_v = b + 4
-	_b_quad_n += 1
-	var h: float = r * (SHAPE_K_RING_MED if thick else SHAPE_K_RING_THIN)
-	_b_verts[b] = Vector2(cx - h, cy - h)
-	_b_verts[b + 1] = Vector2(cx + h, cy - h)
-	_b_verts[b + 2] = Vector2(cx + h, cy + h)
-	_b_verts[b + 3] = Vector2(cx - h, cy + h)
-	if thick:
-		_b_uvs[b] = UV_RING_MED_0
-		_b_uvs[b + 1] = UV_RING_MED_1
-		_b_uvs[b + 2] = UV_RING_MED_2
-		_b_uvs[b + 3] = UV_RING_MED_3
-	else:
-		_b_uvs[b] = UV_RING_THIN_0
-		_b_uvs[b + 1] = UV_RING_THIN_1
-		_b_uvs[b + 2] = UV_RING_THIN_2
-		_b_uvs[b + 3] = UV_RING_THIN_3
-	_b_cols[b] = col
-	_b_cols[b + 1] = col
-	_b_cols[b + 2] = col
-	_b_cols[b + 3] = col
-	_batch_quad_count += 1
+	_batch.ring(pos, r, col, thick)
 
 
 func _batch_arc_tile(pos: Vector2, r: float, rot: float, tile_uv: Rect2, col: Color) -> void:
-	if r <= 0.05 or col.a <= 0.002:
-		return
-	var h: float = r * (SHAPE_K_LV1 if tile_uv == ATLAS_UV_LV1_HOLO else SHAPE_K_ARC)
-	_batch_quad(pos.x, pos.y, h, h, rot, tile_uv, col)
+	_batch.arc_tile(pos, r, rot, tile_uv, col)
 
 
 func _batch_line(p0: Vector2, p1: Vector2, width: float, col: Color) -> void:
-	if col.a <= 0.002:
-		return
-	var dx: float = p1.x - p0.x
-	var dy: float = p1.y - p0.y
-	var l2: float = dx * dx + dy * dy
-	var w: float = width if width > 0.6 else 0.6
-	if l2 < 0.0025:
-		_batch_disc(p0, w * 0.5, col)
-		return
-	if _b_quad_n >= _b_cap_quads:
-		_batch_reserve(1)
-	var l: float = sqrt(l2)
-	var c: float = dx / l
-	var s: float = dy / l
-	var hx: float = (l + w) * (32.0 / 57.0)
-	var hy: float = w * (32.0 / 5.0)
-	var cx: float = (p0.x + p1.x) * 0.5
-	var cy: float = (p0.y + p1.y) * 0.5
-	var ax: float = hx * c
-	var ay: float = hx * s
-	var bx: float = -hy * s
-	var by: float = hy * c
-	var b: int = _b_v
-	_b_v = b + 4
-	_b_quad_n += 1
-	_b_verts[b] = Vector2(cx - ax - bx, cy - ay - by)
-	_b_verts[b + 1] = Vector2(cx + ax - bx, cy + ay - by)
-	_b_verts[b + 2] = Vector2(cx + ax + bx, cy + ay + by)
-	_b_verts[b + 3] = Vector2(cx - ax + bx, cy - ay + by)
-	_b_uvs[b] = Vector2(0.75, 0.5)
-	_b_uvs[b + 1] = Vector2(1.0, 0.5)
-	_b_uvs[b + 2] = Vector2(1.0, 1.0)
-	_b_uvs[b + 3] = Vector2(0.75, 1.0)
-	_b_cols[b] = col
-	_b_cols[b + 1] = col
-	_b_cols[b + 2] = col
-	_b_cols[b + 3] = col
-	_batch_quad_count += 1
+	_batch.line(p0, p1, width, col)
 
 
 func _batch_arc_stroke(pos: Vector2, r: float, a0: float, a1: float, width: float, col: Color) -> void:
-	if r <= 0.05 or col.a <= 0.002:
-		return
-	var span: float = a1 - a0
-	if absf(span) >= TAU - 0.001:
-		_batch_ring(pos, r, col, width >= 3.5)
-		return
-	var step_max: float = 2.0 * acos(clampf(1.0 - 0.35 / maxf(r, 0.35), -1.0, 1.0))
-	var segs: int = clampi(int(ceil(absf(span) / maxf(step_max, 0.01))), 2, 20)
-	_batch_ring_ribbon(pos, r, a0, a1, segs, width, col)
+	_batch.arc_stroke(pos, r, a0, a1, width, col)
 
 
 func _batch_diamond(pos: Vector2, dir: Vector2, sl: float, sw: float, col: Color) -> void:
-	if col.a <= 0.002:
-		return
-	var d: Vector2 = dir.normalized() if dir.length_squared() > 0.0001 else Vector2.RIGHT
-	var nrm: Vector2 = Vector2(-d.y, d.x)
-	if _b_quad_n >= _b_cap_quads:
-		_batch_reserve(1)
-	var b: int = _b_v
-	_b_v = b + 4
-	_b_quad_n += 1
-	_b_verts[b] = pos + d * sl
-	_b_verts[b + 1] = pos + nrm * sw
-	_b_verts[b + 2] = pos - d * sl * 0.55
-	_b_verts[b + 3] = pos - nrm * sw
-	_b_uvs[b] = ATLAS_UV_POINT
-	_b_uvs[b + 1] = ATLAS_UV_POINT
-	_b_uvs[b + 2] = ATLAS_UV_POINT
-	_b_uvs[b + 3] = ATLAS_UV_POINT
-	_b_cols[b] = col
-	_b_cols[b + 1] = col
-	_b_cols[b + 2] = col
-	_b_cols[b + 3] = col
-	_batch_quad_count += 1
+	_batch.diamond(pos, dir, sl, sw, col)
 
 
 func _batch_upload_to(mesh: ArrayMesh) -> void:
-	var arr: Array = []
-	arr.resize(Mesh.ARRAY_MAX)
-	arr[Mesh.ARRAY_VERTEX] = _b_verts.slice(0, _b_v)
-	arr[Mesh.ARRAY_TEX_UV] = _b_uvs.slice(0, _b_v)
-	arr[Mesh.ARRAY_COLOR] = _b_cols.slice(0, _b_v)
-	arr[Mesh.ARRAY_INDEX] = _shared_quad_idx.slice(0, _b_quad_n * 6)
-	mesh.clear_surfaces()
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	_batch.upload_to(mesh)
 
 
 func _batch_finish_static(mesh: ArrayMesh) -> ArrayMesh:
-	var target: ArrayMesh = mesh if mesh != null else ArrayMesh.new()
-	if _b_quad_n > 0:
-		_batch_upload_to(target)
-	else:
-		target.clear_surfaces()
-	_batch_begin()
-	return target
+	return _batch.finish_static(mesh)
 
 
 func _batch_flush() -> void:
-	if _b_quad_n <= 0:
-		return
-	var mesh: ArrayMesh
-	if _batch_mesh_cursor < _batch_meshes.size():
-		mesh = _batch_meshes[_batch_mesh_cursor]
-	else:
-		mesh = ArrayMesh.new()
-		_batch_meshes.append(mesh)
-	_batch_mesh_cursor += 1
-	_batch_upload_to(mesh)
-	draw_mesh(mesh, _shape_atlas)
-	_batch_flush_count += 1
-	_batch_begin()
+	_batch.flush(self)
 
 
 # ══════════════════════════════════════════════════════════
