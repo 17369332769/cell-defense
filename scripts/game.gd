@@ -419,7 +419,8 @@ func update(delta: float) -> void:
 				var kill_src = src if (src is Dictionary and _is_tower_present(src)) else null
 				_damage(e, dps * Data.DOT_TICK, kill_src, true, false, src_type)
 
-	# ④ 塔攻击
+	# ④ 塔攻击（v12d：循环前统一校验一次光环缓存，避免 120 次重复扫光环塔）
+	_ensure_aura_cache()
 	for t in towers:
 		t.cooldown = maxf(0.0, t.cooldown - dt)
 		if str(Data.TOWERS[t.type].shape) == "aura":
@@ -429,7 +430,7 @@ func update(delta: float) -> void:
 			continue
 		if t.cooldown > 0.0:
 			continue
-		var eff: Dictionary = tower_effective_stats(t)
+		var eff: Dictionary = _tower_effective_stats_unchecked(t)
 		var attack_range: float = float(eff.range)
 		var target: Dictionary = _find_target(t.pos, attack_range, t.type == "killer_t", str(t.get("target_mode", "first")))
 		if target.is_empty():
@@ -1570,11 +1571,18 @@ func _cache_effective_for(t: Dictionary, auras: Array) -> void:
 	var tid: int = int(t.get("id", -1))
 	if tid < 0:
 		return
-	_aura_cache[tid] = {
+	var eff_stats: Dictionary = {
 		"damage": base_dmg * dmg_mult,
 		"cooldown": base_cd * cd_mult,
 		"range": base_rng * rng_mult,
 		"buffed": dmg_mult != 1.0 or rng_mult != 1.0 or cd_mult != 1.0,
+	}
+	_aura_cache[tid] = {
+		"damage": eff_stats["damage"],
+		"cooldown": eff_stats["cooldown"],
+		"range": eff_stats["range"],
+		"buffed": eff_stats["buffed"],
+		"stats": eff_stats,
 		"ref": t,
 		"base_dmg": base_dmg,
 		"base_cd": base_cd,
@@ -1596,6 +1604,26 @@ func _tower_matches_cache(tower: Dictionary, c: Dictionary) -> bool:
 	if str(tower.get("type", "")) != str(c.type_key):
 		return false
 	return true
+
+
+## v12d：批量查询前调用一次，确保光环缓存最新。
+func ensure_aura_cache() -> void:
+	_ensure_aura_cache()
+
+
+## v12d：假设调用方已在本帧调用过 ensure_aura_cache()，跳过重复光环扫描；字段被外部篡改时仍安全回退。
+func _tower_effective_stats_unchecked(tower: Dictionary) -> Dictionary:
+	var tid: int = int(tower.get("id", -1))
+	if tid >= 0 and _aura_cache.has(tid):
+		var c: Dictionary = _aura_cache[tid]
+		if is_same(c.ref, tower) and _tower_matches_cache(tower, c):
+			return c.stats
+	return tower_effective_stats(tower)
+
+
+## 供渲染器只读批量读取（同帧先调用 ensure_aura_cache() 一次，消除 O(T×A) 校验开销）。
+func tower_effective_stats_cached(tower: Dictionary) -> Dictionary:
+	return _tower_effective_stats_unchecked(tower)
 
 
 func tower_effective_stats(tower: Dictionary) -> Dictionary:
@@ -1637,32 +1665,42 @@ func tower_effective_stats(tower: Dictionary) -> Dictionary:
 # ── 塔攻击 ──────────────────────────────────────────────
 func _find_target(pos: Vector2, attack_range: float, prefer_boss: bool, target_mode: String = "first") -> Dictionary:
 	var range_sq: float = attack_range * attack_range
-	var best: Dictionary = {}
-	var best_remaining: float = INF
-	var best_progress: float = -INF
-	var best_boss: Dictionary = {}
-	var best_boss_remaining: float = INF
-	var best_boss_progress: float = -INF
-	for e in enemies:
-		if pos.distance_squared_to(e.pos) > range_sq:
-			continue
-		if e.remaining < best_remaining or (e.remaining == best_remaining and e.progress > best_progress):
-			best = e
-			best_remaining = e.remaining
-			best_progress = e.progress
-		if prefer_boss and Data.ENEMIES[e.kind].is_boss:
-			if e.remaining < best_boss_remaining or (e.remaining == best_boss_remaining and e.progress > best_boss_progress):
-				best_boss = e
-				best_boss_remaining = e.remaining
-				best_boss_progress = e.progress
+	var px: float = pos.x
+	var py: float = pos.y
 	if target_mode == "first" or not Data.TARGET_PRIORITIES.has(target_mode):
+		var best: Dictionary = {}
+		var best_remaining: float = INF
+		var best_progress: float = -INF
+		var best_boss: Dictionary = {}
+		var best_boss_remaining: float = INF
+		var best_boss_progress: float = -INF
+		for e in enemies:
+			var ep: Vector2 = e.pos
+			var dx: float = ep.x - px
+			var dy: float = ep.y - py
+			if dx * dx + dy * dy > range_sq:
+				continue
+			var erem: float = e.remaining
+			var eprog: float = e.progress
+			if erem < best_remaining or (erem == best_remaining and eprog > best_progress):
+				best = e
+				best_remaining = erem
+				best_progress = eprog
+			if prefer_boss and Data.ENEMIES[e.kind].is_boss:
+				if erem < best_boss_remaining or (erem == best_boss_remaining and eprog > best_boss_progress):
+					best_boss = e
+					best_boss_remaining = erem
+					best_boss_progress = eprog
 		if not best_boss.is_empty():
 			return best_boss
 		return best
-	# 非 "first" 模式：每次选中都用同一排序键，平手回退到最靠前（remaining 小 / progress 大）
+	# 非 "first" 模式：直接单次遍历（不再白跑一遍 first 循环）
 	var picked: Dictionary = {}
 	for e in enemies:
-		if pos.distance_squared_to(e.pos) > range_sq:
+		var ep: Vector2 = e.pos
+		var dx: float = ep.x - px
+		var dy: float = ep.y - py
+		if dx * dx + dy * dy > range_sq:
 			continue
 		if picked.is_empty():
 			picked = e

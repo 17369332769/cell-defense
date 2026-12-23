@@ -920,7 +920,47 @@ func _process(delta: float) -> void:
 	_update_panel_transitions(delta)
 	_sync_hud_feedback(delta)
 	_update_hover()
-	queue_redraw()
+	if _ui_needs_redraw(delta, state):
+		queue_redraw()
+
+
+var _ui_dirty_sig: String = ""
+var _ui_pulse_acc: float = 0.0
+
+func _ui_needs_redraw(delta: float, state: String) -> bool:
+	# 非战斗态（菜单/结算/暂停/手册/教程）或任何反馈动画进行中：每帧即时重绘
+	if state != "fighting" and state != "ready":
+		_ui_dirty_sig = ""
+		return true
+	if bool(game.paused) or codex_open or _tutorial_visible_for_state():
+		_ui_dirty_sig = ""
+		return true
+	if _press_t > 0.0 or _shake_t > 0.0 or _toast_t > 0.0 or _gold_pop_t > 0.0 or _hp_flash_t > 0.0 or _boss_warn_t > 0.0 or _combo_alpha > 0.001:
+		_ui_dirty_sig = ""
+		return true
+	if not selected_tower.is_empty():
+		var st_t: float = float(_panel_anim_t.get("selected", UI.DUR_PANEL))
+		if st_t < UI.DUR_PANEL:
+			_ui_dirty_sig = ""
+			return true
+	var sel_id: int = int(selected_tower.get("id", -1)) if (selected_tower is Dictionary and not selected_tower.is_empty()) else -1
+	var sel_lvl: int = int(selected_tower.get("level", 0)) if sel_id >= 0 else 0
+	var sel_dmg: int = int(selected_tower.get("damage_dealt", 0.0)) if sel_id >= 0 else 0
+	var rem: int = game.enemy_count_remaining() if game.has_method("enemy_count_remaining") else game.enemies.size()
+	var sig: String = "%s|%d|%d|%d|%d|%d|%s|%d|%d|%d|%s|%.1f|%s" % [
+		state, int(game.gold), int(game.health), int(game.wave), int(game.score), rem,
+		selected_build_type, sel_id, sel_lvl, sel_dmg, _hover_id, float(game.speed), str(muted)
+	]
+	if sig != _ui_dirty_sig:
+		_ui_dirty_sig = sig
+		_ui_pulse_acc = 0.0
+		return true
+	# 画面状态未变时以 ~15Hz 驱动选中卡片微弱呼吸光，省去 75% 无用 HUD 重绘 CPU
+	_ui_pulse_acc += delta
+	if _ui_pulse_acc >= 0.066:
+		_ui_pulse_acc = 0.0
+		return true
+	return false
 
 
 ## v6：监测金币/器官血量变化触发顶栏弹跳/红闪，并推进连击胶囊淡入淡出
@@ -1166,10 +1206,28 @@ func _a(c: Color, alpha: float) -> Color:
 	return Color(c.r, c.g, c.b, c.a * alpha * _cur_alpha)
 
 
+var _sb_cache: Dictionary = {}
+var _tw_ui_cache: Dictionary = {}
+var _grad_pill_mesh: ArrayMesh = null
+
 func _make_sb(bg: Color, border: Color, radius: int = 8, border_w: int = 1, shadow_col: Color = Color(0, 0, 0, 0), shadow_size: int = 0, shadow_off: Vector2 = Vector2.ZERO) -> StyleBoxFlat:
+	var bg_c: Color = bg
+	var bd_c: Color = border
+	var sh_c: Color = shadow_col
+	if _cur_alpha < 0.999:
+		bg_c = Color(bg_c.r, bg_c.g, bg_c.b, bg_c.a * _cur_alpha)
+		bd_c = Color(bd_c.r, bd_c.g, bd_c.b, bd_c.a * _cur_alpha)
+		sh_c = Color(sh_c.r, sh_c.g, sh_c.b, sh_c.a * _cur_alpha)
+	var key: String = "%d|%d|%d|%d|%d|%d|%.1f|%.1f" % [
+		bg_c.to_rgba32(), bd_c.to_rgba32(), radius, border_w, sh_c.to_rgba32(), shadow_size, shadow_off.x, shadow_off.y
+	]
+	if _sb_cache.has(key):
+		return _sb_cache[key]
+	if _sb_cache.size() >= 256:
+		_sb_cache.clear()
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = bg
-	sb.border_color = border
+	sb.bg_color = bg_c
+	sb.border_color = bd_c
 	sb.border_width_left = border_w
 	sb.border_width_right = border_w
 	sb.border_width_top = border_w
@@ -1178,14 +1236,11 @@ func _make_sb(bg: Color, border: Color, radius: int = 8, border_w: int = 1, shad
 	sb.corner_radius_top_right = radius
 	sb.corner_radius_bottom_left = radius
 	sb.corner_radius_bottom_right = radius
-	sb.shadow_color = shadow_col
+	sb.shadow_color = sh_c
 	sb.shadow_size = shadow_size
 	sb.shadow_offset = shadow_off
 	sb.anti_aliasing = true
-	if _cur_alpha < 0.999:
-		sb.bg_color = Color(sb.bg_color.r, sb.bg_color.g, sb.bg_color.b, sb.bg_color.a * _cur_alpha)
-		sb.border_color = Color(sb.border_color.r, sb.border_color.g, sb.border_color.b, sb.border_color.a * _cur_alpha)
-		sb.shadow_color = Color(sb.shadow_color.r, sb.shadow_color.g, sb.shadow_color.b, sb.shadow_color.a * _cur_alpha)
+	_sb_cache[key] = sb
 	return sb
 
 
@@ -1213,7 +1268,14 @@ func _text_bold(pos: Vector2, text: String, size: int, color: Color, ol: int = 1
 
 
 func _text_w(text: String, size: int) -> float:
-	return _ui_font().get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+	var k: String = "%s|%d" % [text, size]
+	if _tw_ui_cache.has(k):
+		return float(_tw_ui_cache[k])
+	if _tw_ui_cache.size() >= 512:
+		_tw_ui_cache.clear()
+	var w: float = _ui_font().get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+	_tw_ui_cache[k] = w
+	return w
 
 
 func _text_center(cx: float, baseline_y: float, text: String, size: int, color: Color, bold: bool = false) -> void:
@@ -2275,7 +2337,7 @@ func _rounded_rect_points(rect: Rect2, radius: float, segments: int = 6) -> Pack
 	return pts
 
 
-## 圆角胶囊渐变描边（上琥珀金 → 下青）
+## 圆角胶囊渐变描边（上琥珀金 → 下青；v12d：合并为 1 个 ArrayMesh，56 DC → 1 DC）
 func _draw_gradient_pill_border(rect: Rect2, radius: float, col_top: Color, col_bot: Color, width: float, alpha: float) -> void:
 	var outer: PackedVector2Array = _rounded_rect_points(rect, radius, 6)
 	var inner: PackedVector2Array = _rounded_rect_points(rect.grow(-width), maxf(0.0, radius - width), 6)
@@ -2284,21 +2346,44 @@ func _draw_gradient_pill_border(rect: Rect2, radius: float, col_top: Color, col_
 		return
 	var cy: float = rect.position.y + rect.size.y * 0.5
 	var half_h: float = maxf(1.0, rect.size.y * 0.5)
-	var cols: Array = []
-	for p in outer:
+	var verts := PackedVector2Array()
+	var cols := PackedColorArray()
+	var idx := PackedInt32Array()
+	verts.resize(n * 2)
+	cols.resize(n * 2)
+	idx.resize(n * 6)
+	for i in range(n):
+		var p: Vector2 = outer[i]
 		var k: float = clampf((p.y - cy) / half_h * 0.5 + 0.5, 0.0, 1.0)
 		var cc: Color = col_top.lerp(col_bot, k)
-		cols.append(Color(cc.r, cc.g, cc.b, cc.a * alpha))
-	for i in range(n):
+		var col := Color(cc.r, cc.g, cc.b, cc.a * alpha)
+		verts[i * 2] = p
+		verts[i * 2 + 1] = inner[i]
+		cols[i * 2] = col
+		cols[i * 2 + 1] = col
 		var j: int = (i + 1) % n
-		var p0: Vector2 = outer[i]
-		var p1: Vector2 = outer[j]
-		var p2: Vector2 = inner[j]
-		var p3: Vector2 = inner[i]
-		var c0: Color = cols[i]
-		var c1: Color = cols[j]
-		draw_polygon(PackedVector2Array([p0, p1, p2]), PackedColorArray([c0, c1, c1]))
-		draw_polygon(PackedVector2Array([p0, p2, p3]), PackedColorArray([c0, c1, c0]))
+		var o0: int = i * 2
+		var i0: int = o0 + 1
+		var o1: int = j * 2
+		var i1: int = o1 + 1
+		var ii: int = i * 6
+		idx[ii] = o0
+		idx[ii + 1] = o1
+		idx[ii + 2] = i1
+		idx[ii + 3] = o0
+		idx[ii + 4] = i1
+		idx[ii + 5] = i0
+	if _grad_pill_mesh == null:
+		_grad_pill_mesh = ArrayMesh.new()
+	else:
+		_grad_pill_mesh.clear_surfaces()
+	var arr: Array = []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = verts
+	arr[Mesh.ARRAY_COLOR] = cols
+	arr[Mesh.ARRAY_INDEX] = idx
+	_grad_pill_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	draw_mesh(_grad_pill_mesh, null)
 
 
 ## v6：实时连击胶囊（琥珀金/青渐变边框 + 连击数 + 阶梯倍率）
@@ -2474,7 +2559,7 @@ func _draw_card(index: int) -> void:
 	var state: String = _btn_state("card_%d" % index, is_hover, not afford)
 	if is_sel and state != "pressed":
 		state = "selected"
-	var pulse: float = 0.5 + 0.5 * sin(_time * 3.6)
+	var pulse: float = round((0.5 + 0.5 * sin(_time * 3.6)) * 16.0) / 16.0
 	if state == "disabled":
 		UI.draw_panel(self, vr, {"radius": 12, "level": 1, "alpha": 0.62 * _cur_alpha, "shadow": false})
 	elif state == "selected":
