@@ -382,7 +382,7 @@ func _run() -> void:
 
 	_test_helpers()
 	_test_layout()
-	_test_menu()
+	await _test_menu()
 	_test_ready()
 	_test_panel_lv1()
 	_test_panel_lv2()
@@ -500,43 +500,56 @@ func _test_layout() -> void:
 	_check(cards_ok, "6 张建造卡都在建造栏内且互不重叠")
 	_check(c5.end.x <= 1140.0, "最右建造卡不超出 1140")
 
-	# 4 张地图卡
-	var m0: Rect2 = _ui.map_card_rect(0)
-	var m3: Rect2 = _ui.map_card_rect(3)
-	_eq(m0.size, Vector2(246, 110), "地图卡尺寸 246×110")
-	_eq(m0.position.y, 186.0, "地图卡 y = 186")
-	_eq(m0.position.x, 66.0, "地图卡 x0 = 66（居中）")
-	_eq(m0.position.x + m3.end.x, 1152.0, "4 张地图卡水平居中")
-	_eq(_ui.map_card_rect(1).position.x - m0.end.x, 12.0, "地图卡间距 12")
-	var maps_ok: bool = true
-	for i in range(Data.MAPS.size()):
-		var r: Rect2 = _ui.map_card_rect(i)
-		if r.position.x < 0.0 or r.end.x > 1152.0 or r.end.y > 648.0:
-			maps_ok = false
-		for j in range(i + 1, Data.MAPS.size()):
-			if r.intersects(_ui.map_card_rect(j)):
-				maps_ok = false
-	_check(maps_ok, "4 张地图卡都在屏幕内且互不重叠")
+	# v15：极简主屏 —— 单主按钮 + 两枚次按钮同宽 260 居中
+	var ms: Rect2 = _ui.menu_start_rect()
+	_eq(ms, Rect2(446, 326, 260, 56), "v15: 开始防御按钮 (446,326,260,56)")
+	_eq(ms.position.x + ms.end.x, 1152.0, "v15: 开始按钮水平居中")
+	_eq(ms.size.x, 260.0, "v15: 主按钮宽 260")
+	var shb: Rect2 = _ui.showcase_button_rect()
+	var cxb: Rect2 = _ui.codex_button_rect()
+	_eq(shb, Rect2(446, 398, 124, 38), "v15: 主屏演武场按钮 (446,398,124,38)")
+	_eq(cxb, Rect2(582, 398, 124, 38), "v15: 主屏免疫手册按钮 (582,398,124,38)")
+	_eq(shb.size.x + cxb.size.x + (cxb.position.x - shb.end.x), 260.0, "v15: 两枚次按钮含间距总宽 260 与主按钮一致")
+	_eq(cxb.position.x - shb.end.x, 12.0, "v15: 两枚次按钮间距 12")
+	_check(shb.position.x == ms.position.x and cxb.end.x == ms.end.x, "v15: 次按钮行与主按钮左右齐平")
+	_check(not ms.intersects(shb) and not ms.intersects(cxb) and not shb.intersects(cxb), "v15: 主屏三按钮互不重叠")
+	_check(_ui.map_card_rect(0) == Rect2() and _ui.map_card_rect(3) == Rect2(), "v15: 主屏不画 4 图墙（map_card_rect 为空）")
 
-	# 难度 / 模式按钮
+	# v15：备战配置弹窗几何
+	_eq(UIScript.PREP_PANEL_RECT, Rect2(256, 76, 640, 496), "v15: 备战面板 (256,76,640,496)")
+	_eq(_ui.prep_close_rect(), Rect2(852, 90, 30, 30), "v15: 关闭按钮 (852,90,30,30)")
+	_eq(_ui.prep_prev_map_rect(), Rect2(276, 206, 38, 64), "v15: 左箭头 (276,206,38,64)")
+	_eq(_ui.prep_next_map_rect(), Rect2(838, 206, 38, 64), "v15: 右箭头 (838,206,38,64)")
+	_eq(_ui.prep_map_card_rect(), Rect2(326, 138, 500, 198), "v15: 单图大卡 (326,138,500,198)")
+	_eq(_ui.prep_start_rect(), Rect2(446, 486, 260, 50), "v15: 进入战场 (446,486,260,50)")
 	var d0: Rect2 = _ui.difficulty_rect(0)
+	var d1: Rect2 = _ui.difficulty_rect(1)
 	var d2: Rect2 = _ui.difficulty_rect(2)
 	var md0: Rect2 = _ui.mode_rect(0)
 	var md1: Rect2 = _ui.mode_rect(1)
-	_eq(d0.size, Vector2(78, 30), "难度按钮 78×30")
-	_eq(md0.size, Vector2(104, 30), "模式按钮 104×30")
-	_check(d0.position.y == md0.position.y and d0.position.y == 309.0, "难度/模式按钮同一行 y=309")
-	_eq(_ui.difficulty_rect(1).position.x - d0.end.x, 6.0, "难度按钮间距 6")
-	_eq(md1.position.x - md0.end.x, 6.0, "模式按钮间距 6")
-	_check(md0.position.x - d2.end.x >= 20.0, "难度组与模式组之间留有间距")
-	_check(d0.end.y < 345.0 and md1.end.x < 1152.0, "选择器行在屏幕内")
-	# 整行（含左侧“难度/模式”标签）居中：左标签宽 24、右按钮结束对称
-	_eq((d0.position.x - 8.0 - 24.0) + md1.end.x, 1152.0, "选择器行整体水平居中")
-	_check(m0.end.y < d0.position.y, "地图卡不与难度/模式按钮重叠")
-	_check(d0.end.y < _ui.menu_start_rect().position.y, "选择器行在开始按钮上方")
-	_eq(_ui.menu_start_rect().size, Vector2(240, 52), "开始按钮 240×52")
-	_eq(_ui.menu_start_rect().get_center(), Vector2(576, 426), "开始按钮居中")
-	_check(_ui.menu_start_rect().end.y < 560.0, "开始按钮在底部提示上方")
+	_eq(d0.size, Vector2(82, 30), "v15: 难度按钮 82×30")
+	_eq(md0.size, Vector2(108, 30), "v15: 模式按钮 108×30")
+	_eq(d0.position, Vector2(348, 384), "v15: 难度起点 (348,384)")
+	_eq(md0.position, Vector2(348, 424), "v15: 模式起点 (348,424)")
+	_eq(d1.position.x - d0.end.x, 6.0, "v15: 难度按钮间距 6")
+	_eq(md1.position.x - md0.end.x, 8.0, "v15: 模式按钮间距 8")
+	var cfg_slot := Rect2(284, 372, 584, 92)
+	_check(cfg_slot.encloses(d0) and cfg_slot.encloses(d2) and cfg_slot.encloses(md0) and cfg_slot.encloses(md1), "v15: 难度/模式按钮都在配置子槽 (284,372,584,92) 内")
+	_check(d0.end.y < md0.position.y and d2.end.y < md0.position.y, "v15: 难度行在上、模式行在下，分行不重叠")
+	var ppan: Rect2 = UIScript.PREP_PANEL_RECT
+	_check(ppan.encloses(_ui.prep_map_card_rect()) and ppan.encloses(_ui.prep_start_rect()) and ppan.encloses(_ui.prep_close_rect()), "v15: 备战弹窗主要控件都在面板内")
+	for i in range(Data.MAPS.size()):
+		var dot: Rect2 = _ui.map_dot_rect(i)
+		_check(ppan.encloses(dot) and dot.size.y == 10.0, "v15: 轮播圆点 %d 在面板内且 y 中心 348" % i)
+		if i != _ui._current_map_index():
+			_eq(dot.size.x, 10.0, "v15: 非选中圆点 %d 宽 10" % i)
+		else:
+			_eq(dot.size.x, 26.0, "v15: 当前选中圆点拉长 26px 胶囊")
+		if i > 0:
+			_check(not dot.intersects(_ui.map_dot_rect(i - 1)), "v15: 轮播圆点 %d 与前一圆点不重叠" % i)
+	_check(_ui.prep_map_card_rect().end.y < _ui.map_dot_rect(0).position.y, "v15: 单图大卡底边在圆点指示器上方")
+	_check(_ui.map_dot_rect(0).end.y < _ui.difficulty_rect(0).position.y, "v15: 圆点指示器在难度/模式区上方")
+	_check(_ui.mode_rect(0).end.y < _ui.prep_start_rect().position.y, "v15: 模式行在进入战场按钮上方")
 
 	# 顶部按钮
 	var call_r: Rect2 = _ui.call_wave_rect()
@@ -602,7 +615,7 @@ func _test_layout() -> void:
 
 
 func _test_menu() -> void:
-	print("-- 标题页：4 地图 + 难度 + 模式 + 开始 --")
+	print("-- 标题页 v15：极简主屏 → 备战配置弹窗（单图轮播）--")
 	_mock.state = "menu"
 	_mock.paused = false
 	_mock.map_index = 0
@@ -613,103 +626,309 @@ func _test_menu() -> void:
 	_mock.highscores.clear()
 	_mock.sfx.clear()
 	_mock.calls.clear()
+	_ui.menu_prep_open = false
+	_ui.codex_open = false
 	_ui.fake_mouse = Vector2(-1, -1)
 	_ui.selected_tower = {"type": "neutrophil", "level": 1}
 	_ui.selected_build_type = "plasma"
 	_ui._boss_warn_t = 1.5
 
+	# ── A. 极简主屏 ────────────────────────────────────
+	_check(_ui.is_menu_prep_open() == false, "主屏: 初始未打开备战窗")
 	_check(_ui.is_over_ui(Vector2(10, 10)), "menu: is_over_ui(10,10) == true")
-	_check(_ui.is_over_ui(Vector2(576, 240)), "menu: is_over_ui(地图卡区域) == true")
-	_check(_ui.handle_click(Vector2(100, 100)), "menu: 点击空白返回 true")
-	_eq(_mock.calls.size(), 0, "menu: 点击空白不触发任何调用")
-	_eq(_mock.sfx.size(), 0, "menu: 点击空白无音效")
+	_check(_ui.is_over_ui(Vector2(576, 240)), "menu: is_over_ui(主屏) == true")
+	for i in range(Data.MAPS.size()):
+		_eq(_ui.map_card_rect(i), Rect2(), "主屏: 不展示 4 图墙 map_card_rect(%d) 为空" % i)
+	_eq(_ui.showcase_button_rect(), Rect2(446, 398, 124, 38), "主屏: 演武场按钮 (446,398,124,38)")
+	_eq(_ui.codex_button_rect(), Rect2(582, 398, 124, 38), "主屏: 手册按钮 (582,398,124,38)")
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_check(_ui.handle_click(Vector2(100, 100)), "主屏: 点击空白返回 true")
+	_eq(_mock.calls.size(), 0, "主屏: 点空白不触发任何调用（不误触选图/难度）")
+	_eq(_mock.sfx.size(), 0, "主屏: 点空白无音效")
+	# 主屏点击旧 4 图墙 / 难度 / 模式位置：只消费不动作
+	for i in range(Data.MAPS.size()):
+		_check(_ui.handle_click(Vector2(66.0 + float(i) * 258.0 + 123.0, 241.0)), "主屏: 点旧地图卡 %d 位置返回 true" % i)
+	for i in range(Data.DIFFICULTIES.size()):
+		_check(_ui.handle_click(_ui.difficulty_rect(i).position + Vector2(2, 2)), "主屏: 点隐藏难度 %d 位置返回 true" % i)
+	for i in range(Data.MODES.size()):
+		_check(_ui.handle_click(_ui.mode_rect(i).position + Vector2(2, _ui.mode_rect(i).size.y - 2.0)), "主屏: 点隐藏模式 %d 位置返回 true" % i)
+	_eq(_mock.calls.size(), 0, "主屏: 点击空白/隐藏控件位置不触发任何调用")
+	_eq(_mock.sfx.size(), 0, "主屏: 点击空白/隐藏控件位置无音效")
+	_eq(_mock.map_index, 0, "主屏: 地图未变")
+	_eq(_mock.difficulty_index, 1, "主屏: 难度未变")
+	_eq(_mock.mode, "normal", "主屏: 模式未变")
+	_eq(_ui.is_menu_prep_open(), false, "主屏: 点空白/隐藏控件不打开备战窗")
+	# 演武场按钮
+	var show_events: Array = []
+	var cb_show := func() -> void: show_events.append(1)
+	_ui.showcase_requested.connect(cb_show)
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.showcase_button_rect().get_center()), "主屏: 点演武场返回 true")
+	_eq(show_events.size(), 1, "主屏: 点演武场发 showcase_requested")
+	_eq(_mock.sfx, ["select"], "主屏: 点演武场发 select 音效")
+	_eq(_ui._press_id, "showcase_btn", "主屏: 演武场按下反馈 showcase_btn")
+	_eq(_ui.is_menu_prep_open(), false, "主屏: 点演武场不打开备战窗")
+	_ui.showcase_requested.disconnect(cb_show)
+	# 免疫手册按钮
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.codex_button_rect().get_center()), "主屏: 点免疫手册返回 true")
+	_eq(_ui.codex_open, true, "主屏: 点免疫手册打开手册")
+	_eq(_ui.is_menu_prep_open(), false, "主屏: 点免疫手册不打开备战窗")
+	_ui.close_codex()
+	_eq(_ui.codex_open, false, "主屏: 关闭免疫手册")
+	# 开始防御 → 打开备战配置弹窗（不直接进入 ready）
+	_mock.sfx.clear()
+	_mock.calls.clear()
+	_check(_ui.handle_click(_ui.menu_start_rect().get_center()), "主屏: 点开始防御返回 true")
+	_eq(_ui.is_menu_prep_open(), true, "主屏: 点开始防御打开备战配置弹窗")
+	_eq(_mock.state, "menu", "主屏: 点开始防御不直接进入 ready")
+	_eq(_count_call("start_game"), 0, "主屏: 点开始防御未调用 start_game")
+	_eq(_mock.sfx, ["panel_open"], "主屏: 打开备战窗发 panel_open")
+	_eq(_ui.showcase_button_rect(), Rect2(), "备战窗打开: 演武场按钮返回空矩形")
+	_eq(_ui.codex_button_rect(), Rect2(), "备战窗打开: 手册按钮返回空矩形")
+	var cur_i: int = _ui._current_map_index()
+	_eq(_ui.map_card_rect(cur_i), _ui.prep_map_card_rect(), "备战窗: 当前选中地图 map_card_rect == 单图大卡")
+	_eq(_ui.map_card_rect((cur_i + 1) % Data.MAPS.size()), Rect2(), "备战窗: 非当前地图 map_card_rect 为空")
 
-	# 4 张地图卡逐个点击
+	# ── B. 备战弹窗：几何 / 点击 / 键盘 / 关闭 ──────────
+	var pp: Rect2 = UIScript.PREP_PANEL_RECT
+	var ctrls: Array = [
+		_ui.prep_close_rect(), _ui.prep_prev_map_rect(), _ui.prep_next_map_rect(),
+		_ui.prep_map_card_rect(), _ui.prep_start_rect(),
+		_ui.difficulty_rect(0), _ui.difficulty_rect(1), _ui.difficulty_rect(2),
+		_ui.mode_rect(0), _ui.mode_rect(1),
+		_ui.map_dot_rect(0), _ui.map_dot_rect(1), _ui.map_dot_rect(2), _ui.map_dot_rect(3),
+	]
+	var all_in: bool = true
+	for rc in ctrls:
+		if not pp.encloses(rc):
+			all_in = false
+	_check(all_in, "备战窗: 所有按钮/滑卡/圆点都在 (256,76,640,496) 面板内")
+	var overlap_ok: bool = true
+	for i in range(ctrls.size()):
+		for j in range(i + 1, ctrls.size()):
+			if (ctrls[i] as Rect2).intersects(ctrls[j]):
+				overlap_ok = false
+	_check(overlap_ok, "备战窗: 所有可点控件两两互不重叠")
+	_eq(_ui.prep_close_rect(), Rect2(852, 90, 30, 30), "备战窗: 关闭按钮 (852,90,30,30)")
+	_eq(_ui.prep_prev_map_rect(), Rect2(276, 206, 38, 64), "备战窗: 左箭头 (276,206,38,64)")
+	_eq(_ui.prep_next_map_rect(), Rect2(838, 206, 38, 64), "备战窗: 右箭头 (838,206,38,64)")
+	_eq(_ui.prep_start_rect(), Rect2(446, 486, 260, 50), "备战窗: 进入战场 (446,486,260,50)")
+
+	# 右箭头循环切图 0→1→2→3→0
+	for expect_i in [1, 2, 3, 0]:
+		_mock.sfx.clear()
+		_check(_ui.handle_click(_ui.prep_next_map_rect().get_center()), "备战窗: 点右箭头返回 true")
+		_eq(_mock.map_index, expect_i, "右箭头循环 → 地图 %d" % expect_i)
+		_eq(str(_mock.map.get("id", "")), str(Data.MAPS[expect_i]["id"]), "右箭头 → game.map 同步第 %d 张" % expect_i)
+		_eq(_mock.sfx, ["select"], "右箭头 → select 音效")
+	# 左箭头循环切图 0→3→2
+	for expect_i in [3, 2]:
+		_mock.sfx.clear()
+		_check(_ui.handle_click(_ui.prep_prev_map_rect().get_center()), "备战窗: 点左箭头返回 true")
+		_eq(_mock.map_index, expect_i, "左箭头循环 → 地图 %d" % expect_i)
+		_eq(_mock.sfx, ["select"], "左箭头 → select 音效")
+	# 圆点直达各图
 	for i in range(Data.MAPS.size()):
 		_mock.sfx.clear()
-		var r: Rect2 = _ui.map_card_rect(i)
-		_check(_ui.handle_click(r.get_center()), "menu: 点击地图卡 %d 返回 true" % i)
-		_check(_mock.calls.has("select_map:%d" % i), "menu: select_map(%d) 被调用" % i)
-		_eq(_mock.map_index, i, "menu: map_index 变为 %d" % i)
-		_eq(str(_mock.map.get("id", "")), str(Data.MAPS[i]["id"]), "menu: game.map 同步为 %s" % str(Data.MAPS[i]["id"]))
-		_eq(_mock.sfx, ["select"], "menu: 点地图卡 %d 发出 select" % i)
-		_check(_ui.handle_click(r.position + Vector2(3, 3)), "menu: 地图卡 %d 左上角命中" % i)
-		_eq(_ui.selected_build_type, "plasma", "menu: 点地图卡不改变选塔")
-	_ui.handle_click(_ui.map_card_rect(0).get_center())
-	_eq(_mock.map_index, 0, "menu: 可重新选回第 0 张地图")
-
-	# 3 个难度按钮逐个点击
+		_mock.calls.clear()
+		var was_i: int = _mock.map_index
+		_check(_ui.handle_click(_ui.map_dot_rect(i).get_center()), "备战窗: 点圆点 %d 返回 true" % i)
+		_eq(_mock.map_index, i, "圆点 %d 直达对应地图" % i)
+		if i != was_i:
+			_check(_mock.calls.has("select_map:%d" % i), "圆点 %d 调用 select_map(%d)" % [i, i])
+			_eq(_mock.sfx, ["select"], "圆点 %d 切换发 select" % i)
+		else:
+			_eq(_mock.sfx, [], "点当前圆点不重复发 select")
+	# 难度 3 档
 	for i in range(Data.DIFFICULTIES.size()):
 		_mock.sfx.clear()
-		var r: Rect2 = _ui.difficulty_rect(i)
-		_check(_ui.handle_click(r.get_center()), "menu: 点击难度按钮 %d 返回 true" % i)
-		_check(_mock.calls.has("select_difficulty:%d" % i), "menu: select_difficulty(%d) 被调用" % i)
-		_eq(_mock.difficulty_index, i, "menu: difficulty_index 变为 %d" % i)
-		_eq(str(_mock.difficulty.get("key", "")), str(Data.DIFFICULTIES[i]["key"]), "menu: game.difficulty 同步为 %s" % str(Data.DIFFICULTIES[i]["key"]))
-		_eq(_mock.sfx, ["select"], "menu: 点难度按钮 %d 发出 select" % i)
-		_check(_ui.handle_click(r.position + Vector2(2, 2)), "menu: 难度按钮 %d 左上角命中" % i)
+		var dr: Rect2 = _ui.difficulty_rect(i)
+		_check(_ui.handle_click(dr.get_center()), "备战窗: 点难度 %d 返回 true" % i)
+		_eq(_mock.difficulty_index, i, "备战窗: 难度切到 %d" % i)
+		_eq(str(_mock.difficulty.get("key", "")), str(Data.DIFFICULTIES[i]["key"]), "备战窗: game.difficulty 同步")
+		_eq(_mock.sfx, ["select"], "备战窗: 点难度 %d 发 select" % i)
+		_check(_ui.handle_click(dr.position + Vector2(2, 2)), "备战窗: 难度 %d 左上角命中" % i)
 	_ui.handle_click(_ui.difficulty_rect(1).get_center())
-	_eq(_mock.difficulty_index, 1, "menu: 难度切回普通")
-
-	# 2 个模式按钮
+	_eq(_mock.difficulty_index, 1, "备战窗: 难度切回普通")
+	# 模式 2 档
 	_mock.sfx.clear()
-	_check(_ui.handle_click(_ui.mode_rect(1).get_center()), "menu: 点击无尽模式返回 true")
-	_check(_mock.calls.has("select_mode:endless"), "menu: select_mode(\"endless\") 被调用")
-	_eq(_mock.mode, "endless", "menu: mode 变为 endless")
-	_eq(_mock.sfx, ["select"], "menu: 点无尽模式发出 select")
-	_check(_ui.handle_click(_ui.mode_rect(1).position + Vector2(2, 2)), "menu: 无尽按钮角落命中")
+	_check(_ui.handle_click(_ui.mode_rect(1).get_center()), "备战窗: 点无尽模式返回 true")
+	_eq(_mock.mode, "endless", "备战窗: mode 变为 endless")
+	_eq(_mock.sfx, ["select"], "备战窗: 点无尽模式发 select")
 	_mock.sfx.clear()
-	_check(_ui.handle_click(_ui.mode_rect(0).get_center()), "menu: 点击普通模式返回 true")
-	_check(_mock.calls.has("select_mode:normal"), "menu: select_mode(\"normal\") 被调用")
-	_eq(_mock.mode, "normal", "menu: mode 变为 normal")
-	_eq(_mock.sfx, ["select"], "menu: 点普通模式发出 select")
-
-	# 非按钮区域：间隙 / 标签 / 描述行 / 卡片间隙 → 消费但不动作
+	_check(_ui.handle_click(_ui.mode_rect(0).get_center()), "备战窗: 点普通模式返回 true")
+	_eq(_mock.mode, "normal", "备战窗: mode 变为 normal")
+	_eq(_mock.sfx, ["select"], "备战窗: 点普通模式发 select")
+	# 面板内空白：消费但不动作、不关闭
 	_mock.calls.clear()
 	_mock.sfx.clear()
-	var blank_points: Array = [
-		Vector2(_ui.map_card_rect(0).end.x + 6.0, _ui.map_card_rect(0).get_center().y),
-		Vector2(_ui.difficulty_rect(0).end.x + 3.0, 324.0),
-		Vector2(_ui.difficulty_rect(0).position.x - 20.0, 324.0),
-		Vector2(_ui.mode_rect(0).position.x - 20.0, 324.0),
-		Vector2(576.0, 352.0),
-	]
-	for bp in blank_points:
-		_check(_ui.handle_click(bp), "menu: 非按钮区域 %s 点击返回 true" % str(bp))
-	_eq(_mock.calls.size(), 0, "menu: 非按钮区域不触发任何调用")
-	_eq(_mock.sfx.size(), 0, "menu: 非按钮区域无音效")
-	_eq(_mock.map_index, 0, "menu: 非按钮区域不改变地图")
-	_eq(_mock.difficulty_index, 1, "menu: 非按钮区域不改变难度")
-	_eq(_mock.mode, "normal", "menu: 非按钮区域不改变模式")
-
-	# 开始
+	_check(_ui.handle_click(Vector2(576, 474)), "备战窗: 点面板内空白返回 true")
+	_eq(_ui.is_menu_prep_open(), true, "备战窗: 点面板内空白不关闭")
+	_eq(_mock.calls.size(), 0, "备战窗: 面板内空白不触发动作")
+	_eq(_mock.sfx.size(), 0, "备战窗: 面板内空白无音效")
+	# 点面板外遮罩关闭
 	_mock.sfx.clear()
-	_mock.calls.clear()
-	_ui.handle_click(_ui.map_card_rect(2).get_center())
+	_check(_ui.handle_click(Vector2(40, 620)), "备战窗: 点面板外遮罩返回 true")
+	_eq(_ui.is_menu_prep_open(), false, "备战窗: 点面板外遮罩关闭")
+	_check(_mock.sfx.has("panel_close"), "备战窗: 遮罩关闭发 panel_close")
+	# 关闭按钮
+	_ui.handle_click(_ui.menu_start_rect().get_center())
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.prep_close_rect().get_center()), "备战窗: 点关闭按钮返回 true")
+	_eq(_ui.is_menu_prep_open(), false, "备战窗: 关闭按钮关闭")
+	_check(_mock.sfx.has("panel_close"), "备战窗: 关闭按钮发 panel_close")
+	# 键盘：Esc / 左右切图 / 回车·空格出击
+	_ui.open_menu_prep()
+	_mock.sfx.clear()
+	_check(_ui.handle_prep_key(KEY_ESCAPE), "handle_prep_key(Esc) 返回 true")
+	_eq(_ui.is_menu_prep_open(), false, "Esc 关闭备战窗")
+	_check(_mock.sfx.has("panel_close"), "Esc 关闭发 panel_close")
+	_eq(_ui.handle_prep_key(KEY_RIGHT), false, "备战窗未开时 handle_prep_key 返回 false")
+	_ui.open_menu_prep()
+	_mock.map_index = 0
+	_mock.map = Data.MAPS[0]
+	_check(_ui.handle_prep_key(KEY_RIGHT), "handle_prep_key(→) 返回 true")
+	_eq(_mock.map_index, 1, "→ 切下一张地图")
+	_check(_ui.handle_prep_key(KEY_D), "handle_prep_key(D) 返回 true")
+	_eq(_mock.map_index, 2, "D 切下一张地图")
+	_check(_ui.handle_prep_key(KEY_LEFT), "handle_prep_key(←) 返回 true")
+	_eq(_mock.map_index, 1, "← 切上一张地图")
+	_check(_ui.handle_prep_key(KEY_A), "handle_prep_key(A) 返回 true")
+	_eq(_mock.map_index, 0, "A 切上一张地图")
+	_check(_ui.handle_prep_key(KEY_LEFT), "handle_prep_key(←) 循环返回 true")
+	_eq(_mock.map_index, 3, "← 从第 0 张循环到最后一张")
+	_eq(_ui.handle_prep_key(KEY_Q), false, "未绑定按键 handle_prep_key 返回 false")
+	_eq(_ui.is_menu_prep_open(), true, "未绑定按键不关闭备战窗")
+	# 回车 / 小键盘回车 / 空格 触发进入战场
+	for kc in [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE]:
+		_mock.state = "menu"
+		_mock.paused = false
+		_mock.sfx.clear()
+		_mock.calls.clear()
+		_ui.open_menu_prep()
+		_eq(_ui.is_menu_prep_open(), true, "按键出击准备 %d：打开备战窗" % kc)
+		_mock.sfx.clear()
+		_check(_ui.handle_prep_key(kc), "handle_prep_key(%d) 触发进入战场" % kc)
+		_eq(_ui.is_menu_prep_open(), false, "按键 %d: 进入战场后关闭备战窗" % kc)
+		_check(_mock.calls.has("start_game"), "按键 %d: 调用 start_game" % kc)
+		_eq(_mock.state, "ready", "按键 %d: 进入 ready" % kc)
+		_eq(_mock.sfx, ["click"], "按键 %d: 进入战场发 click" % kc)
+
+	# 点击「进入战场」：保留配置，清空选中/警告状态
+	_mock.state = "menu"
+	_mock.paused = false
+	_mock.map_index = 0
+	_mock.map = Data.MAPS[0]
+	_mock.difficulty_index = 1
+	_mock.difficulty = Data.DIFFICULTIES[1]
+	_mock.mode = "normal"
+	_ui.open_menu_prep()
+	_ui.handle_click(_ui.prep_next_map_rect().get_center())
 	_ui.handle_click(_ui.difficulty_rect(2).get_center())
 	_ui.handle_click(_ui.mode_rect(1).get_center())
-	_mock.calls.clear()
-	_mock.sfx.clear()
 	_ui.selected_tower = {"type": "neutrophil", "level": 1}
 	_ui.selected_build_type = "plasma"
 	_ui._boss_warn_t = 1.5
-	_check(_ui.handle_click(_ui.menu_start_rect().get_center()), "menu: 点击开始按钮返回 true")
-	_check(_mock.calls.has("start_game"), "menu: start_game 被调用")
-	_eq(_mock.sfx, ["click"], "menu: 点击开始发出一次 click")
-	_eq(_mock.state, "ready", "menu: 开始后进入 ready")
-	_eq(_ui.selected_tower, {}, "menu: 开始后清空 selected_tower")
-	_eq(_ui.selected_build_type, "neutrophil", "menu: 开始后重置 selected_build_type")
-	_eq(_ui._boss_warn_t, 0.0, "menu: 开始后清空 Boss 警告计时")
-	_eq(_mock.map_index, 2, "menu: 开始保留所选地图")
-	_eq(_mock.difficulty_index, 2, "menu: 开始保留所选难度")
-	_eq(_mock.mode, "endless", "menu: 开始保留所选模式")
+	_ui._boss_warn_variant = "aegis"
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.prep_start_rect().get_center()), "备战窗: 点进入战场返回 true")
+	_eq(_ui.is_menu_prep_open(), false, "备战窗: 进入战场后关闭")
+	_eq(_mock.state, "ready", "备战窗: 进入战场后进入 ready")
+	_check(_mock.calls.has("start_game"), "备战窗: start_game 被调用")
+	_eq(_mock.sfx, ["click"], "备战窗: 进入战场发 click")
+	_eq(_mock.map_index, 1, "备战窗: 进入战场保留所选地图")
+	_eq(_mock.difficulty_index, 2, "备战窗: 进入战场保留所选难度")
+	_eq(_mock.mode, "endless", "备战窗: 进入战场保留所选模式")
+	_eq(_ui.selected_tower, {}, "备战窗: 进入战场清空 selected_tower")
+	_eq(_ui.selected_build_type, "neutrophil", "备战窗: 进入战场重置 selected_build_type")
+	_eq(_ui._boss_warn_t, 0.0, "备战窗: 进入战场清空 Boss 警告计时")
+	_eq(_ui._boss_warn_variant, "", "备战窗: 进入战场清空 Boss 变体")
 
-	# ready 状态下原标题页按钮位置属于战场 → 不消费
+	# 重置/切页清理：open_codex / request_restart / _back_to_menu / on_event restart
+	_mock.state = "menu"
+	_mock.paused = false
+	_ui.open_menu_prep()
+	_ui.open_codex("towers")
+	_eq(_ui.is_menu_prep_open(), false, "open_codex 关闭备战窗")
+	_eq(_ui.codex_open, true, "open_codex 仍正常打开手册")
+	_ui.close_codex()
+	_ui.open_menu_prep()
+	_ui.request_restart()
+	_eq(_ui.is_menu_prep_open(), false, "request_restart 关闭备战窗")
+	_mock.state = "menu"
+	_ui.open_menu_prep()
+	_ui._back_to_menu()
+	_eq(_ui.is_menu_prep_open(), false, "_back_to_menu 关闭备战窗")
+	_mock.state = "menu"
+	_ui.open_menu_prep()
+	_ui.on_event("restart", {})
+	_eq(_ui.is_menu_prep_open(), false, "on_event(restart) 关闭备战窗")
+
+	# ready 状态下原主屏/备战窗控件位置属于战场 → 不消费
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.map_index = 0
+	_mock.map = Data.MAPS[0]
+	_mock.difficulty_index = 1
+	_mock.difficulty = Data.DIFFICULTIES[1]
+	_mock.mode = "normal"
 	_ui.selected_tower = {}
-	_eq(_ui.handle_click(_ui.map_card_rect(1).get_center()), false, "ready: 原地图卡位置（战场）点击返回 false")
+	_ui.menu_prep_open = false
+	await _wait_frames(2)
+	_eq(_ui.handle_click(Vector2(576, 240)), false, "ready: 原地图卡区域（战场）点击返回 false")
+	_eq(_ui.handle_click(_ui.prep_start_rect().get_center()), false, "ready: 原进入战场位置（战场）点击返回 false")
 	_eq(_ui.handle_click(_ui.difficulty_rect(0).get_center()), false, "ready: 原难度按钮位置（战场）点击返回 false")
 	_eq(_ui.handle_click(_ui.mode_rect(0).get_center()), false, "ready: 原模式按钮位置（战场）点击返回 false")
-	_eq(_ui.handle_click(_ui.menu_start_rect().get_center()), false, "ready: 原开始按钮位置（战场）点击返回 false")
+	_eq(_ui.handle_click(_ui.menu_start_rect().get_center()), false, "ready: 原开始防御位置（战场）点击返回 false")
+
+	# 渲染：主屏 + 备战弹窗（4 图、有无最高分记录、悬停各控件）多帧无报错
+	_mock.state = "menu"
+	_mock.map_index = 0
+	_mock.map = Data.MAPS[0]
+	_mock.difficulty_index = 1
+	_mock.difficulty = Data.DIFFICULTIES[1]
+	_mock.mode = "normal"
+	_mock.highscores.clear()
+	_ui.menu_prep_open = false
+	_ui.fake_mouse = _ui.menu_start_rect().get_center()
+	await _wait_frames(2)
+	_ui.fake_mouse = _ui.showcase_button_rect().get_center()
+	await _wait_frames(2)
+	_ui.fake_mouse = _ui.codex_button_rect().get_center()
+	await _wait_frames(2)
+	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(2)
+	_ui.open_menu_prep()
+	await _wait_panel_anim("prep")
+	_check(is_equal_approx(_ui._anim_alpha("prep"), 1.0), "备战窗滑入动画结束 alpha = 1")
+	_ui.fake_mouse = _ui.prep_close_rect().get_center()
+	await _wait_frames(2)
+	_ui.fake_mouse = _ui.prep_prev_map_rect().get_center()
+	await _wait_frames(2)
+	_ui.fake_mouse = _ui.prep_next_map_rect().get_center()
+	await _wait_frames(2)
+	_ui.fake_mouse = _ui.prep_start_rect().get_center()
+	await _wait_frames(2)
+	for i in range(Data.MAPS.size()):
+		_mock.map_index = i
+		_mock.map = Data.MAPS[i]
+		_ui.fake_mouse = _ui.map_dot_rect(i).get_center()
+		await _wait_frames(2)
+	_mock.highscores["petri|normal|normal"] = {"score": 123456, "wave": 20, "stars": 3}
+	_mock.highscores["lymph|normal|normal"] = {"score": 99999, "wave": 18, "stars": 2}
+	_mock.map_index = 0
+	_mock.map = Data.MAPS[0]
+	await _wait_frames(2)
+	_mock.map_index = 3
+	_mock.map = Data.MAPS[3]
+	await _wait_frames(2)
+	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(2)
+	_ui.close_menu_prep()
+	await _wait_frames(2)
 	_mock.map_index = 0
 	_mock.map = Data.MAPS[0]
 	_mock.difficulty_index = 1
@@ -1371,31 +1590,55 @@ func _test_hover() -> void:
 	_ui.fake_mouse = Vector2(-1, -1)
 	_mock.towers.clear()
 
-	# 标题页：地图卡 / 难度 / 模式 / 开始
+	# 标题页 v15：极简主屏 hover + 备战弹窗控件 hover
 	_mock.state = "menu"
-	for i in range(Data.MAPS.size()):
-		_eq(_ui.hover_at(_ui.map_card_rect(i).get_center()), "map_%d" % i, "menu: hover_at(地图卡 %d) == map_%d" % [i, i])
-	for i in range(Data.DIFFICULTIES.size()):
-		_eq(_ui.hover_at(_ui.difficulty_rect(i).get_center()), "diff_%d" % i, "menu: hover_at(难度 %d) == diff_%d" % [i, i])
-	for i in range(Data.MODES.size()):
-		_eq(_ui.hover_at(_ui.mode_rect(i).get_center()), "mode_%d" % i, "menu: hover_at(模式 %d) == mode_%d" % [i, i])
-	_eq(_ui.hover_at(Vector2(_ui.map_card_rect(0).end.x + 6.0, 240)), "", "menu: hover_at(地图卡间隙) == 空")
-	_eq(_ui.hover_at(Vector2(_ui.difficulty_rect(0).end.x + 3.0, 324)), "", "menu: hover_at(难度按钮间隙) == 空")
-	_eq(_ui.hover_at(Vector2(_ui.mode_rect(0).position.x - 20.0, 324)), "", "menu: hover_at(模式标签区) == 空")
-	_eq(_ui.hover_at(_ui.menu_start_rect().get_center()), "start", "menu: hover_at(开始按钮) == start")
-	_eq(_ui.hover_at(Vector2(50, 50)), "", "menu: hover_at(空白) == 空")
-	_ui.fake_mouse = _ui.map_card_rect(3).get_center()
-	await _wait_frames(2)
-	_eq(_ui._hover_id, "map_3", "menu: _process 后 _hover_id == map_3")
-	_ui.fake_mouse = _ui.difficulty_rect(0).get_center()
-	await _wait_frames(2)
-	_eq(_ui._hover_id, "diff_0", "menu: _hover_id == diff_0")
-	_ui.fake_mouse = _ui.mode_rect(1).get_center()
-	await _wait_frames(2)
-	_eq(_ui._hover_id, "mode_1", "menu: _hover_id == mode_1")
+	_mock.paused = false
+	_ui.menu_prep_open = false
+	_ui.codex_open = false
+	_eq(_ui.hover_at(_ui.menu_start_rect().get_center()), "start", "menu 主屏: hover_at(开始防御) == start")
+	_eq(_ui.hover_at(_ui.showcase_button_rect().get_center()), "showcase_btn", "menu 主屏: hover_at(演武场) == showcase_btn")
+	_eq(_ui.hover_at(_ui.codex_button_rect().get_center()), "codex_btn", "menu 主屏: hover_at(免疫手册) == codex_btn")
+	_eq(_ui.hover_at(Vector2(50, 50)), "", "menu 主屏: hover_at(空白) == 空")
+	_eq(_ui.hover_at(Vector2(189, 241)), "", "menu 主屏: 旧地图卡位置不再有地图 hover")
+	_eq(_ui.hover_at(_ui.difficulty_rect(0).get_center()), "", "menu 主屏: 隐藏的难度按钮位置 hover 为空")
 	_ui.fake_mouse = _ui.menu_start_rect().get_center()
 	await _wait_frames(2)
-	_eq(_ui._hover_id, "start", "menu: _hover_id == start")
+	_eq(_ui._hover_id, "start", "menu 主屏: _process 后 _hover_id == start")
+	_ui.fake_mouse = _ui.showcase_button_rect().get_center()
+	await _wait_frames(2)
+	_eq(_ui._hover_id, "showcase_btn", "menu 主屏: _hover_id == showcase_btn")
+	_ui.fake_mouse = _ui.codex_button_rect().get_center()
+	await _wait_frames(2)
+	_eq(_ui._hover_id, "codex_btn", "menu 主屏: _hover_id == codex_btn")
+	# 备战弹窗打开：只在弹窗控件上返回 hover id
+	_ui.open_menu_prep()
+	_eq(_ui.hover_at(_ui.prep_close_rect().get_center()), "prep_close", "备战窗: hover 关闭")
+	_eq(_ui.hover_at(_ui.prep_prev_map_rect().get_center()), "prep_prev", "备战窗: hover 左箭头")
+	_eq(_ui.hover_at(_ui.prep_next_map_rect().get_center()), "prep_next", "备战窗: hover 右箭头")
+	for i in range(Data.MAPS.size()):
+		_eq(_ui.hover_at(_ui.map_dot_rect(i).get_center()), "map_dot_%d" % i, "备战窗: hover 圆点 %d" % i)
+	for i in range(Data.DIFFICULTIES.size()):
+		_eq(_ui.hover_at(_ui.difficulty_rect(i).get_center()), "diff_%d" % i, "备战窗: hover 难度 %d" % i)
+	for i in range(Data.MODES.size()):
+		_eq(_ui.hover_at(_ui.mode_rect(i).get_center()), "mode_%d" % i, "备战窗: hover 模式 %d" % i)
+	_eq(_ui.hover_at(_ui.prep_start_rect().get_center()), "prep_start", "备战窗: hover 进入战场")
+	_eq(_ui.hover_at(_ui.prep_map_card_rect().get_center()), "", "备战窗: 大卡本身 hover 为空")
+	_eq(_ui.hover_at(Vector2(40, 620)), "", "备战窗: 面板外遮罩 hover 为空")
+	_ui.fake_mouse = _ui.prep_next_map_rect().get_center()
+	await _wait_frames(2)
+	_eq(_ui._hover_id, "prep_next", "备战窗: _hover_id == prep_next")
+	_ui.fake_mouse = _ui.difficulty_rect(0).get_center()
+	await _wait_frames(2)
+	_eq(_ui._hover_id, "diff_0", "备战窗: _hover_id == diff_0")
+	_ui.fake_mouse = _ui.mode_rect(1).get_center()
+	await _wait_frames(2)
+	_eq(_ui._hover_id, "mode_1", "备战窗: _hover_id == mode_1")
+	_ui.fake_mouse = _ui.prep_start_rect().get_center()
+	await _wait_frames(2)
+	_eq(_ui._hover_id, "prep_start", "备战窗: _hover_id == prep_start")
+	_ui.close_menu_prep()
+	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(1)
 
 	# ready：6 张卡片 + 顶部按钮
 	_mock.state = "ready"
@@ -1658,14 +1901,24 @@ func _test_draw_states() -> void:
 	_ui._boss_warn_t = 0.0
 	_ui.fake_mouse = Vector2(-1, -1)
 
-	# ── 标题页：4 张地图卡 hover + 切换选中；难度/模式 hover；最高分无记录/有记录 ──
+	# ── 标题页 v15：极简主屏 hover + 备战弹窗（4 图 / 难度 / 模式 / 最高分无记录与有记录）多帧绘制 ──
 	_mock.state = "menu"
+	_mock.paused = false
+	_ui.menu_prep_open = false
+	_ui.codex_open = false
+	_ui.fake_mouse = _ui.menu_start_rect().get_center()
+	await _wait_frames(3)
+	_ui.fake_mouse = _ui.showcase_button_rect().get_center()
+	await _wait_frames(2)
+	_ui.fake_mouse = _ui.codex_button_rect().get_center()
+	await _wait_frames(2)
+	_ui.open_menu_prep()
+	await _wait_frames(2)
 	for i in range(Data.MAPS.size()):
 		_mock.map_index = i
 		_mock.map = Data.MAPS[i]
-		_ui.fake_mouse = _ui.map_card_rect(i).get_center()
+		_ui.fake_mouse = _ui.map_dot_rect(i).get_center()
 		await _wait_frames(3)
-	# 难度选择（3 档）与描述行
 	_mock.map_index = 0
 	_mock.map = Data.MAPS[0]
 	for i in range(Data.DIFFICULTIES.size()):
@@ -1675,13 +1928,13 @@ func _test_draw_states() -> void:
 		await _wait_frames(2)
 	_mock.difficulty_index = 1
 	_mock.difficulty = Data.DIFFICULTIES[1]
-	# 模式选择（普通/无尽）
 	_ui.fake_mouse = _ui.mode_rect(0).get_center()
 	await _wait_frames(2)
 	_mock.mode = "endless"
 	_ui.fake_mouse = _ui.mode_rect(1).get_center()
 	await _wait_frames(2)
-	# 最高分无记录
+	_mock.mode = "normal"
+	_mock.highscores.clear()
 	await _wait_frames(2)
 	_check(_ui._get_best("petri", "normal", "endless").get("score", 0) == 0, "最高分查询：无记录返回 0")
 	# 最高分有记录（当前选中 lymph + hard + endless）
@@ -1690,12 +1943,23 @@ func _test_draw_states() -> void:
 	_mock.difficulty_index = 2
 	_mock.difficulty = Data.DIFFICULTIES[2]
 	_mock.highscores["lymph|hard|endless"] = {"score": 999999, "wave": 108, "stars": 3}
-	_ui.fake_mouse = _ui.map_card_rect(3).get_center()
+	_ui.fake_mouse = _ui.prep_next_map_rect().get_center()
 	await _wait_frames(3)
 	_eq(int(_ui._get_best("lymph", "hard", "endless").get("score", 0)), 999999, "最高分查询：读取 highscores")
-	# 开始按钮 hover
-	_ui.fake_mouse = _ui.menu_start_rect().get_center()
-	await _wait_frames(3)
+	_ui.fake_mouse = _ui.prep_prev_map_rect().get_center()
+	await _wait_frames(2)
+	_ui.fake_mouse = _ui.prep_start_rect().get_center()
+	await _wait_frames(2)
+	_ui.fake_mouse = _ui.prep_close_rect().get_center()
+	await _wait_frames(2)
+	_ui.close_menu_prep()
+	_mock.map_index = 0
+	_mock.map = Data.MAPS[0]
+	_mock.difficulty_index = 1
+	_mock.difficulty = Data.DIFFICULTIES[1]
+	_mock.mode = "normal"
+	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(2)
 
 	# ── ready：6 张卡片 tooltip（single / splash / chain / sniper / cone / aura）──
 	_mock.map_index = 0
@@ -2369,11 +2633,12 @@ func _test_v5_logic() -> void:
 	_check(_ui.tutorial_skip_rect().size == Vector2(78, 22), "跳过按钮 78×22")
 	_check(_ui.tutorial_panel_rect().encloses(_ui.tutorial_skip_rect()), "跳过按钮在引导面板内")
 	_eq(_ui._tutorial_text_lines(1).size() > 0 and _ui._tutorial_text_lines(2).size() > 0 and _ui._tutorial_text_lines(3).size() > 0, true, "三步引导文案均存在")
-	_eq(Data.MAPS.size(), 4, "标题页 4 张地图卡")
+	_eq(Data.MAPS.size(), 4, "标题页 4 张地图卡（v15 改为单图轮播）")
 	for i in range(Data.MAPS.size()):
-		_check(_ui.map_card_rect(i).size == Vector2(246, 110), "地图卡 %d 246×110" % i)
-		for j in range(i + 1, Data.MAPS.size()):
-			_check(not _ui.map_card_rect(i).intersects(_ui.map_card_rect(j)), "地图卡 %d/%d 不重叠" % [i, j])
+		_eq(_ui.map_card_rect(i), Rect2(), "v15 主屏 map_card_rect(%d) 为空（不画 4 图墙）" % i)
+		_check(UIScript.PREP_PANEL_RECT.encloses(_ui.map_dot_rect(i)), "v15 轮播圆点 %d 在备战面板内" % i)
+	_check(UIScript.PREP_PANEL_RECT.encloses(_ui.prep_map_card_rect()), "v15 单图大卡在备战面板内")
+	_check(_ui.prep_prev_map_rect().end.x < _ui.prep_map_card_rect().position.x and _ui.prep_map_card_rect().end.x < _ui.prep_next_map_rect().position.x, "v15 左右箭头位于单图大卡两侧")
 	for i in range(Data.TOWER_ORDER.size()):
 		_check(_ui.card_rect(i).size == Vector2(168, 72), "建造卡 %d 168×72" % i)
 		_check(_ui.card_rect(i).end.x <= 1152.0, "建造卡 %d 不溢出 1152" % i)
@@ -2459,14 +2724,27 @@ func _test_v5_sounds() -> void:
 	_ui.select_build("plasma")
 	_eq(_mock.sfx, ["select"], "select：select_build 发 select")
 	_mock.state = "menu"
+	_mock.map_index = 0
+	_mock.map = Data.MAPS[0]
+	_mock.difficulty_index = 1
+	_mock.difficulty = Data.DIFFICULTIES[1]
+	_mock.mode = "normal"
 	_ui.selected_tower = {}
+	_ui.menu_prep_open = false
 	await _wait_frames(3)
 	_ui._hover_id = ""
 	_mock.sfx.clear()
-	_ui.handle_click(_ui.map_card_rect(1).get_center())
+	_ui.handle_click(_ui.menu_start_rect().get_center())
+	_mock.sfx.clear()
+	_ui.handle_click(_ui.map_dot_rect(1).get_center())
 	_ui.handle_click(_ui.difficulty_rect(0).get_center())
 	_ui.handle_click(_ui.mode_rect(1).get_center())
-	_eq(_mock.sfx, ["select", "select", "select"], "select：地图卡/难度/模式各发一次 select")
+	_eq(_mock.sfx, ["select", "select", "select"], "select：备战窗圆点选图/难度/模式各发一次 select")
+	_ui.close_menu_prep()
+	_mock.map_index = 0
+	_mock.map = Data.MAPS[0]
+	_mock.difficulty_index = 1
+	_mock.difficulty = Data.DIFFICULTIES[1]
 	_mock.mode = "normal"
 	_mock.state = "ready"
 	_mock.towers.clear()
@@ -2585,17 +2863,31 @@ func _test_v5_draw_and_anim() -> void:
 	_ui.selected_tower = {}
 	await _wait_frames(3)
 
-	# 绘制各种状态多帧无错（标题/暂停/结算/引导/三级详情/缺钱禁用/缺图回退）
+	# 绘制各种状态多帧无错（极简主屏 + 备战弹窗 / 暂停/结算/引导/三级详情/缺钱禁用/缺图回退）
 	_mock.state = "menu"
 	_mock.paused = false
 	_mock.gold = 150
-	_ui.fake_mouse = _ui.map_card_rect(0).get_center()
-	await _wait_frames(2)
+	_ui.menu_prep_open = false
 	_ui.fake_mouse = _ui.menu_start_rect().get_center()
+	await _wait_frames(2)
+	_ui.fake_mouse = _ui.showcase_button_rect().get_center()
+	await _wait_frames(2)
+	_ui.fake_mouse = _ui.codex_button_rect().get_center()
+	await _wait_frames(2)
+	_ui.open_menu_prep()
+	await _wait_frames(2)
+	_ui.fake_mouse = _ui.prep_close_rect().get_center()
+	await _wait_frames(2)
+	_ui.fake_mouse = _ui.prep_prev_map_rect().get_center()
 	await _wait_frames(2)
 	_ui.fake_mouse = _ui.difficulty_rect(1).get_center()
 	await _wait_frames(2)
 	_ui.fake_mouse = _ui.mode_rect(0).get_center()
+	await _wait_frames(2)
+	_ui.fake_mouse = _ui.prep_start_rect().get_center()
+	await _wait_frames(2)
+	_ui.close_menu_prep()
+	_ui.fake_mouse = Vector2(-1, -1)
 	await _wait_frames(2)
 	# 引导 step 1 绘制
 	_ui.tutorial_done = false
@@ -2970,17 +3262,17 @@ func _test_v4_tutorial() -> void:
 	_check(panel.encloses(skip), "跳过按钮在引导面板内")
 	_check(skip.size.x >= 60.0 and skip.size.y >= 20.0, "跳过按钮可点尺寸")
 	_eq(_ui.hover_at(skip.get_center()), "tutorial_skip", "hover_at(跳过) == tutorial_skip")
-	# 引导显示时，其它按钮照常可点
+	# 引导显示时，其它按钮照常可点（主屏开始防御 → 备战窗 → 进入战场）
 	_mock.calls.clear()
-	_check(_ui.handle_click(_ui.map_card_rect(1).get_center()), "引导显示时地图卡仍可点")
-	_eq(_mock.map_index, 1, "引导不拦截地图卡选择")
-	_eq(_ui.tutorial_step, 1, "点地图卡不改变引导步骤")
-	_ui.handle_click(_ui.map_card_rect(0).get_center())
+	_check(_ui.handle_click(_ui.menu_start_rect().get_center()), "引导显示时主屏开始防御仍可点")
+	_eq(_ui.is_menu_prep_open(), true, "引导不拦截主屏开始防御（打开备战窗）")
+	_eq(_ui.tutorial_step, 1, "打开备战窗不改变引导步骤")
+	_eq(_ui._tutorial_visible_for_state(), false, "备战窗打开时引导隐藏避免遮挡")
 	# 步骤 1 → 2：进入 ready
 	_mock.calls.clear()
-	_ui.handle_click(_ui.menu_start_rect().get_center())
+	_check(_ui.handle_click(_ui.prep_start_rect().get_center()), "备战窗进入战场仍可点")
 	await _wait_frames(2)
-	_eq(_mock.state, "ready", "点击开始进入 ready")
+	_eq(_mock.state, "ready", "点击进入战场进入 ready")
 	_eq(_ui.tutorial_step, 2, "进入 ready 自动到 step 2")
 	_check(_ui.tutorial_active, "step 2 仍激活")
 	_check(_ui._tutorial_visible_for_state(), "ready 下引导可见")
@@ -3528,11 +3820,13 @@ func _test_v7_ui() -> void:
 	_ui.selected_tower = {}
 	await _wait_frames(2)
 	_eq(_ui.is_codex_open(), false, "初始手册关闭")
+	_ui.menu_prep_open = false
 	var cbtn: Rect2 = _ui.codex_button_rect()
-	_eq(cbtn, Rect2(996, 18, 136, 34), "标题页手册按钮位于右上角 (996,18,136,34)")
+	_eq(cbtn, Rect2(582, 398, 124, 38), "v15: 主屏手册按钮位于开始防御下方右侧 (582,398,124,38)")
 	_check(not cbtn.intersects(_ui.menu_start_rect()), "手册按钮不与开始按钮重叠")
+	_check(_ui.showcase_button_rect().end.x <= cbtn.position.x and not _ui.showcase_button_rect().intersects(cbtn), "手册按钮在演武场按钮右侧且不重叠")
 	for mi in range(Data.MAPS.size()):
-		_check(not cbtn.intersects(_ui.map_card_rect(mi)), "手册按钮不与地图卡 %d 重叠" % mi)
+		_check(_ui.map_card_rect(mi) == Rect2(), "v15: 主屏不绘制地图卡 %d" % mi)
 	var cp: Rect2 = _ui.codex_panel_rect()
 	_eq(cp, Rect2(136, 62, 880, 524), "手册面板矩形 (136,62,880,524)")
 	_check(Rect2(0, 0, Data.VIEW_SIZE.x, Data.VIEW_SIZE.y).encloses(cp), "手册面板在屏幕内")
@@ -3575,7 +3869,7 @@ func _test_v7_ui() -> void:
 	_check(_ui.handle_click(_ui.menu_start_rect().get_center()), "手册: 点面板内(开始按钮位置)返回 true")
 	_eq(_ui.is_codex_open(), true, "手册: 点面板内不关闭")
 	_eq(_count_call("start_game"), 0, "手册: 不穿透触发 start_game")
-	_check(_ui.handle_click(_ui.map_card_rect(0).get_center()), "手册: 点面板内(地图卡位置)返回 true")
+	_check(_ui.handle_click(Vector2(480, 280)), "手册: 点面板内空白返回 true")
 	_eq(_count_call("select_map"), 0, "手册: 不穿透触发 select_map")
 	_eq(_ui.is_codex_open(), true, "手册: 点面板内仍打开")
 	_eq(_mock.sfx, [], "手册: 点面板空白无音效")
@@ -3651,9 +3945,12 @@ func _test_v7_ui() -> void:
 	_mock.state = "menu"
 	_mock.paused = false
 	await _wait_frames(2)
-	# 开始游戏也确保关闭：直接在菜单关闭手册后点开始
+	# v15：开始防御 → 备战窗 → 进入战场，也确保关闭手册
 	_mock.sfx.clear()
+	_ui.menu_prep_open = false
 	_check(_ui.handle_click(_ui.menu_start_rect().get_center()), "菜单: 点开始防御返回 true")
+	_eq(_ui.is_menu_prep_open(), true, "v15: 点开始防御打开备战配置弹窗")
+	_check(_ui.handle_click(_ui.prep_start_rect().get_center()), "v15: 备战窗点进入战场返回 true")
 	_eq(_mock.state, "ready", "菜单: 开始游戏进入 ready")
 	_eq(_ui.is_codex_open(), false, "开始游戏后手册关闭")
 
@@ -4625,7 +4922,8 @@ func _test_v11_declutter() -> void:
 	_mock.state = "menu"
 	_mock.result = {}
 	await _wait_frames(3)
-	_check(_ui.codex_button_rect() == Rect2(996, 18, 136, 34), "v11: 标题页手册按钮位置不变")
+	_ui.menu_prep_open = false
+	_check(_ui.codex_button_rect() == Rect2(582, 398, 124, 38), "v15: 标题页手册按钮位于开始防御下方右侧 (582,398,124,38)")
 	# 路线胶囊：无加成完全隐藏（空矩形 + 不绘制 + 不拦截点击）
 	_mock.state = "ready"
 	_mock.paused = false
@@ -4806,8 +5104,11 @@ func _test_v14b_boss_variants() -> void:
 	_mock.state = "menu"
 	_mock.paused = false
 	await _wait_frames(2)
-	# 开始游戏后变体为空
+	# 开始游戏后变体为空（v15：主屏开始防御 → 备战窗进入战场）
+	_ui.menu_prep_open = false
 	_check(_ui.handle_click(_ui.menu_start_rect().get_center()), "v14b: 菜单点击开始防御")
+	_eq(_ui.is_menu_prep_open(), true, "v15: 开始防御打开备战配置弹窗")
+	_check(_ui.handle_click(_ui.prep_start_rect().get_center()), "v15: 备战窗点击进入战场")
 	_eq(_mock.state, "ready", "v14b: 开始后进入 ready")
 	_eq(_ui._boss_warn_variant, "", "v14b: 开始游戏后 _boss_warn_variant 为空")
 	# 状态离开 ready/fighting 自动清理
@@ -4888,16 +5189,19 @@ func _test_v14c_showcase_button() -> void:
 	_mock.sfx.clear()
 	_mock.calls.clear()
 	await _wait_frames(2)
+	_ui.menu_prep_open = false
 	var srect: Rect2 = _ui.showcase_button_rect()
 	var crect: Rect2 = _ui.codex_button_rect()
-	_eq(srect, Rect2(848, 18, 136, 34), "v14c: menu 状态 showcase_button_rect == (848,18,136,34)")
-	_eq(crect, Rect2(996, 18, 136, 34), "v14c: codex_button_rect 坐标不变 (996,18,136,34)")
+	_eq(srect, Rect2(446, 398, 124, 38), "v15: menu 主屏 showcase_button_rect == (446,398,124,38)")
+	_eq(crect, Rect2(582, 398, 124, 38), "v15: 主屏 codex_button_rect == (582,398,124,38)")
 	_check(not srect.intersects(crect), "v14c: 演武场按钮与免疫手册按钮不重叠")
-	_eq(crect.position.x - srect.end.x, 12.0, "v14c: 演武场按钮紧靠手册按钮左侧 12px")
+	_eq(crect.position.x - srect.end.x, 12.0, "v14c: 演武场按钮与手册按钮间距 12px")
 	_check(srect.position.x >= 0.0 and srect.end.x <= 1152.0 and srect.position.y >= 0.0, "v14c: 演武场按钮在屏幕内")
 	_check(not srect.intersects(_ui.menu_start_rect()), "v14c: 演武场按钮不与开始按钮重叠")
+	_eq(srect.position.x, _ui.menu_start_rect().position.x, "v15: 演武场按钮与主按钮左对齐")
+	_eq(crect.end.x, _ui.menu_start_rect().end.x, "v15: 手册按钮与主按钮右对齐")
 	for mi in range(Data.MAPS.size()):
-		_check(not srect.intersects(_ui.map_card_rect(mi)), "v14c: 演武场按钮不与地图卡 %d 重叠" % mi)
+		_check(_ui.map_card_rect(mi) == Rect2(), "v15: 主屏不绘制地图卡 %d" % mi)
 	_eq(_ui.hover_at(srect.get_center()), "showcase_btn", "v14c: hover_at(演武场按钮) == showcase_btn")
 	_eq(_ui.hover_at(crect.get_center()), "codex_btn", "v14c: hover_at(手册按钮) 仍为 codex_btn")
 	_eq(_ui.hover_at(Vector2(srect.position.x - 4.0, srect.get_center().y)), "", "v14c: 按钮左侧间隙 hover 为空")
@@ -4936,11 +5240,19 @@ func _test_v14c_showcase_button() -> void:
 	# 菜单非悬停渲染
 	await _wait_frames(2)
 
+	# v15：备战弹窗打开时演武场 / 手册按钮均隐藏
+	_ui.open_menu_prep()
+	_eq(_ui.showcase_button_rect(), Rect2(), "v15: 备战窗打开时 showcase_button_rect 为空")
+	_eq(_ui.codex_button_rect(), Rect2(), "v15: 备战窗打开时 codex_button_rect 为空")
+	_eq(_ui.hover_at(srect.get_center()), "", "v15: 备战窗打开时原演武场位置无 hover")
+	_ui.close_menu_prep()
+
 	# 恢复初始态
 	_mock.state = "ready"
 	_mock.paused = false
 	_mock.sfx.clear()
 	_mock.calls.clear()
+	_ui.menu_prep_open = false
 	_ui.fake_mouse = Vector2(-1, -1)
 	_ui._press_id = ""
 	_ui._press_t = 0.0

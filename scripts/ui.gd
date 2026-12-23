@@ -19,10 +19,29 @@ signal showcase_requested
 const CARD_SIZE := Vector2(168, 72)
 const CARD_GAP := 6.0
 const CARD_Y := 568.0
-const MENU_START_RECT := Rect2(456, 400, 240, 52)
-const MAP_CARD_SIZE := Vector2(246, 110)
+# v15 方案 A：极简主屏（单主按钮 + 两枚次按钮）+ 备战配置弹窗
+const MENU_START_RECT := Rect2(446, 326, 260, 56)
+const MAP_CARD_SIZE := Vector2(246, 110)   # 旧常量保留（外部可能引用），主屏不再画 4 图墙
 const MAP_CARD_GAP := 12.0
 const MAP_CARD_Y := 186.0
+const MENU_SHOWCASE_RECT := Rect2(446, 398, 124, 38)
+const MENU_CODEX_RECT := Rect2(582, 398, 124, 38)
+const PREP_PANEL_RECT := Rect2(256, 76, 640, 496)
+const PREP_CLOSE_RECT := Rect2(852, 90, 30, 30)
+const PREP_PREV_RECT := Rect2(276, 206, 38, 64)
+const PREP_NEXT_RECT := Rect2(838, 206, 38, 64)
+const PREP_MAP_CARD_RECT := Rect2(326, 138, 500, 198)
+const PREP_START_RECT := Rect2(446, 486, 260, 50)
+const PREP_CFG_SLOT_RECT := Rect2(284, 372, 584, 92)
+const PREP_DIFF_X0 := 348.0
+const PREP_DIFF_W := 82.0
+const PREP_DIFF_GAP := 6.0
+const PREP_DIFF_Y := 384.0
+const PREP_MODE_X0 := 348.0
+const PREP_MODE_W := 108.0
+const PREP_MODE_GAP := 8.0
+const PREP_MODE_Y := 424.0
+const PREP_DOT_CY := 348.0
 const PAUSE_PANEL_RECT := Rect2(376, 124, 400, 422)
 const PAUSE_RESUME_RECT := Rect2(426, 270, 300, 48)
 const PAUSE_RESTART_RECT := Rect2(426, 330, 300, 48)
@@ -69,8 +88,8 @@ var _cursor_pointing: bool = false
 var _boss_warn_t: float = 0.0                    # Boss 警告横幅剩余显示时间（秒）
 var _boss_warn_variant: String = ""              # v14b：当前警告横幅的 Boss 变体 key（"" = 旧版默认超级细菌）
 var _cur_alpha: float = 1.0                      # 面板入场淡入用的当前绘制透明度
-var _panel_flags: Dictionary = {"selected": false, "pause": false, "result": false, "tutorial": false}
-var _panel_anim_t: Dictionary = {"selected": 0.0, "pause": 0.0, "result": 0.0, "tutorial": 0.0}
+var _panel_flags: Dictionary = {"selected": false, "pause": false, "result": false, "tutorial": false, "prep": false}
+var _panel_anim_t: Dictionary = {"selected": 0.0, "pause": 0.0, "result": 0.0, "tutorial": 0.0, "prep": 0.0}
 var _prev_selected_ref = null                    # 上一帧选中的塔引用（用于“选中已放塔”音效去抖）
 var _press_id: String = ""                       # 正在播放按下动效的按钮 id
 var _press_t: float = 0.0
@@ -92,6 +111,7 @@ var _combo_display: int = 0                      # 正在展示的连击数（�
 var muted: bool = false
 
 # ── v7：免疫手册 / 结算页标签 / 分轨音量 ─────────────────
+var menu_prep_open: bool = false                 # v15：标题页「作战配置」备战弹窗是否打开
 var codex_open: bool = false                     # 免疫手册弹窗是否打开
 var codex_tab: String = "towers"                 # 当前标签：towers / enemies / mutations
 var result_tab: String = "waves"                 # 结算页标签：waves（每波成绩） / damage（伤害构成）
@@ -270,6 +290,7 @@ func request_restart() -> void:
 	selected_build_type = "neutrophil"
 	_boss_warn_t = 0.0
 	_boss_warn_variant = ""
+	menu_prep_open = false
 	codex_open = false
 	result_tab = "waves"
 	_pause_drag = ""
@@ -290,10 +311,51 @@ func on_event(kind: String, data: Dictionary) -> void:
 	elif kind == "restart":
 		_boss_warn_t = 0.0
 		_boss_warn_variant = ""
+		menu_prep_open = false
 		codex_open = false
 		result_tab = "waves"
 		_pause_drag = ""
 		_clear_feedback_state()
+
+
+## v15：备战弹窗点击处理（关闭 / 左右切图 / 圆点直达 / 难度 / 模式 / 进入战场 / 点面板外关闭）
+func _handle_prep_click(pos: Vector2) -> void:
+	if prep_close_rect().has_point(pos):
+		_flash_press("prep_close")
+		close_menu_prep()
+		return
+	if prep_prev_map_rect().has_point(pos):
+		_prep_cycle_map(-1)
+		return
+	if prep_next_map_rect().has_point(pos):
+		_prep_cycle_map(1)
+		return
+	for i in range(Data.MAPS.size()):
+		if map_dot_rect(i).has_point(pos):
+			_flash_press("map_dot_%d" % i)
+			if i != _current_map_index():
+				game.select_map(i)
+				_sfx("select")
+			return
+	for i in range(Data.DIFFICULTIES.size()):
+		if difficulty_rect(i).has_point(pos):
+			_flash_press("diff_%d" % i)
+			game.select_difficulty(i)
+			_sfx("select")
+			return
+	for i in range(Data.MODES.size()):
+		if mode_rect(i).has_point(pos):
+			_flash_press("mode_%d" % i)
+			game.select_mode(str(Data.MODES[i]["key"]))
+			_sfx("select")
+			return
+	if prep_start_rect().has_point(pos):
+		start_from_prep()
+		return
+	if not PREP_PANEL_RECT.has_point(pos):
+		close_menu_prep()
+		return
+	# 面板内空白：只消费，不穿透
 
 
 func handle_click(pos: Vector2) -> bool:
@@ -316,24 +378,10 @@ func handle_click(pos: Vector2) -> bool:
 
 	# 1. 标题页：地图卡 / 难度 / 模式 / 开始按钮，其余点击也整页消费
 	if state == "menu":
-		for i in range(Data.MAPS.size()):
-			if map_card_rect(i).has_point(pos):
-				game.select_map(i)
-				_flash_press("map_%d" % i)
-				_sfx("select")
-				return true
-		for i in range(Data.DIFFICULTIES.size()):
-			if difficulty_rect(i).has_point(pos):
-				game.select_difficulty(i)
-				_flash_press("diff_%d" % i)
-				_sfx("select")
-				return true
-		for i in range(Data.MODES.size()):
-			if mode_rect(i).has_point(pos):
-				game.select_mode(str(Data.MODES[i]["key"]))
-				_flash_press("mode_%d" % i)
-				_sfx("select")
-				return true
+		if menu_prep_open:
+			_handle_prep_click(pos)
+			return true
+		# 极简主屏：只响应 开始防御 / 演武场 / 免疫手册；点击空白只消费不误触
 		if showcase_button_rect().has_point(pos):
 			_flash_press("showcase_btn")
 			_sfx("select")
@@ -344,15 +392,8 @@ func handle_click(pos: Vector2) -> bool:
 			open_codex()
 			return true
 		if MENU_START_RECT.has_point(pos):
-			selected_tower = {}
-			selected_build_type = "neutrophil"
-			_boss_warn_t = 0.0
-			_boss_warn_variant = ""
-			codex_open = false
-			result_tab = "waves"
 			_flash_press("start")
-			game.start_game()
-			_sfx("click")
+			open_menu_prep()
 		return true
 
 	# 2. 结算页：整页消费（再来一局 / 更换地图·难度 / 标签切换）
@@ -486,19 +527,65 @@ func card_rect(index: int) -> Rect2:
 	return Rect2(x0 + float(index) * (CARD_SIZE.x + CARD_GAP), CARD_Y, CARD_SIZE.x, CARD_SIZE.y)
 
 
+# ── v15：备战配置弹窗公开几何 ─────────────────────────────
+
+func prep_map_card_rect() -> Rect2:
+	return PREP_MAP_CARD_RECT
+
+
+func prep_close_rect() -> Rect2:
+	return PREP_CLOSE_RECT
+
+
+func prep_prev_map_rect() -> Rect2:
+	return PREP_PREV_RECT
+
+
+func prep_next_map_rect() -> Rect2:
+	return PREP_NEXT_RECT
+
+
+func prep_start_rect() -> Rect2:
+	return PREP_START_RECT
+
+
+## 4 个轮播圆点指示器（y 中心 348；当前选中拉长为 26px 胶囊，其余 10px 小圆点，间距 8）
+func map_dot_rect(index: int) -> Rect2:
+	var n: int = Data.MAPS.size()
+	if index < 0 or index >= n:
+		return Rect2()
+	var cur: int = _current_map_index()
+	var ws: Array = []
+	var total_w: float = 0.0
+	for i in range(n):
+		var w: float = 26.0 if i == cur else 10.0
+		ws.append(w)
+		total_w += w
+	total_w += 8.0 * float(maxi(0, n - 1))
+	var x: float = Data.VIEW_SIZE.x * 0.5 - total_w * 0.5
+	for i in range(n):
+		var ww: float = float(ws[i])
+		if i == index:
+			return Rect2(x, PREP_DOT_CY - 5.0, ww, 10.0)
+		x += ww + 8.0
+	return Rect2()
+
+
+## 旧 4 图墙接口兼容：仅在备战弹窗内对「当前选中的地图」返回中央大卡矩形，其余情况返回空矩形
 func map_card_rect(index: int) -> Rect2:
-	var count: int = Data.MAPS.size()
-	var total_w: float = float(count) * MAP_CARD_SIZE.x + float(maxi(0, count - 1)) * MAP_CARD_GAP
-	var x0: float = (Data.VIEW_SIZE.x - total_w) * 0.5
-	return Rect2(x0 + float(index) * (MAP_CARD_SIZE.x + MAP_CARD_GAP), MAP_CARD_Y, MAP_CARD_SIZE.x, MAP_CARD_SIZE.y)
+	if game != null and str(game.state) == "menu" and menu_prep_open and index == _current_map_index():
+		return PREP_MAP_CARD_RECT
+	return Rect2()
 
 
+## 备战弹窗难度按钮（82×30，间距 6，起点 x=348，y=384）
 func difficulty_rect(index: int) -> Rect2:
-	return Rect2(332.0 + float(index) * 84.0, 309.0, 78.0, 30.0)
+	return Rect2(PREP_DIFF_X0 + float(index) * (PREP_DIFF_W + PREP_DIFF_GAP), PREP_DIFF_Y, PREP_DIFF_W, 30.0)
 
 
+## 备战弹窗模式按钮（108×30，间距 8，起点 x=348，y=424）
 func mode_rect(index: int) -> Rect2:
-	return Rect2(638.0 + float(index) * 110.0, 309.0, 104.0, 30.0)
+	return Rect2(PREP_MODE_X0 + float(index) * (PREP_MODE_W + PREP_MODE_GAP), PREP_MODE_Y, PREP_MODE_W, 30.0)
 
 
 ## 已选塔详情面板：Rect2(860, 66, 280, 208) = (VIEW.x - 292, FIELD_TOP + 10, 280, 208)
@@ -590,6 +677,7 @@ func is_codex_open() -> bool:
 
 ## 打开免疫手册；tab_key 非空且有效时同时切到该标签（播 panel_open）
 func open_codex(tab_key: String = "") -> void:
+	menu_prep_open = false
 	if tab_key != "":
 		for t in Data.CODEX_TABS:
 			if str(t.get("key", "")) == tab_key:
@@ -614,19 +702,92 @@ func toggle_codex() -> void:
 		open_codex()
 
 
-## v14c：演武场入口按钮 —— 仅标题页显示，紧靠免疫手册按钮左侧 12px（不改动 codex_button_rect）
+# ── v15：备战配置弹窗（单图轮播 + 难度/模式两行 + 进入战场）────
+
+func is_menu_prep_open() -> bool:
+	return menu_prep_open
+
+
+func open_menu_prep() -> void:
+	if game == null or str(game.state) != "menu":
+		return
+	menu_prep_open = true
+	_panel_anim_t["prep"] = 0.0
+	_sfx("panel_open")
+
+
+func close_menu_prep() -> void:
+	if not menu_prep_open:
+		return
+	menu_prep_open = false
+	_sfx("panel_close")
+
+
+## 进入战场：关闭备战窗，清空选中/警告状态（与旧主屏「开始防御」开场流程一致）
+func start_from_prep() -> void:
+	if game == null:
+		return
+	menu_prep_open = false
+	selected_tower = {}
+	selected_build_type = "neutrophil"
+	_boss_warn_t = 0.0
+	_boss_warn_variant = ""
+	codex_open = false
+	result_tab = "waves"
+	_pause_drag = ""
+	_flash_press("prep_start")
+	game.start_game()
+	_sfx("click")
+
+
+## 备战窗键盘：Esc 关闭；←/A 上一张图、→/D 下一张图；Enter/小键盘 Enter/空格 进入战场
+func handle_prep_key(keycode: int) -> bool:
+	if game == null or not menu_prep_open or str(game.state) != "menu":
+		return false
+	match keycode:
+		KEY_ESCAPE:
+			close_menu_prep()
+			return true
+		KEY_LEFT, KEY_A:
+			_prep_cycle_map(-1)
+			return true
+		KEY_RIGHT, KEY_D:
+			_prep_cycle_map(1)
+			return true
+		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+			start_from_prep()
+			return true
+	return false
+
+
+## 循环切换当前地图（delta = -1 上一张 / +1 下一张），发 select 音效
+func _prep_cycle_map(delta: int) -> void:
+	if game == null:
+		return
+	var n: int = Data.MAPS.size()
+	if n <= 0:
+		return
+	var nxt: int = posmod(_current_map_index() + delta, n)
+	game.select_map(nxt)
+	_flash_press("prep_prev" if delta < 0 else "prep_next")
+	_sfx("select")
+
+
+## v14c/v15：演武场入口按钮 —— 极简主屏「开始防御」下方左侧次按钮（备战弹窗打开或非 menu 返回空）
 func showcase_button_rect() -> Rect2:
-	if game != null and str(game.state) == "menu":
-		return Rect2(848, 18, 136, 34)
+	if game != null and str(game.state) == "menu" and not menu_prep_open:
+		return MENU_SHOWCASE_RECT
 	return Rect2()
 
 
-## 手册入口按钮：标题页右上角；暂停时在暂停面板顶部右上角（不遮标题/按钮）
+## 手册入口按钮：极简主屏「开始防御」下方右侧次按钮；暂停时仍在暂停面板顶部右上角；备战弹窗打开时隐藏
 func codex_button_rect() -> Rect2:
 	if game == null:
 		return Rect2()
 	if str(game.state) == "menu":
-		return Rect2(996, 18, 136, 34)
+		if menu_prep_open:
+			return Rect2()
+		return MENU_CODEX_RECT
 	if bool(game.paused):
 		return Rect2(628, 134, 136, 28)
 	return Rect2()
@@ -885,6 +1046,7 @@ func _back_to_menu() -> void:
 	selected_build_type = "neutrophil"
 	_boss_warn_t = 0.0
 	_boss_warn_variant = ""
+	menu_prep_open = false
 	codex_open = false
 	result_tab = "waves"
 	_pause_drag = ""
@@ -919,6 +1081,8 @@ func _process(delta: float) -> void:
 	if _boss_warn_t > 0.0:
 		_boss_warn_t = maxf(0.0, _boss_warn_t - delta)
 	var state: String = game.state
+	if state != "menu":
+		menu_prep_open = false
 	if state != "ready" and state != "fighting":
 		selected_tower = {}
 		_boss_warn_t = 0.0
@@ -1047,6 +1211,7 @@ func _panel_active_flags() -> Dictionary:
 		"pause": paused,
 		"result": state == "won" or state == "lost",
 		"tutorial": _tutorial_visible_for_state(),
+		"prep": menu_prep_open and state == "menu",
 	}
 
 
@@ -1075,6 +1240,11 @@ func _update_panel_transitions(delta: float) -> void:
 		_sfx("panel_close")
 	if any_opened:
 		_sfx("panel_open")
+	# v15：备战弹窗入场滑入计时（开关音效由 open_menu_prep / close_menu_prep 自行发出，避免重复）
+	if bool(flags.get("prep", false)):
+		_panel_anim_t["prep"] = minf(UI.DUR_PANEL, float(_panel_anim_t.get("prep", 0.0)) + delta)
+	else:
+		_panel_anim_t["prep"] = 0.0
 
 
 func _anim_elapsed(key: String) -> float:
@@ -1099,15 +1269,25 @@ func hover_at(pos: Vector2) -> String:
 	if _tutorial_visible_for_state() and tutorial_skip_rect().has_point(pos):
 		return "tutorial_skip"
 	if state == "menu":
-		for i in range(Data.MAPS.size()):
-			if map_card_rect(i).has_point(pos):
-				return "map_%d" % i
-		for i in range(Data.DIFFICULTIES.size()):
-			if difficulty_rect(i).has_point(pos):
-				return "diff_%d" % i
-		for i in range(Data.MODES.size()):
-			if mode_rect(i).has_point(pos):
-				return "mode_%d" % i
+		if menu_prep_open:
+			if prep_close_rect().has_point(pos):
+				return "prep_close"
+			if prep_prev_map_rect().has_point(pos):
+				return "prep_prev"
+			if prep_next_map_rect().has_point(pos):
+				return "prep_next"
+			for i in range(Data.MAPS.size()):
+				if map_dot_rect(i).has_point(pos):
+					return "map_dot_%d" % i
+			for i in range(Data.DIFFICULTIES.size()):
+				if difficulty_rect(i).has_point(pos):
+					return "diff_%d" % i
+			for i in range(Data.MODES.size()):
+				if mode_rect(i).has_point(pos):
+					return "mode_%d" % i
+			if prep_start_rect().has_point(pos):
+				return "prep_start"
+			return ""
 		if showcase_button_rect().has_point(pos):
 			return "showcase_btn"
 		if codex_button_rect().has_point(pos):
@@ -3551,44 +3731,56 @@ func _draw_boss_warning() -> void:
 	_draw_text_fit_center(cx, rect.position.y + 49.0, sub_txt, 12, Color(1.0, 0.86, 0.80, 0.94 * env), rect.size.x - 40.0)
 
 
-# ── 标题页（4 地图 + 难度 + 模式 + 最高分）──────────────
+# ── 标题页（v15 方案 A：极简电影主屏 → 单图轮播备战弹窗）──────
 
 func _draw_particles() -> void:
 	var pal: Dictionary = Data.PALETTE
-	for i in range(18):
-		var spd: float = 5.0 + float(i % 4) * 3.0
-		var x: float = fmod(float(i) * 71.0 + _time * spd, Data.VIEW_SIZE.x + 20.0) - 10.0
-		var y: float = 70.0 + fmod(float(i) * 97.0, 510.0) + sin(_time * 0.7 + float(i)) * 14.0
-		var r: float = 1.4 + float(i % 4) * 0.7
-		var a: float = 0.10 + 0.07 * (0.5 + 0.5 * sin(_time * 1.1 + float(i) * 1.7))
+	# v15：8 颗极淡慢光尘（alpha 0.04~0.09），不再满屏乱飘
+	for i in range(8):
+		var spd: float = 3.0 + float(i % 3) * 2.0
+		var x: float = fmod(float(i) * 137.0 + _time * spd, Data.VIEW_SIZE.x + 20.0) - 10.0
+		var y: float = 84.0 + fmod(float(i) * 89.0, 486.0) + sin(_time * 0.5 + float(i) * 1.3) * 16.0
+		var r: float = 1.0 + float(i % 3) * 0.35
+		var a: float = 0.04 + 0.05 * (0.5 + 0.5 * sin(_time * 0.8 + float(i) * 1.7))
 		draw_circle(Vector2(x, y), r, _a(pal.accent, a))
 
 
 func _menu_backdrop(pal: Dictionary, cx: float) -> void:
 	var view: Rect2 = Rect2(0, 0, Data.VIEW_SIZE.x, Data.VIEW_SIZE.y)
+	var w: float = view.size.x
+	var h: float = view.size.y
 	var bg_tex: Texture2D = UI.title_bg_art()
 	if bg_tex != null:
 		_draw_tex_cover(bg_tex, view, Color(1, 1, 1, 1))
-		# 深靛紫压暗 + 上下渐层，保证标题/卡片可读
-		draw_rect(view, Color(0.035, 0.035, 0.13, 0.50))
-		var bands: int = 22
-		var bh: float = view.size.y / float(bands)
-		for i in range(bands):
-			var t: float = float(i) / float(bands - 1)
-			var a: float = lerpf(0.46, 0.28, t)
-			draw_rect(Rect2(0.0, float(i) * bh, view.size.x, bh + 1.0), Color(0.025, 0.025, 0.10, a))
+		# v15：加深暗蓝靛幕（中心略透）+ 上下柔和暗角，烘托主视觉而不抢文字
+		draw_rect(view, Color(0.025, 0.032, 0.10, 0.62))
+		draw_circle(Vector2(cx, 250.0), 270.0, Color(0.35, 0.62, 1.0, 0.035))
+		for i in range(8):
+			var t: float = float(i) / 7.0
+			var a: float = lerpf(0.40, 0.0, t)
+			var band_h: float = 26.0
+			draw_rect(Rect2(0.0, float(i) * band_h, w, band_h + 1.0), Color(0.012, 0.018, 0.065, a))
+			draw_rect(Rect2(0.0, h - float(i + 1) * band_h, w, band_h + 1.0), Color(0.012, 0.018, 0.065, a))
 	else:
-		# 无 title_bg 素材时的程序化回退：深紫渐变 + 呼吸光环 + 荧光微粒
-		draw_rect(view, Color(0.045, 0.035, 0.125, 1.0))
+		# 无 title_bg 素材时的程序化回退：深蓝紫渐变 + 柔和呼吸光环
+		draw_rect(view, Color(0.040, 0.035, 0.115, 1.0))
 		for i in range(10):
 			var t: float = float(i) / 9.0
-			var c: Color = Color(0.08, 0.06, 0.22).lerp(Color(0.11, 0.04, 0.18), t)
-			draw_rect(Rect2(0.0, view.size.y * t, view.size.x, view.size.y / 9.0 + 1.0), Color(c.r, c.g, c.b, 0.85))
-		_coverage_overlay(0.55, 0.35)
+			var c: Color = Color(0.075, 0.060, 0.20).lerp(Color(0.095, 0.040, 0.16), t)
+			draw_rect(Rect2(0.0, h * t, w, h / 9.0 + 1.0), Color(c.r, c.g, c.b, 0.88))
+		_coverage_overlay(0.50, 0.35)
 		for i in range(3):
-			var rr: float = 68.0 + float(i) * 26.0 + sin(_time * 0.8 + float(i) * 1.3) * 4.0
-			draw_arc(Vector2(cx, 84), rr, 0.0, TAU, 96, _a(pal.accent, 0.07 - float(i) * 0.016), 1.4, true)
+			var rr: float = 72.0 + float(i) * 28.0 + sin(_time * 0.8 + float(i) * 1.3) * 4.0
+			draw_arc(Vector2(cx, 212.0), rr, 0.0, TAU, 96, _a(pal.accent, 0.07 - float(i) * 0.016), 1.4, true)
 	_draw_particles()
+
+
+## 主屏底部极淡摘要：当前已选配置（单行低对比度微字）
+func _current_config_summary() -> String:
+	var map_name: String = str(_current_map().get("name", ""))
+	var diff_name: String = str(_current_difficulty().get("name", ""))
+	var mode_name: String = _mode_label(_current_mode())
+	return "当前战场：%s · %s · %s" % [map_name, diff_name, mode_name]
 
 
 func _draw_menu() -> void:
@@ -3597,32 +3789,22 @@ func _draw_menu() -> void:
 	_cur_alpha = 1.0
 	draw_set_transform(Vector2.ZERO)
 	_menu_backdrop(pal, cx)
+	if menu_prep_open:
+		_draw_menu_prep()
+		return
 
-	UI.draw_spaced_center(self, cx, 36, "MICRO IMMUNE DEFENSE", 9, UI.a(pal.accent, 0.72), 2.6)
+	# ── 极简主屏：只保留 3 个居中视觉层次 ──
+	# 1) 主标题区：发光大标题 y=212 + 副标题 y=252 + 极细短渐变荧光装饰线（160px）
+	UI.draw_title(self, cx, 212.0, "细胞阵地", 62, _time)
+	UI.draw_spaced_center(self, cx, 252.0, "CELL DEFENSE · 微观免疫塔防", 16, Color(0.62, 0.94, 1.0, 0.96), 2.2)
+	var ly: float = 278.0
+	draw_line(Vector2(cx - 80.0, ly), Vector2(cx - 8.0, ly), _a(pal.accent, 0.10), 1.4, true)
+	draw_line(Vector2(cx - 80.0, ly), Vector2(cx - 34.0, ly), _a(pal.accent, 0.48), 1.4, true)
+	draw_line(Vector2(cx + 8.0, ly), Vector2(cx + 80.0, ly), _a(pal.accent, 0.10), 1.4, true)
+	draw_line(Vector2(cx + 34.0, ly), Vector2(cx + 80.0, ly), _a(pal.accent, 0.48), 1.4, true)
+	draw_colored_polygon(_ngon_points(Vector2(cx, ly), 4.2, 4, 0.0), _a(pal.accent, 0.90))
 
-	# 大标题：主视觉素材 + 荧光发光标题
-	UI.draw_title(self, cx, 86, "细胞阵地", UI.FONT_SIZE.title, _time)
-
-	UI.draw_spaced_center(self, cx, 116, "CELL DEFENSE · 微观免疫塔防", 16, Color(0.62, 0.94, 1.0, 0.96), 2.2)
-
-	draw_line(Vector2(cx - 150, 129), Vector2(cx - 12, 129), _a(pal.accent, 0.45), 1.0)
-	draw_line(Vector2(cx + 12, 129), Vector2(cx + 150, 129), _a(pal.accent, 0.45), 1.0)
-	draw_colored_polygon(_ngon_points(Vector2(cx, 129), 4.5, 4, 0.0), _a(pal.accent, 0.90))
-
-	_text_center(cx, 151, "病毒与细菌正沿着组织通道入侵器官。部署免疫细胞，守住最后的防线。", 14, Color(0.88, 0.94, 1.0, 0.98))
-
-	# 选择战场
-	_text_center(cx, 176, "选择战场", 12, _a(pal.accent, 0.95), true)
-	draw_line(Vector2(cx - 112, 172), Vector2(cx - 34, 172), _a(pal.accent, 0.34), 1.0)
-	draw_line(Vector2(cx + 34, 172), Vector2(cx + 112, 172), _a(pal.accent, 0.34), 1.0)
-
-	for i in range(Data.MAPS.size()):
-		_draw_map_card(i)
-
-	_draw_menu_selectors(pal)
-	_draw_menu_highscore(pal)
-
-	# 主按钮（玻璃按钮 + 呼吸光晕 + hover/按下态）
+	# 2) 主操作区：260px 同宽居中（大主按钮 + 下方并排两枚 124×38 次按钮，间距 12）
 	var rect: Rect2 = MENU_START_RECT
 	var hovered: bool = _hover_id == "start"
 	var pulse: float = 0.5 + 0.5 * sin(_time * 2.6)
@@ -3630,16 +3812,14 @@ func _draw_menu() -> void:
 	var vr: Rect2 = _glass_button(rect, state, "primary", 14, pulse)
 	var sc: Dictionary = UI.state_colors(state, "primary")
 	_draw_text_fit_center(vr.position.x + vr.size.x * 0.5, vr.position.y + vr.size.y * 0.5 + 24.0 * 0.35, "开始防御", 24, sc["text"], vr.size.x - 24.0, true)
-
-	# v11：底部提示合并为 1 行短提示（删掉玩法长段落与底部胶囊）
-	var hint_col: Color = UI.a(pal.text_dim, 0.92)
-	_draw_text_fit_center(cx, 504, MENU_HOTKEY_HINT, 12, hint_col, 760.0)
-	# v7/v14c：右上角入口 —— 演武场（左）+ 免疫手册（右）
 	_draw_showcase_button(showcase_button_rect())
 	_draw_codex_button(codex_button_rect())
 
+	# 3) 最底部极淡单行摘要（y=596，alpha 0.50）
+	_draw_text_fit_center(cx, 596.0, _current_config_summary(), 11, _a(pal.text_dim, 0.50), 760.0)
 
-## v14c：演武场入口按钮（星形图标 + 名称 + [G] 角标；青/紫荧光点缀，风格同免疫手册按钮）
+
+## v14c/v15：演武场入口按钮（星形图标 + 名称 + [G] 角标；青/紫荧光点缀）
 func _draw_showcase_button(rect: Rect2) -> void:
 	if rect.size.x <= 0.0:
 		return
@@ -3665,7 +3845,7 @@ func _draw_showcase_button(rect: Rect2) -> void:
 		_text_right(vr.end.x - 8.0, cy + 3.0, hk, 9, UI.a(cyan.lerp(acc, 0.45), 0.92), true)
 
 
-## v7：免疫手册入口按钮（书本图标 + 名称 + [H] 角标）
+## v7/v15：免疫手册入口按钮（书本图标 + 名称 + [H] 角标）
 func _draw_codex_button(rect: Rect2) -> void:
 	if rect.size.x <= 0.0:
 		return
@@ -3688,89 +3868,173 @@ func _draw_codex_button(rect: Rect2) -> void:
 		_text_right(vr.end.x - 8.0, cy + 3.0, hk, 9, UI.a(acc, 0.90), true)
 
 
-func _draw_map_card(index: int) -> void:
+## v15：备战配置弹窗（单图轮播 + 难度/模式两行紧凑槽 + 进入战场）
+func _draw_menu_prep() -> void:
 	var pal: Dictionary = Data.PALETTE
-	if index < 0 or index >= Data.MAPS.size():
-		return
-	var map: Dictionary = Data.MAPS[index]
+	var cx: float = Data.VIEW_SIZE.x * 0.5
+	var elapsed: float = _anim_elapsed("prep")
+	var alpha: float = UI.appear_alpha(elapsed)
+	_cur_alpha = alpha
+	# 半透深蓝暗幕覆盖全屏（点击面板外空白关闭）
+	draw_rect(Rect2(0, 0, Data.VIEW_SIZE.x, Data.VIEW_SIZE.y), Color(0.012, 0.018, 0.055, 0.72 * alpha))
+	draw_set_transform(Vector2(0.0, UI.appear_slide(elapsed)))
+
+	var p: Rect2 = PREP_PANEL_RECT
+	_glass_panel(p, {"radius": 16, "level": 1, "accent": UI.C.cyan, "glow": true})
+	# 顶部标题区（y=76..126）
+	_text_center(cx, 110.0, "作战配置", 20, Color(0.94, 0.98, 1.0), true)
+	var cr: Rect2 = PREP_CLOSE_RECT
+	var c_hov: bool = _hover_id == "prep_close"
+	var c_state: String = _btn_state("prep_close", c_hov)
+	var cvr: Rect2 = cr
+	if c_state == "pressed":
+		cvr.position.y += UI.PRESS_SINK
+	_chip(cvr, UI.C.red, false, c_hov, c_hov, 8)
+	UI.draw_icon(self, "cross", cvr.get_center(), 10.0, Color(1.0, 0.86, 0.88, 0.98) if c_hov else Color(0.92, 0.95, 1.0, 0.92))
+	draw_line(Vector2(p.position.x + 24.0, 126.0), Vector2(p.end.x - 24.0, 126.0), _a(UI.C.border, 0.32), 1.0)
+
+	# 单图轮播展示区（y=136..356）
+	var cur_idx: int = _current_map_index()
+	var map: Dictionary = _current_map()
 	var acc: Color = map.get("accent", pal.accent)
-	var rect: Rect2 = map_card_rect(index)
-	var selected: bool = index == _current_map_index()
-	var hovered: bool = _hover_id == ("map_%d" % index)
-	var pressed: bool = _btn_state("map_%d" % index, hovered) == "pressed"
-	var lift: float = -UI.HOVER_LIFT if (hovered and not pressed) else (UI.PRESS_SINK if pressed else 0.0)
-	if selected:
-		lift = -0.5
-	var dr := Rect2(rect.position.x, rect.position.y + lift, rect.size.x, rect.size.y)
+	_draw_prep_arrow(PREP_PREV_RECT, "prep_prev", -1, acc)
+	_draw_prep_arrow(PREP_NEXT_RECT, "prep_next", 1, acc)
+	_draw_prep_map_card(map, acc, cur_idx)
+	# 4 个圆点指示器（y=348）
+	for i in range(Data.MAPS.size()):
+		var dr: Rect2 = map_dot_rect(i)
+		if dr.size.x <= 0.0:
+			continue
+		var dot_hov: bool = _hover_id == ("map_dot_%d" % i)
+		var dot_sel: bool = i == cur_idx
+		var dot_acc: Color = Data.MAPS[i].get("accent", pal.accent) if i != cur_idx else acc
+		if dot_sel:
+			_chip(dr, dot_acc, true, true, true, 5)
+		else:
+			var rr: float = 4.0 if not dot_hov else 4.8
+			draw_circle(dr.get_center(), rr + 2.5, _a(dot_acc, 0.16 if dot_hov else 0.08))
+			draw_circle(dr.get_center(), rr, _a(dot_acc, 0.85 if dot_hov else 0.42))
 
-	# 玻璃卡片底：选中发光 / hover 提亮
-	if selected:
-		_glass_panel(dr, {"radius": 13, "level": 1, "accent": acc, "glow": true})
-	elif hovered:
-		UI.draw_panel(self, dr, {"radius": 13, "level": 0, "accent": acc, "alpha": _cur_alpha})
-	else:
-		_glass_panel(dr, {"radius": 13, "level": 0, "accent": acc})
+	# 难度与模式两行紧凑配置区（子槽 Rect2(284,372,584,92)）
+	_draw_prep_config_slot(pal)
 
-	# 顶部主题色条
-	var strip_a: float = 0.95 if selected else (0.70 if hovered else 0.40)
-	draw_rect(Rect2(dr.position.x + 14, dr.position.y + 1, dr.size.x - 28, 2), _a(acc, strip_a))
+	# 底部主按钮：进入战场（y=486..536）
+	var srect: Rect2 = PREP_START_RECT
+	var s_hov: bool = _hover_id == "prep_start"
+	var s_pulse: float = 0.5 + 0.5 * sin(_time * 2.6)
+	var s_state: String = _btn_state("prep_start", s_hov)
+	var svr: Rect2 = _glass_button(srect, s_state, "primary", 13, s_pulse)
+	var ssc: Dictionary = UI.state_colors(s_state, "primary")
+	_draw_text_fit_center(svr.position.x + svr.size.x * 0.5, svr.position.y + svr.size.y * 0.5 + 22.0 * 0.35, "进入战场", 22, ssc["text"], svr.size.x - 24.0, true)
 
-	# 左侧缩略图（地图背景图 cover，缺图回退程序化色块）
-	var thumb := Rect2(dr.position.x + 8.0, dr.position.y + 9.0, 78.0, 92.0)
-	draw_style_box(_make_sb(Color(0.045, 0.05, 0.14, 0.92), _a(acc, 0.72 if selected else 0.45), 9, 1), thumb)
+	draw_set_transform(Vector2.ZERO)
+	_cur_alpha = 1.0
+
+
+func _draw_prep_arrow(rect: Rect2, btn_id: String, dir: int, accent: Color) -> void:
+	var hovered: bool = _hover_id == btn_id
+	var state: String = _btn_state(btn_id, hovered)
+	var vr: Rect2 = rect
+	if state == "pressed":
+		vr.position.y += UI.PRESS_SINK
+	_chip(vr, accent, false, hovered, hovered, 12)
+	var cy: float = vr.position.y + vr.size.y * 0.5
+	var mx: float = vr.position.x + vr.size.x * 0.5
+	var ccol: Color = Color(0.97, 1.0, 1.0, 0.98) if hovered else Color(0.88, 0.95, 1.0, 0.90)
+	var d: float = 5.5 * float(dir)
+	draw_polyline(PackedVector2Array([
+		Vector2(mx - d * 0.8, cy - 10.0),
+		Vector2(mx + d * 0.8, cy),
+		Vector2(mx - d * 0.8, cy + 10.0),
+	]), ccol, 2.2, true)
+
+
+func _draw_prep_map_card(map: Dictionary, acc: Color, idx: int) -> void:
+	var pal: Dictionary = Data.PALETTE
+	var card: Rect2 = PREP_MAP_CARD_RECT
+	_glass_panel(card, {"radius": 14, "level": 0, "accent": acc, "glow": true})
+	draw_style_box(_make_sb(Color(0, 0, 0, 0), _a(acc, 0.78), 14, 1), card)
+	draw_rect(Rect2(card.position.x + 18.0, card.position.y, card.size.x - 36.0, 2.0), _a(acc, 0.75))
+
+	# 左侧大预览图 216×174（圆角 10）
+	var prev := Rect2(card.position.x + 14.0, card.position.y + 12.0, 216.0, 174.0)
+	draw_style_box(_make_sb(Color(0.04, 0.05, 0.13, 0.95), _a(acc, 0.55), 10, 1), prev)
 	var bg_tex: Texture2D = UI.map_bg_art(str(map.get("bg_style", map.get("id", ""))))
+	var inner := prev.grow(-2.0)
 	if bg_tex != null:
-		var inner := thumb.grow(-2.0)
-		# 提亮 + 主题色染色：cover 先提亮，再叠主题色与柔白高光，让 4 张缩略图一眼可分辨
-		_draw_tex_cover(bg_tex, inner, Color(1.28, 1.26, 1.34, 1.0))
-		draw_rect(inner, Color(acc.r, acc.g, acc.b, 0.24 if selected else 0.20))
-		draw_rect(inner, Color(1.0, 1.0, 1.0, 0.08 if selected else 0.05))
-		# 内发光：顶部柔光带 + 中心透气亮斑
-		draw_rect(Rect2(inner.position.x, inner.position.y, inner.size.x, inner.size.y * 0.38), Color(acc.r, acc.g, acc.b, 0.10))
-		draw_circle(inner.position + inner.size * 0.5, inner.size.x * 0.42, _a(acc, 0.10 + (0.05 if selected else 0.0)))
-		UI.draw_top_highlight(self, thumb, 9, 0.95)
+		_draw_tex_cover(bg_tex, inner, Color(1.18, 1.16, 1.24, 1.0))
+		draw_rect(inner, Color(acc.r, acc.g, acc.b, 0.14))
+		draw_circle(inner.position + inner.size * 0.5, inner.size.x * 0.40, _a(acc, 0.12))
+		draw_rect(Rect2(inner.position.x, inner.position.y, inner.size.x, inner.size.y * 0.34), _a(acc, 0.12))
 	else:
-		var inner2 := thumb.grow(-2.0)
 		var c_top: Color = acc.darkened(0.55)
 		var c_bot: Color = Color(0.045, 0.05, 0.14)
 		for si in range(8):
 			var tt: float = float(si) / 7.0
 			var cc: Color = c_top.lerp(c_bot, tt)
-			draw_rect(Rect2(inner2.position.x, inner2.position.y + inner2.size.y * tt, inner2.size.x, inner2.size.y / 7.0 + 1.0), _a(cc, 0.95))
-		draw_circle(inner2.position + Vector2(inner2.size.x * 0.5, inner2.size.y * 0.46), 15.0 + 2.0 * sin(_time * 1.6 + float(index)), _a(acc, 0.30))
-		draw_circle(inner2.position + Vector2(inner2.size.x * 0.5, inner2.size.y * 0.46), 7.0, _a(acc, 0.72))
-	draw_style_box(_make_sb(Color(0, 0, 0, 0), _a(acc, 0.85 if selected else 0.40), 9, 1), thumb)
+			draw_rect(Rect2(inner.position.x, inner.position.y + inner.size.y * tt, inner.size.x, inner.size.y / 7.0 + 1.0), _a(cc, 0.95))
+		draw_circle(inner.position + Vector2(inner.size.x * 0.5, inner.size.y * 0.46), 26.0 + 2.0 * sin(_time * 1.6 + float(idx)), _a(acc, 0.30))
+		draw_circle(inner.position + Vector2(inner.size.x * 0.5, inner.size.y * 0.46), 11.0, _a(acc, 0.72))
+	UI.draw_top_highlight(self, prev, 10, 0.9)
+	draw_style_box(_make_sb(Color(0, 0, 0, 0), _a(acc, 0.72), 10, 1), prev)
 
-	# 右侧信息
-	var tx: float = dr.position.x + 96.0
-	var right: float = dr.end.x - 12.0
-	_text_bold(Vector2(tx, dr.position.y + 24.0), str(map.get("name", "")), 15, Color(0.96, 0.99, 1.0, 1.0), 1)
+	# 右侧信息区
+	var tx: float = prev.end.x + 18.0
+	var right: float = card.end.x - 16.0
+	var name_txt: String = str(map.get("name", ""))
+	_draw_text_fit(Vector2(tx, card.position.y + 42.0), name_txt, 22, Color(0.96, 0.99, 1.0, 0.99), right - tx - 58.0, true)
 	var diff: int = clampi(int(map.get("difficulty", 1)), 1, 3)
-	var star_r: float = 4.4
-	var star_gap: float = 10.8
-	var star_y: float = dr.position.y + 18.5
+	var star_r: float = 5.6
+	var star_gap: float = 15.0
+	var star_y: float = card.position.y + 34.0
 	for k in range(3):
 		var sxc: float = right - star_r - float(2 - k) * star_gap
 		var scol: Color = UI.C.gold if k < diff else UI.a(UI.C.text_dim, 0.28)
 		_draw_star(Vector2(sxc, star_y), star_r, star_r * 0.45, scol)
+	_draw_text_fit(Vector2(tx, card.position.y + 68.0), str(map.get("subtitle", "")), 12, Color(acc.r, acc.g, acc.b, 0.96), right - tx)
+	draw_line(Vector2(tx, card.position.y + 80.0), Vector2(right, card.position.y + 80.0), _a(UI.C.border, 0.30), 1.0)
+	var lines: Array = _wrap_text_lines(str(map.get("desc", "")), 11, right - tx, 2)
+	for li in range(mini(2, lines.size())):
+		_draw_text_fit(Vector2(tx, card.position.y + 100.0 + float(li) * 16.0), str(lines[li]), 11, Color(0.84, 0.90, 0.97, 0.94), right - tx)
+	# 底部 1 行最高分状态
+	var best: Dictionary = _get_best(str(map.get("id", "")), str(_current_difficulty().get("key", "normal")), _current_mode())
+	var best_score: int = int(best.get("score", 0))
+	var best_wave: int = int(best.get("wave", 0))
+	var has_record: bool = best_score > 0 or best_wave > 0
+	var by: float = card.end.y - 16.0
+	if has_record:
+		var btxt: String = "最高分 %s · 最佳波次 %d" % [_fmt_num(best_score), best_wave]
+		_draw_star(Vector2(tx + 6.0, by - 4.0), 5.0, 2.3, UI.C.gold)
+		_draw_text_fit(Vector2(tx + 16.0, by), btxt, 11, Color(1.0, 0.90, 0.62, 0.98), right - tx - 16.0, true)
+	else:
+		_draw_text_fit(Vector2(tx, by), "尚未通关 · 等待首胜", 11, _a(pal.text_dim, 0.82), right - tx)
 
-	_draw_text_fit(Vector2(tx, dr.position.y + 40.0), str(map.get("subtitle", "")), 10, Color(acc.r, acc.g, acc.b, 0.96), right - tx)
-	draw_line(Vector2(tx, dr.position.y + 47.0), Vector2(right, dr.position.y + 47.0), _a(UI.C.border, 0.35), 1.0)
 
-	var lines: Array = _wrap_text_lines(str(map.get("desc", "")), 9, right - tx, 2)
-	for li in range(lines.size()):
-		_text(Vector2(tx, dr.position.y + 61.0 + li * 13.0), str(lines[li]), 9, Color(0.84, 0.90, 0.97, 0.94))
-
-	# 右下角状态徽章（统一 chip 组件）
-	if selected or hovered:
-		var label: String = "已选择" if selected else "点击选择"
-		var bw: float = _text_w(label, 9) + 16.0
-		var br := Rect2(right - bw, dr.position.y + 84.0, bw, 17.0)
-		if selected:
-			_chip(br, acc, true, false, true, 8)
-		else:
-			_chip(br, acc, false, true, false, 8)
-		_text_center_mid(br.position.x + br.size.x * 0.5, br.position.y + br.size.y * 0.5, label, 9, Color(0.97, 0.99, 1.0, 1.0), selected)
+func _draw_prep_config_slot(pal: Dictionary) -> void:
+	var slot: Rect2 = PREP_CFG_SLOT_RECT
+	_glass_panel(slot, {"radius": 12, "level": 0, "accent": UI.a(UI.C.border, 0.55), "glow": false, "shadow": false})
+	# 行 1：难度（y=384）+ 同行说明
+	_text_left_mid(300.0, PREP_DIFF_Y + 15.0, "难度", 12, _a(pal.text_dim, 0.95), true)
+	var diff_idx: int = _current_difficulty_index()
+	for i in range(Data.DIFFICULTIES.size()):
+		var d: Dictionary = Data.DIFFICULTIES[i]
+		var dr: Rect2 = difficulty_rect(i)
+		var dh: bool = _hover_id == ("diff_%d" % i)
+		var ds: bool = i == diff_idx
+		_draw_toggle_button(dr, str(d.get("name", "")), dh, ds, UI.C.gold, pal, 12)
+	var diff_def: Dictionary = Data.DIFFICULTIES[clampi(diff_idx, 0, Data.DIFFICULTIES.size() - 1)]
+	_draw_text_fit(Vector2(620.0, PREP_DIFF_Y + 19.0), str(diff_def.get("desc", "")), 10, _a(pal.text_dim, 0.90), 238.0)
+	# 行 2：模式（y=424）+ 同行说明
+	_text_left_mid(300.0, PREP_MODE_Y + 15.0, "模式", 12, _a(pal.text_dim, 0.95), true)
+	var mode_key: String = _current_mode()
+	for i in range(Data.MODES.size()):
+		var m: Dictionary = Data.MODES[i]
+		var mr: Rect2 = mode_rect(i)
+		var mh: bool = _hover_id == ("mode_%d" % i)
+		var ms: bool = str(m.get("key", "")) == mode_key
+		_draw_toggle_button(mr, str(m.get("name", "")), mh, ms, pal.accent, pal, 12)
+	var mode_def: Dictionary = Data.MODES[clampi(_mode_index(mode_key), 0, Data.MODES.size() - 1)]
+	_draw_text_fit(Vector2(586.0, PREP_MODE_Y + 19.0), str(mode_def.get("desc", "")), 10, _a(pal.text_dim, 0.90), 272.0)
 
 
 func _draw_toggle_button(rect: Rect2, label: String, hovered: bool, selected: bool, sel_col: Color, pal: Dictionary, font_size: int = 12) -> void:
@@ -3779,63 +4043,6 @@ func _draw_toggle_button(rect: Rect2, label: String, hovered: bool, selected: bo
 	# v10：难度 / 模式按钮文字自适应缩放，左右留 ≥5px 内边距
 	var fitted: Array = _fit_text(label, font_size, rect.size.x - 10.0)
 	_text_center_mid(rect.position.x + rect.size.x * 0.5, rect.position.y + rect.size.y * 0.5, str(fitted[0]), int(fitted[1]), tc, selected or hovered)
-
-
-func _draw_menu_selectors(pal: Dictionary) -> void:
-	var diff_idx: int = _current_difficulty_index()
-	var mode_key: String = _current_mode()
-	var d0: Rect2 = difficulty_rect(0)
-	_text_right(d0.position.x - 8.0, d0.position.y + d0.size.y * 0.5 + 12.0 * 0.35, "难度", 12, _a(pal.text_dim, 0.95), true)
-	for i in range(Data.DIFFICULTIES.size()):
-		var d: Dictionary = Data.DIFFICULTIES[i]
-		var dr: Rect2 = difficulty_rect(i)
-		var dh: bool = _hover_id == ("diff_%d" % i)
-		var ds: bool = i == diff_idx
-		UI.draw_segment(self, dr, ds, dh, UI.C.gold, 9, _cur_alpha)
-		var dtc: Color = Color(1.0, 1.0, 1.0, 1.0) if ds else (Color(0.95, 0.97, 1.0, 0.96) if dh else UI.a(pal.text, 0.86))
-		_draw_text_fit_center(dr.position.x + dr.size.x * 0.5, dr.position.y + dr.size.y * 0.5 + 4.2, str(d.get("name", "")), 13, dtc, dr.size.x - 8.0, ds or dh)
-	var m0: Rect2 = mode_rect(0)
-	_text_right(m0.position.x - 8.0, m0.position.y + m0.size.y * 0.5 + 12.0 * 0.35, "模式", 12, _a(pal.text_dim, 0.95), true)
-	for i in range(Data.MODES.size()):
-		var m: Dictionary = Data.MODES[i]
-		var mr: Rect2 = mode_rect(i)
-		var mh: bool = _hover_id == ("mode_%d" % i)
-		var ms: bool = str(m.get("key", "")) == mode_key
-		UI.draw_segment(self, mr, ms, mh, pal.accent, 9, _cur_alpha)
-		var mtc: Color = Color(1.0, 1.0, 1.0, 1.0) if ms else (Color(0.95, 0.97, 1.0, 0.96) if mh else UI.a(pal.text, 0.86))
-		_draw_text_fit_center(mr.position.x + mr.size.x * 0.5, mr.position.y + mr.size.y * 0.5 + 4.2, str(m.get("name", "")), 12, mtc, mr.size.x - 8.0, ms or mh)
-	# 选中项描述
-	var diff: Dictionary = Data.DIFFICULTIES[clampi(diff_idx, 0, Data.DIFFICULTIES.size() - 1)]
-	var mdef: Dictionary = Data.MODES[clampi(_mode_index(mode_key), 0, Data.MODES.size() - 1)]
-	var desc: String = "难度：%s   ·   %s：%s" % [str(diff.get("desc", "")), str(mdef.get("name", "")), str(mdef.get("desc", ""))]
-	_draw_text_fit_center(576.0, 356.0, desc, 11, _a(pal.text_dim, 0.92), 680.0)
-
-
-func _draw_menu_highscore(pal: Dictionary) -> void:
-	var map: Dictionary = _current_map()
-	var diff: Dictionary = _current_difficulty()
-	var best: Dictionary = _get_best(str(map.get("id", "")), str(diff.get("key", "normal")), _current_mode())
-	var best_score: int = int(best.get("score", 0))
-	var best_wave: int = int(best.get("wave", 0))
-	var has_record: bool = best_score > 0 or best_wave > 0
-	var text: String = ""
-	if has_record:
-		text = "最高分 %s · 最佳波次 %d" % [_fmt_num(best_score), best_wave]
-	else:
-		text = "暂无记录 · 来创造第一个最高分吧"
-	var tw: float = _text_w(text, 11)
-	var pill_w: float = 48.0 + tw
-	var rect := Rect2(576.0 - pill_w * 0.5, 365.0, pill_w, 26.0)
-	var accent: Color = UI.C.gold if has_record else pal.accent
-	_chip(rect, accent, false, false, has_record, 13)
-	var cy: float = rect.position.y + rect.size.y * 0.5
-	_draw_star(Vector2(rect.position.x + 17.0, cy), 5.2, 2.4, UI.C.gold if has_record else _a(pal.text_dim, 0.55))
-	var tx: float = rect.position.x + 33.0
-	var baseline: float = cy + 11.0 * 0.35
-	if has_record:
-		_text_bold(Vector2(tx, baseline), text, 11, Color(1.0, 0.92, 0.64), 1)
-	else:
-		_text(Vector2(tx, baseline), text, 11, _a(pal.text_dim, 0.92))
 
 
 # ── 暂停遮罩（继续 / 重新开始 / 返回标题）───────────────
@@ -3965,7 +4172,7 @@ func _tutorial_visible_for_state() -> bool:
 		return false
 	var state: String = _tutorial_state()
 	if state == "menu":
-		return tutorial_step == 1
+		return tutorial_step == 1 and not menu_prep_open
 	if state == "ready" or state == "fighting":
 		if bool(_game_get("paused", false)):
 			return false

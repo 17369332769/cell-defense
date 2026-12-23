@@ -93,6 +93,9 @@ func _boss_alive() -> bool:
 func _codex_open() -> bool:
 	return ui != null and ui.has_method("is_codex_open") and bool(ui.is_codex_open())
 
+func _menu_prep_open() -> bool:
+	return ui != null and ui.has_method("is_menu_prep_open") and bool(ui.is_menu_prep_open())
+
 func _process(delta: float) -> void:
 	if _showcase_open():
 		if audio.has_method("set_boss_intensity"):
@@ -125,6 +128,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif event.button_index == MOUSE_BUTTON_RIGHT:
 			if _codex_open() and ui.has_method("close_codex"):
 				ui.close_codex()
+			elif _menu_prep_open() and ui.has_method("close_menu_prep"):
+				ui.close_menu_prep()
 			elif not ui.selected_tower.is_empty():
 				ui.selected_tower = {}
 
@@ -156,6 +161,10 @@ func _handle_key(keycode: int) -> void:
 	if _codex_open():
 		if (keycode == KEY_ESCAPE or keycode == KEY_H) and ui.has_method("close_codex"):
 			ui.close_codex()
+		return
+	# v15：备战配置弹窗打开时，交给 ui.handle_prep_key 处理（Esc 关闭 / 左右切图 / 回车出击）
+	if _menu_prep_open() and ui.has_method("handle_prep_key"):
+		ui.handle_prep_key(keycode)
 		return
 	match keycode:
 		KEY_G:
