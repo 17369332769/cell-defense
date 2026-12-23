@@ -12,6 +12,8 @@ signal mute_requested
 ## v7：暂停页分轨音量滑条；main.gd 分别接到 audio.set_music_volume / set_sfx_volume。
 signal music_volume_changed(value: float)
 signal sfx_volume_changed(value: float)
+## v14c：标题页「演武场」入口点击时发出；main.gd 接到 showcase.open()（UI 不直接依赖 showcase.gd）。
+signal showcase_requested
 
 # ── 布局常量（绘制与点击命中共用同一套，避免错位）──────
 const CARD_SIZE := Vector2(168, 72)
@@ -332,6 +334,11 @@ func handle_click(pos: Vector2) -> bool:
 				_flash_press("mode_%d" % i)
 				_sfx("select")
 				return true
+		if showcase_button_rect().has_point(pos):
+			_flash_press("showcase_btn")
+			_sfx("select")
+			showcase_requested.emit()
+			return true
 		if codex_button_rect().has_point(pos):
 			_flash_press("codex_btn")
 			open_codex()
@@ -605,6 +612,13 @@ func toggle_codex() -> void:
 		close_codex()
 	else:
 		open_codex()
+
+
+## v14c：演武场入口按钮 —— 仅标题页显示，紧靠免疫手册按钮左侧 12px（不改动 codex_button_rect）
+func showcase_button_rect() -> Rect2:
+	if game != null and str(game.state) == "menu":
+		return Rect2(848, 18, 136, 34)
+	return Rect2()
 
 
 ## 手册入口按钮：标题页右上角；暂停时在暂停面板顶部右上角（不遮标题/按钮）
@@ -1094,6 +1108,8 @@ func hover_at(pos: Vector2) -> String:
 		for i in range(Data.MODES.size()):
 			if mode_rect(i).has_point(pos):
 				return "mode_%d" % i
+		if showcase_button_rect().has_point(pos):
+			return "showcase_btn"
 		if codex_button_rect().has_point(pos):
 			return "codex_btn"
 		return "start" if MENU_START_RECT.has_point(pos) else ""
@@ -3618,8 +3634,35 @@ func _draw_menu() -> void:
 	# v11：底部提示合并为 1 行短提示（删掉玩法长段落与底部胶囊）
 	var hint_col: Color = UI.a(pal.text_dim, 0.92)
 	_draw_text_fit_center(cx, 504, MENU_HOTKEY_HINT, 12, hint_col, 760.0)
-	# v7：右上角免疫手册入口
+	# v7/v14c：右上角入口 —— 演武场（左）+ 免疫手册（右）
+	_draw_showcase_button(showcase_button_rect())
 	_draw_codex_button(codex_button_rect())
+
+
+## v14c：演武场入口按钮（星形图标 + 名称 + [G] 角标；青/紫荧光点缀，风格同免疫手册按钮）
+func _draw_showcase_button(rect: Rect2) -> void:
+	if rect.size.x <= 0.0:
+		return
+	var hovered: bool = _hover_id == "showcase_btn"
+	var state: String = _btn_state("showcase_btn", hovered)
+	var acc: Color = Color(0.72, 0.55, 1.0, 1.0)
+	var cyan: Color = UI.C.cyan
+	var vr: Rect2 = rect
+	if state == "pressed":
+		vr.position.y += UI.PRESS_SINK
+	_chip(vr, acc, false, hovered, hovered, 10)
+	# 青/紫荧光点缀：左上角一丝青色微光
+	draw_circle(Vector2(vr.position.x + 14.0, vr.position.y + 6.0), 1.6, _a(cyan, 0.85 if hovered else 0.55))
+	var cy: float = vr.position.y + vr.size.y * 0.5
+	var icol: Color = Color(0.97, 0.99, 1.0, 0.98) if not hovered else Color(1, 1, 1, 1)
+	UI.draw_icon(self, "star", Vector2(vr.position.x + 17.0, cy), 13.0, UI.a(acc.lerp(cyan, 0.35).lerp(Color(1, 1, 1, 1), 0.25), 0.98))
+	var hk: String = "[G]"
+	var hkw: float = _text_w(hk, 9)
+	var show_hk: bool = vr.size.x > 28.0 + _text_w("演武场", 11) + hkw + 18.0
+	var label_w: float = vr.size.x - 28.0 - 8.0 - ((hkw + 6.0) if show_hk else 0.0)
+	_draw_text_fit(Vector2(vr.position.x + 28.0, cy + 11.0 * 0.36), "演武场", 11, icol, maxf(30.0, label_w), true)
+	if show_hk:
+		_text_right(vr.end.x - 8.0, cy + 3.0, hk, 9, UI.a(cyan.lerp(acc, 0.45), 0.92), true)
 
 
 ## v7：免疫手册入口按钮（书本图标 + 名称 + [H] 角标）

@@ -82,8 +82,9 @@
 | `scripts/renderer.gd` | 战场渲染：`_draw()` 程序化绘制 + 地图背景纹理接入（回退程序化）+ 特效粒子系统；v9 悬停预览 3D 幽灵与 24 套分支进化模型渲染 |
 | `scripts/ui.gd` | 界面层：玻璃顶栏 HUD、6 卡建造栏、标题页选图/难度/模式、分支面板、波次预告/Boss 警告、暂停/结算/新手引导与点击分发（v5 方向 A 显微荧光）；v9 详情面板进化头像与波次预告迷你 3D 敌人头像 |
 | `scripts/audio.gd` | 音频：用 `AudioStreamWAV.load_from_file` 加载 `audio/*.wav`，播放器池 + 节流 + 循环音乐 + 静音 |
+| `scripts/showcase.gd` | 特效演武场（标题页「演武场 [G]」）：懒初始化真实 `Game + Renderer`，免对局逐个实时观看 30 塔形态、9 病原体、4 档首领与 6 种变异特效（支持 0.5× 慢动作，关闭零开销） |
 | `audio/` | 由 `tests/gen_audio.py` 生成的 WAV（音效 + 音乐，v7 起 35 音效 + 常规/Boss 双轨音乐，共 37 个） |
-| `tests/` | 无头测试（`test_game.gd` / `test_ui.gd` / `test_renderer.gd` / `test_audio.gd`）与音频生成脚本 |
+| `tests/` | 无头测试（`test_game.gd` / `test_ui.gd` / `test_renderer.gd` / `test_audio.gd` / `test_showcase.gd`）与音频生成脚本 |
 | `release.sh` | 一键发布：4 套无头测试 → 导入 → 导出 Web → 同步服务目录（保留 `ngrok.yml`）→ 健康检查；`--no-sync` 供 CI 用 |
 | `.github/workflows/ci.yml` | GitHub Actions（Ubuntu + Godot 4.8-stable）：无头测试 + Web 导出 + 上传 `build/` artifact |
 | `fonts/NotoSansSC.otf` | 内置中文字体（Noto Sans SC），许可见 `fonts/OFL.txt`（SIL Open Font License 1.1） |

@@ -415,8 +415,9 @@ func _run() -> void:
 	await _test_v10_layout_no_overflow()
 	await _test_v11_declutter()
 	await _test_v14b_boss_variants()
+	await _test_v14c_showcase_button()
 
-	print("=== test_ui v14b 结束：PASS=%d FAIL=%d ===" % [_pass_count, _fail_count])
+	print("=== test_ui v14c 结束：PASS=%d FAIL=%d ===" % [_pass_count, _fail_count])
 	root.remove_child(_ui)
 	_ui.queue_free()
 	if FileAccess.file_exists(tut_path):
@@ -4840,4 +4841,107 @@ func _test_v14b_boss_variants() -> void:
 	_ui._boss_warn_t = 0.0
 	_ui._boss_warn_variant = ""
 	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(2)
+
+
+func _test_v14c_showcase_button() -> void:
+	print("-- v14c：标题页「演武场 [G]」入口按钮 --")
+	_ui.tutorial_done = true
+	_ui.tutorial_active = false
+	_ui.tutorial_step = 0
+	_ui.fake_mouse = Vector2(-1, -1)
+	_ui.codex_open = false
+	_ui._press_id = ""
+	_ui._press_t = 0.0
+	_check(_ui.has_signal("showcase_requested"), "v14c: 新增 showcase_requested 信号")
+	var ui_sig = UIScript.new()
+	_check(ui_sig.has_signal("showcase_requested"), "v14c: 脚本级声明 showcase_requested 信号")
+	ui_sig.free()
+	_eq(_ui.MENU_HOTKEY_HINT, "左键放塔 · 1-6 选塔 · 空格 召唤 · F 倍速 · P 暂停 · H 免疫手册", "v14c: MENU_HOTKEY_HINT 原文保持不变")
+
+	# 非 menu 状态：返回空矩形
+	_mock.state = "ready"
+	_mock.paused = false
+	await _wait_frames(2)
+	_eq(_ui.showcase_button_rect(), Rect2(), "v14c: ready 状态 showcase_button_rect 为空")
+	_check(_ui.hover_at(Vector2(916, 35)) != "showcase_btn", "v14c: ready 状态原按钮位置不返回 showcase_btn")
+	_mock.state = "fighting"
+	_eq(_ui.showcase_button_rect(), Rect2(), "v14c: fighting 状态 showcase_button_rect 为空")
+	_mock.state = "won"
+	_eq(_ui.showcase_button_rect(), Rect2(), "v14c: won 状态 showcase_button_rect 为空")
+	_mock.state = "ready"
+	_mock.paused = true
+	_eq(_ui.showcase_button_rect(), Rect2(), "v14c: paused 状态 showcase_button_rect 为空")
+	_mock.paused = false
+	var ui_null = UIScript.new()
+	_eq(ui_null.showcase_button_rect(), Rect2(), "v14c: game==null 时 showcase_button_rect 为空")
+	ui_null.free()
+
+	# menu 状态：几何 / 悬停 / 点击 / 信号 / 渲染
+	_mock.state = "menu"
+	_mock.paused = false
+	_mock.towers.clear()
+	_ui.selected_tower = {}
+	_ui.codex_open = false
+	_ui._press_id = ""
+	_ui._press_t = 0.0
+	_mock.sfx.clear()
+	_mock.calls.clear()
+	await _wait_frames(2)
+	var srect: Rect2 = _ui.showcase_button_rect()
+	var crect: Rect2 = _ui.codex_button_rect()
+	_eq(srect, Rect2(848, 18, 136, 34), "v14c: menu 状态 showcase_button_rect == (848,18,136,34)")
+	_eq(crect, Rect2(996, 18, 136, 34), "v14c: codex_button_rect 坐标不变 (996,18,136,34)")
+	_check(not srect.intersects(crect), "v14c: 演武场按钮与免疫手册按钮不重叠")
+	_eq(crect.position.x - srect.end.x, 12.0, "v14c: 演武场按钮紧靠手册按钮左侧 12px")
+	_check(srect.position.x >= 0.0 and srect.end.x <= 1152.0 and srect.position.y >= 0.0, "v14c: 演武场按钮在屏幕内")
+	_check(not srect.intersects(_ui.menu_start_rect()), "v14c: 演武场按钮不与开始按钮重叠")
+	for mi in range(Data.MAPS.size()):
+		_check(not srect.intersects(_ui.map_card_rect(mi)), "v14c: 演武场按钮不与地图卡 %d 重叠" % mi)
+	_eq(_ui.hover_at(srect.get_center()), "showcase_btn", "v14c: hover_at(演武场按钮) == showcase_btn")
+	_eq(_ui.hover_at(crect.get_center()), "codex_btn", "v14c: hover_at(手册按钮) 仍为 codex_btn")
+	_eq(_ui.hover_at(Vector2(srect.position.x - 4.0, srect.get_center().y)), "", "v14c: 按钮左侧间隙 hover 为空")
+
+	var show_events: Array = []
+	var cb_show := func() -> void: show_events.append(1)
+	_ui.showcase_requested.connect(cb_show)
+	_mock.sfx.clear()
+	_mock.calls.clear()
+	_check(_ui.handle_click(srect.get_center()), "v14c: 点击演武场按钮返回 true")
+	_eq(show_events.size(), 1, "v14c: 点击演武场发出 showcase_requested 信号")
+	_eq(_mock.sfx, ["select"], "v14c: 点击演武场发 select 音效")
+	_eq(_ui._press_id, "showcase_btn", "v14c: 点击触发按下反馈 showcase_btn")
+	_eq(_mock.state, "menu", "v14c: 点击演武场保持标题页状态")
+	_eq(_mock.calls.size(), 0, "v14c: 点击演武场不调用 game 方法")
+	# 再次点击仍触发
+	_check(_ui.handle_click(srect.get_center()), "v14c: 再次点击演武场返回 true")
+	_eq(show_events.size(), 2, "v14c: 再次点击再次发信号")
+	# 点手册按钮不会误发演武场信号
+	_check(_ui.handle_click(crect.get_center()), "v14c: 点击手册按钮返回 true")
+	_eq(show_events.size(), 2, "v14c: 点手册按钮不触发 showcase_requested")
+	_eq(_ui.is_codex_open(), true, "v14c: 手册按钮仍正常打开手册")
+	_ui.close_codex()
+	_ui.showcase_requested.disconnect(cb_show)
+
+	# 悬停多帧渲染（含按下态与普通态）无报错
+	_ui._press_id = ""
+	_ui._press_t = 0.0
+	_ui.fake_mouse = srect.get_center()
+	await _wait_frames(3)
+	_eq(_ui._hover_id, "showcase_btn", "v14c: _process 后 _hover_id == showcase_btn")
+	_check(_ui._cursor_pointing, "v14c: 悬停演武场按钮时鼠标指针为手型")
+	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(2)
+	_eq(_ui._hover_id, "", "v14c: 离开按钮后悬停清空")
+	# 菜单非悬停渲染
+	await _wait_frames(2)
+
+	# 恢复初始态
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.sfx.clear()
+	_mock.calls.clear()
+	_ui.fake_mouse = Vector2(-1, -1)
+	_ui._press_id = ""
+	_ui._press_t = 0.0
 	await _wait_frames(2)
