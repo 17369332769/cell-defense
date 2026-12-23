@@ -1,5 +1,7 @@
 # 《细胞阵地》代码架构说明（ARCHITECTURE）
 
+> **文档导航**：项目介绍见 [`README.md`](README.md) · 本文为工程分层与模块地图 · 跨层事件/存档/素材契约见 [`docs/CONTRACTS.md`](docs/CONTRACTS.md) · 版本历史见 [`CHANGELOG.md`](CHANGELOG.md)。
+
 本工程采用**严格单向分层 + 门面组合（Facade）**的模块化架构，确保在持续扩充地图、防御塔、病原体、主动技能或新模式时，各层职责清晰、单个文件体积可控、多人 / 多 Agent 可零冲突并行开发。
 
 ---
@@ -38,7 +40,7 @@ main.gd（场景入口 / 帧驱动 / 键鼠分发）
 - `scripts/data/waves.gd`：20 波编排、无尽模式缩放与变异分配规则
 
 ### 2.2 玩法核心层：`scripts/game.gd` + `scripts/core/`
-`scripts/game.gd`（~700 行）持有全局对局状态与 `game_event` 信号，核心逻辑委托给 4 个无渲染 `RefCounted` 子模块：
+`scripts/game.gd`（~700 行）持有全局对局状态与 `event` / `sfx` 信号，核心逻辑委托给 4 个无渲染 `RefCounted` 子模块：
 - `scripts/core/pathfinding.gd`：八向流场 Dijkstra、路线追踪、可达性检查、放塔/拆塔预览指标与路线（**唯一寻路真相**）
 - `scripts/core/combat.gd`：光环缓存、索敌优先级、开火分派、护盾/处决/DoT/伤害结算、MVP 塔统计
 - `scripts/core/wave_director.gd`：敌人沿流场移动、刷怪队列、分裂召唤、Boss 变体技能、呼波/无尽衔接、波次日志与结算
