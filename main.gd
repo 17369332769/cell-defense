@@ -60,7 +60,7 @@ func _codex_open() -> bool:
 	return ui != null and ui.has_method("is_codex_open") and bool(ui.is_codex_open())
 
 func _process(delta: float) -> void:
-	game.update(delta)
+	game.update(minf(delta, 0.05))
 	_sync_audio_to_ui()
 	# v7：Boss 战高压音乐联动
 	if audio.has_method("set_boss_intensity"):
