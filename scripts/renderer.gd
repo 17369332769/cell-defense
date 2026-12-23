@@ -1418,12 +1418,32 @@ func on_event(kind: String, data: Dictionary) -> void:
 				ec = dp
 			_alarm_t = 0.95
 			_add_shake(SHAKE_BOSS_SPAWN_AMP, SHAKE_BOSS_SPAWN_DUR)
-			_add_ring(ec, 10.0, 50.0, Color(1.0, 0.28, 0.32), 0.55, 5.5, "ring")
-			_add_ring(ec, 8.0, 74.0, Color(1.0, 0.52, 0.40), 0.75, 3.6, "ring")
-			_add_ring(ec, 6.0, 98.0, Color(1.0, 0.82, 0.42), 0.95, 2.6, "ring")
-			_add_ring(ec, 4.0, 40.0, Color(1.0, 0.84, 0.55), 0.36, 3.2, "fill")
-			_spawn_burst(ec, Color(1.0, 0.36, 0.28), 22, 70.0, 240.0, 2.0, 4.6, 0.35, 0.75, true, 50.0, 1.8)
-			_spawn_burst(ec, Color(1.0, 0.84, 0.42), 14, 40.0, 170.0, 1.8, 3.4, 0.40, 0.85, false, 30.0, 1.6)
+			# v14b：按 Boss 变体着色（无变体/未知 key 保持原红金配色）
+			var sp_col := Color(1.0, 0.28, 0.32)
+			var sp_mid := Color(1.0, 0.52, 0.40)
+			var sp_hi := Color(1.0, 0.82, 0.42)
+			var sp_fill := Color(1.0, 0.84, 0.55)
+			var sp_p1 := Color(1.0, 0.36, 0.28)
+			var sp_p2 := Color(1.0, 0.84, 0.42)
+			var svk: String = str(data.get("variant", ""))
+			var svd: Dictionary = Data.boss_variant_def(svk) if svk != "" else {}
+			if not svd.is_empty():
+				var svc = svd.get("color", sp_col)
+				if svc is Color:
+					sp_col = svc
+					sp_mid = svc.lerp(Color(1.0, 1.0, 1.0), 0.28)
+					sp_p1 = svc
+				var sva = svd.get("accent", sp_hi)
+				if sva is Color:
+					sp_hi = sva
+					sp_fill = sva.lerp(Color(1.0, 1.0, 1.0), 0.35)
+					sp_p2 = sva
+			_add_ring(ec, 10.0, 50.0, sp_col, 0.55, 5.5, "ring")
+			_add_ring(ec, 8.0, 74.0, sp_mid, 0.75, 3.6, "ring")
+			_add_ring(ec, 6.0, 98.0, sp_hi, 0.95, 2.6, "ring")
+			_add_ring(ec, 4.0, 40.0, sp_fill, 0.36, 3.2, "fill")
+			_spawn_burst(ec, sp_p1, 22, 70.0, 240.0, 2.0, 4.6, 0.35, 0.75, true, 50.0, 1.8)
+			_spawn_burst(ec, sp_p2, 14, 40.0, 170.0, 1.8, 3.4, 0.40, 0.85, false, 30.0, 1.6)
 		"wave_clear":
 			_pulse_t = 0.45
 			_pulse_col = Color(0.45, 0.95, 0.72)
@@ -1721,17 +1741,31 @@ func _event_kill(data: Dictionary) -> void:
 	var is_boss: bool = kind_name == "boss" or bool(def.get("is_boss", false))
 	var rad: float = float(def.get("radius", 12.0))
 	if is_boss:
-		# 首领击破：大型多环爆炸 + 晶体碎片 + 火屑 + 强震屏 + 大字
+		# 首领击破：大型多环爆炸 + 晶体碎片 + 火屑 + 强震屏 + 大字（v14b：支持变体配色与名称）
 		_add_shake(SHAKE_BOSS_KILL_AMP, SHAKE_BOSS_KILL_DUR)
-		_add_ring(pos, 10.0, 64.0, col, 0.50, 6.0, "ring")
-		_add_ring(pos, 14.0, 104.0, col, 0.68, 5.0, "ring")
-		_add_ring(pos, 8.0, 84.0, accent, 0.52, 3.6, "ring")
-		_add_ring(pos, 6.0, 56.0, Color(1.0, 0.92, 0.65), 0.36, 4.0, "fill")
-		_spawn_burst(pos, col, 16, 70.0, 260.0, 2.0, 5.0, 0.45, 1.0, true, 40.0, 1.8)
-		_spawn_burst(pos, accent, 18, 60.0, 230.0, 2.0, 4.4, 0.50, 1.10, false, 30.0, 1.6, "shard")
-		_spawn_burst(pos, Color(1.0, 0.70, 0.34), 14, 40.0, 180.0, 1.6, 3.4, 0.35, 0.75, false, -30.0, 1.4, "dust")
+		var kcol: Color = col
+		var kacc: Color = accent
+		var kvname: String = ""
+		var kvkey: String = str(data.get("variant", ""))
+		var kvdef: Dictionary = Data.boss_variant_def(kvkey) if kvkey != "" else {}
+		if not kvdef.is_empty():
+			var kvc = kvdef.get("color", kcol)
+			var kva = kvdef.get("accent", kacc)
+			if kvc is Color:
+				kcol = kvc
+			if kva is Color:
+				kacc = kva
+			kvname = str(kvdef.get("name", ""))
+		_add_ring(pos, 10.0, 64.0, kcol, 0.50, 6.0, "ring")
+		_add_ring(pos, 14.0, 104.0, kcol, 0.68, 5.0, "ring")
+		_add_ring(pos, 8.0, 84.0, kacc, 0.52, 3.6, "ring")
+		_add_ring(pos, 6.0, 56.0, kacc.lerp(Color(1.0, 0.92, 0.65), 0.5), 0.36, 4.0, "fill")
+		_spawn_burst(pos, kcol, 16, 70.0, 260.0, 2.0, 5.0, 0.45, 1.0, true, 40.0, 1.8)
+		_spawn_burst(pos, kacc, 18, 60.0, 230.0, 2.0, 4.4, 0.50, 1.10, false, 30.0, 1.6, "shard")
+		_spawn_burst(pos, kacc.lerp(Color(1.0, 0.70, 0.34), 0.5), 14, 40.0, 180.0, 1.6, 3.4, 0.35, 0.75, false, -30.0, 1.4, "dust")
 		_spawn_burst(pos, Color(1.0, 0.95, 0.80), 10, 50.0, 190.0, 1.8, 3.4, 0.25, 0.55, true, 0.0, 2.0)
-		_add_floater(pos + Vector2(0.0, -26.0), "首领击破  +%d 金" % reward, PALETTE.gold, 24, 1.5, -30.0, 0.0)
+		var ktxt: String = ("%s 击破  +%d 金" % [kvname, reward]) if kvname != "" else ("首领击破  +%d 金" % reward)
+		_add_floater(pos + Vector2(0.0, -26.0), ktxt, PALETTE.gold, 24, 1.5, -30.0, 0.0)
 		return
 
 	match kind_name:
@@ -1807,9 +1841,20 @@ func _event_boss_skill(data: Dictionary) -> void:
 	var pos: Vector2 = data.get("pos", Vector2.ZERO)
 	if pos == Vector2.ZERO:
 		pos = _exit_center(_get_map())
-	# v6：Boss 技能全屏级荧光脉冲波环（品红 + 金，低透明度扩散到 ~520px，不遮挡战场）
-	_add_ring(pos, 18.0, BOSS_PULSE_RADIUS, BOSS_PULSE_MAGENTA, 0.72, 6.0, "pulse")
-	_add_ring(pos, 10.0, BOSS_PULSE_RADIUS - 90.0, BOSS_PULSE_GOLD, 0.58, 4.2, "pulse")
+	# v14b：通用全屏荧光脉冲突显变体主色（无变体时保持品红 + 金）
+	var bvkey: String = str(data.get("variant", ""))
+	var bvdef: Dictionary = Data.boss_variant_def(bvkey) if bvkey != "" else {}
+	var pulse_c1: Color = BOSS_PULSE_MAGENTA
+	var pulse_c2: Color = BOSS_PULSE_GOLD
+	if not bvdef.is_empty():
+		var pv1 = bvdef.get("color", pulse_c1)
+		var pv2 = bvdef.get("accent", pulse_c2)
+		if pv1 is Color:
+			pulse_c1 = pv1
+		if pv2 is Color:
+			pulse_c2 = pv2
+	_add_ring(pos, 18.0, BOSS_PULSE_RADIUS, pulse_c1, 0.72, 6.0, "pulse")
+	_add_ring(pos, 10.0, BOSS_PULSE_RADIUS - 90.0, pulse_c2, 0.58, 4.2, "pulse")
 	match skill:
 		"summon":
 			# 打召唤：全屏轻压暗 + 落点前摇预警圈（0.65 秒）+ 能量聚拢
@@ -1836,6 +1881,37 @@ func _event_boss_skill(data: Dictionary) -> void:
 			_alarm_t = maxf(_alarm_t, 0.65)
 			_spawn_burst(pos, ecol, 18, 60.0, 240.0, 2.0, 4.6, 0.30, 0.68, true, 40.0, 1.8)
 			_spawn_burst(pos, Color(1.0, 0.62, 0.30), 9, 30.0, 140.0, 1.6, 3.2, 0.30, 0.62, false, 20.0, 1.8, "shard")
+		"shield_pulse":
+			# v14b：重盾 Boss 护盾再生——冰青 + 变体 accent 双层聚能扩盾波环 + 12 颗环状星尘
+			var sh_c := Color(0.56, 0.92, 1.0)
+			var sh_a := Color(0.86, 0.99, 1.0)
+			if not bvdef.is_empty():
+				var sva2 = bvdef.get("accent", sh_a)
+				if sva2 is Color:
+					sh_a = sva2
+			_add_ring(pos, 12.0, 88.0, sh_c, 0.56, 5.5, "shield")
+			_add_ring(pos, 8.0, 66.0, sh_a, 0.48, 3.6, "ring")
+			_add_ring(pos, 6.0, 46.0, sh_a.lerp(Color(1.0, 1.0, 1.0), 0.4), 0.34, 2.6, "fill")
+			_spawn_ring_particles(pos, Color(0.62, 0.95, 1.0), 12, 14.0, 80.0, 180.0, 2.0, 3.4, 0.30, 0.55, "shard")
+			_add_shake(3.0, 0.16)
+			_add_floater(pos + Vector2(0.0, -34.0), "护盾再生!", sh_a, 20, 0.95, -34.0, 0.0)
+		"death_burst":
+			# v14b：增殖母体击破裂解——翠毒绿孢子爆裂双环 + 14 颗 dust/glob 荧光毒雾
+			var dg_c := Color(0.30, 0.90, 0.56)
+			var dg_a := Color(0.78, 1.0, 0.40)
+			if not bvdef.is_empty():
+				var dvc = bvdef.get("color", dg_c)
+				var dva = bvdef.get("accent", dg_a)
+				if dvc is Color:
+					dg_c = dvc
+				if dva is Color:
+					dg_a = dva
+			_add_ring(pos, 12.0, 78.0, dg_c, 0.55, 5.5, "split")
+			_add_ring(pos, 8.0, 62.0, dg_a, 0.50, 4.0, "toxin")
+			_spawn_burst(pos, dg_c, 8, 30.0, 130.0, 2.4, 4.4, 0.35, 0.75, false, -20.0, 1.4, "dust")
+			_spawn_burst(pos, dg_a, 6, 35.0, 140.0, 2.2, 3.8, 0.30, 0.60, false, 90.0, 1.8, "glob")
+			_add_shake(3.4, 0.18)
+			_add_floater(pos + Vector2(0.0, -34.0), "母体裂解!", dg_a, 20, 0.95, -34.0, 0.0)
 		_:
 			pass
 
@@ -4436,6 +4512,26 @@ func _enemy_stage_data(e: Dictionary) -> Dictionary:
 	if not (accent is Color):
 		accent = Color(1.0, 0.85, 0.85)
 	var is_boss: bool = bool(def.get("is_boss", false))
+	# v14b：Boss 变体（4 档），缺失/未知 key 安全回退默认 Boss 外观
+	var vkey: String = ""
+	var vname: String = "超级细菌"
+	var vtint := Color.WHITE
+	if is_boss:
+		vkey = str(e.get("boss_variant", ""))
+		var vdef: Dictionary = Data.boss_variant_def(vkey) if vkey != "" else {}
+		if not vdef.is_empty():
+			var vc = vdef.get("color", col)
+			if vc is Color:
+				col = vc
+			var va = vdef.get("accent", accent)
+			if va is Color:
+				accent = va
+			vname = str(vdef.get("name", "超级细菌"))
+			var vt = vdef.get("tint", Color.WHITE)
+			if vt is Color:
+				vtint = vt
+		else:
+			vkey = ""
 	var fa: float = clampf(flash / 0.10, 0.0, 1.0)
 	if fa > 0.0:
 		col = col.lerp(Color(1.0, 1.0, 1.0), 0.45 * fa)
@@ -4452,8 +4548,14 @@ func _enemy_stage_data(e: Dictionary) -> Dictionary:
 		"vuln_t": vuln_t, "poison_t": poison_t, "enraged": enraged, "burn_t": burn_t,
 		"flying": flying, "appear": appear, "alpha": alpha, "col": col, "accent": accent,
 		"is_boss": is_boss, "fa": fa, "draw_pos": draw_pos,
+		"boss_variant": vkey, "boss_name": vname, "boss_tint": vtint,
 		"mkey": str(e.get("mutation", "")), "frenzy_on": bool(e.get("frenzy", false)),
 	}
+
+
+# v14b：兼容命名别名（外部按 _enemy_derive 调用时等价于 _enemy_stage_data）
+func _enemy_derive(e: Dictionary) -> Dictionary:
+	return _enemy_stage_data(e)
 
 
 # v12b 批量阶段 1：地面椭圆投影 + 底层荧光外晕（全部写入图集合批）
@@ -4507,6 +4609,10 @@ func _draw_enemy_sprite_tex(d: Dictionary, etex: Texture2D, fn: int, fw: float, 
 	if fa > 0.0:
 		var ob: float = 1.0 + 1.3 * fa
 		ecol_mod = Color(ob, ob, ob, alpha)
+	if is_boss:
+		# v14b：同张 boss_sheet 通过 modulate 乘变体 tint，4 档 Boss 呈现迥异色彩质感（0 额外 DC）
+		var bt: Color = d.get("boss_tint", Color.WHITE)
+		ecol_mod = Color(ecol_mod.r * bt.r, ecol_mod.g * bt.g, ecol_mod.b * bt.b, ecol_mod.a)
 	if erot == 0.0:
 		var wsize: float = esize * appear
 		var dest := Rect2(draw_pos.x - wsize * 0.5, draw_pos.y - wsize * 0.5, wsize, wsize)
@@ -4630,6 +4736,61 @@ func _draw_enemy_top(d: Dictionary) -> void:
 			_batch_line(bpt, tpt, 4.4, Color(1.0, 0.46, 0.15, 0.80 * bna))
 			_batch_disc(bpt.lerp(tpt, 0.55), 2.4, Color(1.0, 0.86, 0.38, 0.94 * bna))
 			_batch_disc(tpt, 1.7, Color(1.0, 0.90, 0.52, 0.88 * bna))
+	# v14b：4 档 Boss 专属身份光环（全部在当前批次内合批，0 新增 DC）
+	var bvar: String = str(d.get("boss_variant", ""))
+	if is_boss and bvar != "":
+		var bcol_b: Color = d["col"]
+		var bacc_b: Color = d["accent"]
+		match bvar:
+			"aegis":
+				# 重盾：旋转冰青双盾弧 + 2 枚冰青六角盾节点
+				_batch_arc_tile(draw_pos, ar * 1.36, t * 0.85, ATLAS_UV_ARC_DUAL, Color(0.56, 0.92, 1.0, 0.62 * alpha))
+				_batch_arc_tile(draw_pos, ar * 1.46, -t * 0.65 + PI * 0.5, ATLAS_UV_ARC_DUAL, Color(0.34, 0.74, 1.0, 0.46 * alpha))
+				var n0: float = t * 1.1
+				for q in range(2):
+					var na: float = n0 + float(q) * PI
+					var np: Vector2 = draw_pos + Vector2(cos(na), sin(na)) * (ar * 1.36)
+					_batch_disc(np, 6.8, Color(0.56, 0.92, 1.0, 0.26 * alpha))
+					_batch_disc(np, 4.0, Color(0.72, 0.97, 1.0, 0.85 * alpha))
+					_batch_diamond(np, Vector2(cos(na + PI * 0.5), sin(na + PI * 0.5)), 5.2, 2.2, Color(0.90, 0.99, 1.0, 0.85 * alpha))
+			"brood":
+				# 增殖母体：4 颗公转翠绿-黄绿荧光孢子卫星（外晕 + 亮核，呼吸搏动）
+				var bpulse: float = 0.5 + 0.5 * sin(t * 3.4)
+				for q in range(4):
+					var sa_b: float = t * 1.25 + float(q) * TAU / 4.0
+					var sr_b: float = ar * (1.28 + 0.10 * bpulse) + 2.0 * sin(t * 4.2 + float(q) * 1.3)
+					var sp_b: Vector2 = draw_pos + Vector2(cos(sa_b), sin(sa_b)) * sr_b
+					var srad: float = 4.6 + 1.2 * bpulse
+					_batch_disc(sp_b, srad * 1.7, Color(bcol_b.r, bcol_b.g, bcol_b.b, 0.26 * alpha))
+					_batch_disc(sp_b, srad, Color(bacc_b.r, bacc_b.g, bacc_b.b, 0.88 * alpha))
+					_batch_disc(sp_b, srad * 0.42, Color(1.0, 1.0, 0.88, 0.90 * alpha))
+			"sky_lord":
+				# 空袭噬菌王：左右对称电紫 + 冰蓝能量光翼（3 翼刺/侧，随 _time 微幅扇动）
+				var flap: float = sin(t * 4.2) * 0.22
+				for side_i in range(2):
+					var sgn: float = -1.0 if side_i == 0 else 1.0
+					var wbase: Vector2 = draw_pos + Vector2(sgn * ar * 0.92, -ar * 0.06)
+					for j in range(3):
+						var spread: float = (-0.58 + 0.46 * float(j)) + flap * (0.55 + 0.35 * float(j))
+						var wdir := Vector2(sgn * cos(spread), sin(spread))
+						var wlen: float = ar * (1.05 + 0.28 * float(j)) + 4.0 * sin(t * 5.0 + float(j) * 1.2)
+						_batch_diamond(wbase + wdir * (wlen * 0.52), wdir, wlen * 0.56, 3.4, Color(0.70, 0.46, 1.0, 0.52 * alpha))
+						_batch_diamond(wbase + wdir * (wlen * 0.48), wdir, wlen * 0.40, 1.9, Color(bacc_b.r, bacc_b.g, bacc_b.b, 0.85 * alpha))
+						_batch_line(wbase + wdir * (wlen * 0.18), wbase + wdir * wlen, 1.6, Color(0.90, 0.82, 1.0, 0.70 * alpha))
+						_batch_disc(wbase + wdir * wlen, 2.2, Color(0.84, 0.96, 1.0, 0.85 * alpha))
+			"apex":
+				# 终极耐药体：外圈旋转熔金 + 绯红双重光环 + 4 颗对称熔金星芒点
+				_batch_ring(draw_pos, ar * 1.40, Color(0.96, 0.20, 0.34, 0.50 * alpha), false)
+				_batch_arc_tile(draw_pos, ar * 1.54, t * 0.95, ATLAS_UV_ARC_DUAL, Color(1.0, 0.78, 0.28, 0.72 * alpha))
+				_batch_arc_tile(draw_pos, ar * 1.54, -t * 1.15 + PI * 0.5, ATLAS_UV_ARC_DUAL, Color(0.98, 0.24, 0.36, 0.62 * alpha))
+				var st_rot: float = t * 0.7
+				for q in range(4):
+					var st_a: float = st_rot + float(q) * PI * 0.5
+					var st_dv := Vector2(cos(st_a), sin(st_a))
+					var st_p: Vector2 = draw_pos + st_dv * (ar * 1.62)
+					_batch_disc(st_p, 5.6, Color(1.0, 0.76, 0.26, 0.30 * alpha))
+					_batch_diamond(st_p, st_dv, 6.8, 2.2, Color(1.0, 0.86, 0.42, 0.92 * alpha))
+					_batch_disc(st_p, 1.9, Color(1.0, 0.98, 0.88, 0.92 * alpha))
 	# v4：变异外环双弧（1 Quad）
 	var mkey: String = d["mkey"]
 	if mkey != "" and Data.MUTATIONS.has(mkey):
@@ -4655,12 +4816,18 @@ func _draw_enemy_name(d: Dictionary) -> void:
 	var pos: Vector2 = d["pos"]
 	var radius: float = d["radius"]
 	var alpha: float = d["alpha"]
-	var label: String = "超级细菌"
+	var label: String = str(d.get("boss_name", "超级细菌"))
+	var bvar_n: String = str(d.get("boss_variant", ""))
+	var ncol := Color(1.0, 0.86, 0.52, alpha)
+	if bvar_n != "":
+		var acc_n: Color = d["accent"]
+		ncol = acc_n.lerp(Color(1.0, 1.0, 1.0), 0.45)
+		ncol.a = alpha
 	var fs: int = 13
 	var tw: float = _font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
 	var ty: float = pos.y - radius - 37.0
 	draw_string(_font, Vector2(pos.x - tw * 0.5 + 1.2, ty + 1.4), label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.0, 0.0, 0.0, 0.75 * alpha))
-	draw_string(_font, Vector2(pos.x - tw * 0.5, ty), label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(1.0, 0.86, 0.52, alpha))
+	draw_string(_font, Vector2(pos.x - tw * 0.5, ty), label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, ncol)
 
 
 # v12c：变异徽记（外底圆 + 边框圆环 + 内部符号）全部压入图集批处理；外双弧由 _draw_enemy_top 的 ARC_DUAL 负责

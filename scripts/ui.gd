@@ -65,6 +65,7 @@ var _mouse_pos: Vector2 = Vector2.ZERO
 var _hover_id: String = ""
 var _cursor_pointing: bool = false
 var _boss_warn_t: float = 0.0                    # Boss 警告横幅剩余显示时间（秒）
+var _boss_warn_variant: String = ""              # v14b：当前警告横幅的 Boss 变体 key（"" = 旧版默认超级细菌）
 var _cur_alpha: float = 1.0                      # 面板入场淡入用的当前绘制透明度
 var _panel_flags: Dictionary = {"selected": false, "pause": false, "result": false, "tutorial": false}
 var _panel_anim_t: Dictionary = {"selected": 0.0, "pause": 0.0, "result": 0.0, "tutorial": 0.0}
@@ -266,6 +267,7 @@ func request_restart() -> void:
 	selected_tower = {}
 	selected_build_type = "neutrophil"
 	_boss_warn_t = 0.0
+	_boss_warn_variant = ""
 	codex_open = false
 	result_tab = "waves"
 	_pause_drag = ""
@@ -273,12 +275,19 @@ func request_restart() -> void:
 	game.emit_sfx("click")
 
 
-## main 把 game.event 转发到这里：boss_spawn 触发警告横幅，restart 清掉残留计时，其余安全忽略。
+## main 把 game.event 转发到这里：boss_spawn 触发警告横幅（v14b 记录变体 key），restart 清掉残留状态，其余安全忽略。
 func on_event(kind: String, data: Dictionary) -> void:
 	if kind == "boss_spawn":
 		_boss_warn_t = BOSS_WARN_DURATION
+		_boss_warn_variant = str(data.get("variant", ""))
+		# 兼容旧事件不带 variant：按当前波次推导（仅当 game 存在且波次 > 0）
+		if _boss_warn_variant == "" and game != null:
+			var cur_wave: int = int(_game_get("wave", 0))
+			if cur_wave > 0:
+				_boss_warn_variant = str(Data.boss_variant_for_wave(cur_wave).get("key", ""))
 	elif kind == "restart":
 		_boss_warn_t = 0.0
+		_boss_warn_variant = ""
 		codex_open = false
 		result_tab = "waves"
 		_pause_drag = ""
@@ -331,6 +340,7 @@ func handle_click(pos: Vector2) -> bool:
 			selected_tower = {}
 			selected_build_type = "neutrophil"
 			_boss_warn_t = 0.0
+			_boss_warn_variant = ""
 			codex_open = false
 			result_tab = "waves"
 			_flash_press("start")
@@ -860,6 +870,7 @@ func _back_to_menu() -> void:
 	selected_tower = {}
 	selected_build_type = "neutrophil"
 	_boss_warn_t = 0.0
+	_boss_warn_variant = ""
 	codex_open = false
 	result_tab = "waves"
 	_pause_drag = ""
@@ -897,6 +908,7 @@ func _process(delta: float) -> void:
 	if state != "ready" and state != "fighting":
 		selected_tower = {}
 		_boss_warn_t = 0.0
+		_boss_warn_variant = ""
 	elif not selected_tower.is_empty():
 		# 只认引用身份：被卖掉 / 重开后的旧引用要清掉
 		var alive: bool = false
@@ -1642,11 +1654,17 @@ func _next_wave_preview() -> Dictionary:
 		if bool(Data.ENEMIES.get(kind, {}).get("is_boss", false)) or kind == "boss":
 			has_boss = true
 	var is_final: bool = _current_mode() == "normal" and next_n == Data.TOTAL_WAVES
+	# v14b：首领波按波次取 4 档 Boss 变体（非 Boss 波为空字典）
+	var boss_variant: Dictionary = Data.boss_variant_for_wave(next_n) if has_boss else {}
+	var boss_variant_name: String = str(boss_variant.get("name", "超级细菌"))
 	var warn_text: String = ""
 	if is_final:
-		warn_text = "最终波 · 首领来袭！" if has_boss else "最终波 · 最后一战！"
+		if has_boss:
+			warn_text = "最终波 · 首领「%s」来袭！" % boss_variant_name
+		else:
+			warn_text = "最终波 · 最后一战！"
 	elif has_boss:
-		warn_text = "首领波 · 首领来袭！"
+		warn_text = "首领波 · 「%s」来袭！" % boss_variant_name
 	var mutation_label: String = ""
 	if mkey != "" and not minfo.is_empty():
 		var mname: String = str(minfo.get("name", mkey))
@@ -1666,6 +1684,7 @@ func _next_wave_preview() -> Dictionary:
 		"mutation_label": mutation_label,
 		"counter_text": counter_text,
 		"has_boss": has_boss,
+		"boss_variant": boss_variant,
 		"is_final": is_final,
 		"warning_text": warn_text,
 		"ability_line": _banner_ability_line(kinds),
@@ -3407,6 +3426,8 @@ func _draw_ready_banner() -> void:
 		counts[kind] = int(counts[kind]) + int(g.get("count", 0))
 	if not order.is_empty():
 		var segs: Array = []
+		var raw_bv = pv.get("boss_variant", {})
+		var bv: Dictionary = raw_bv if raw_bv is Dictionary else {}
 		for kind2 in order:
 			var edef: Dictionary = Data.ENEMIES.get(kind2, {})
 			var nm: String = str(edef.get("name", kind2))
@@ -3414,6 +3435,12 @@ func _draw_ready_banner() -> void:
 			var ecol: Color = edef.get("color", pal.text)
 			if is_boss:
 				ecol = pal.danger
+				# v14b：Boss 条目显示变体名并使用变体主色（仍纳入 banner_enemy_layout 自适应）
+				if not bv.is_empty():
+					nm = str(bv.get("name", nm))
+					var bvc = bv.get("color", null)
+					if bvc is Color:
+						ecol = bvc
 			segs.append({"kind": kind2, "text": "%s ×%d" % [nm, int(counts[kind2])], "color": ecol, "boss": is_boss})
 
 		# v9/v10：自适应布局（迷你 3D 头像替代纯色圆点）：正常 / 压缩间距 / 缩小字号；仍超宽则截断加省略号
@@ -3463,31 +3490,49 @@ func _draw_boss_warning() -> void:
 	if env <= 0.0:
 		return
 	var pulse: float = 0.5 + 0.5 * sin(_time * 8.0)
+	# v14b：按 Boss 变体取主题色（缺省回退旧版红/金配色）
+	var bv: Dictionary = Data.boss_variant_def(_boss_warn_variant)
+	var main_col: Color = Color(1.0, 0.22, 0.30, 1.0)
+	var accent_col: Color = Color(1.0, 0.50, 0.50, 1.0)
+	if not bv.is_empty():
+		var raw_main = bv.get("color", null)
+		if raw_main is Color:
+			main_col = raw_main
+		var raw_acc = bv.get("accent", null)
+		if raw_acc is Color:
+			accent_col = raw_acc
+	# 深色底框保持高对比度，仅叠入少量变体主色；边框 / 外发光 / 顶部高亮条融入变体配色
+	var bg_col := Color(0.14 + main_col.r * 0.06, 0.028 + main_col.g * 0.02, 0.058 + main_col.b * 0.03, 0.93 * env)
 	var warn_sb := UI.make_sb(
-		Color(0.20, 0.035, 0.065, 0.92 * env),
-		Color(1.0, 0.38, 0.44, (0.68 + 0.32 * pulse) * env),
+		bg_col,
+		Color(main_col.r, main_col.g, main_col.b, (0.68 + 0.32 * pulse) * env),
 		14, 2,
-		Color(1.0, 0.22, 0.30, (0.28 + 0.24 * pulse) * env),
+		Color(main_col.r, main_col.g, main_col.b, (0.28 + 0.24 * pulse) * env),
 		14 + int(6.0 * pulse), Vector2(0, 4)
 	)
 	draw_style_box(warn_sb, rect)
 	UI.draw_top_highlight(self, rect, 14, 0.55 * env)
-	draw_rect(Rect2(rect.position.x + 26, rect.position.y, rect.size.x - 52, 2), Color(1.0, 0.50, 0.50, (0.45 + 0.40 * pulse) * env))
+	draw_rect(Rect2(rect.position.x + 26, rect.position.y, rect.size.x - 52, 2), Color(accent_col.r, accent_col.g, accent_col.b, (0.45 + 0.40 * pulse) * env))
 
 	var cx: float = rect.position.x + rect.size.x * 0.5
-	var title := "超级细菌来袭！"
-	var title_size: int = 25
-	var tw: float = _text_w(title, title_size)
+	var bname: String = str(bv.get("name", "超级细菌")) if not bv.is_empty() else "超级细菌"
+	var title: String = "%s来袭！" % bname
 	var icon_w: float = 26.0
 	var gap: float = 10.0
+	var fitted_title: Array = _fit_text(title, 25, rect.size.x - icon_w - gap - 44.0)
+	var title_txt: String = str(fitted_title[0])
+	var title_size: int = int(fitted_title[1])
+	var tw: float = _text_w(title_txt, title_size)
 	var total_w: float = icon_w + gap + tw
 	var start_x: float = cx - total_w * 0.5
-	_draw_warn_triangle(Vector2(start_x + 12.0, rect.position.y + 22.0), 11.0, Color(1.0, 0.84, 0.42, env))
+	_draw_warn_triangle(Vector2(start_x + 12.0, rect.position.y + 22.0), 11.0, Color(accent_col.r, accent_col.g, accent_col.b, env))
 	var tx: float = start_x + icon_w + gap
 	var font: Font = _ui_font()
-	draw_string_outline(font, Vector2(tx, rect.position.y + 30.0), title, HORIZONTAL_ALIGNMENT_LEFT, -1, title_size, 8, Color(1.0, 0.30, 0.35, 0.35 * env))
-	_text_bold(Vector2(tx, rect.position.y + 30.0), title, title_size, Color(1.0, 0.92, 0.72, env), 2)
-	_text_center(cx, rect.position.y + 49.0, "它会召唤援军，并在残血时狂暴", 12, Color(1.0, 0.82, 0.76, 0.94 * env))
+	draw_string_outline(font, Vector2(tx, rect.position.y + 30.0), title_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, title_size, 8, Color(main_col.r, main_col.g, main_col.b, 0.38 * env))
+	_text_bold(Vector2(tx, rect.position.y + 30.0), title_txt, title_size, Color(1.0, 0.92, 0.72, env), 2)
+	# 副标题：变体机制一句（_fit_text 自适应，绝不越界）
+	var sub_txt: String = str(bv.get("subtitle", "它会召唤援军，并在残血时狂暴")) if not bv.is_empty() else "它会召唤援军，并在残血时狂暴"
+	_draw_text_fit_center(cx, rect.position.y + 49.0, sub_txt, 12, Color(1.0, 0.86, 0.80, 0.94 * env), rect.size.x - 40.0)
 
 
 # ── 标题页（4 地图 + 难度 + 模式 + 最高分）──────────────

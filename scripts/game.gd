@@ -466,6 +466,14 @@ func _is_flying(kind: String) -> bool:
 	return bool(Data.ENEMIES[kind].get("flying", false))
 
 
+## v14b：取敌人的 Boss 变体定义；普通敌人（boss_variant 为空）O(1) 跳过，缺失/未知 key 返回 {}。
+func _boss_variant_of(e: Dictionary) -> Dictionary:
+	var vkey: String = str(e.get("boss_variant", ""))
+	if vkey == "":
+		return {}
+	return Data.boss_variant_def(vkey)
+
+
 ## 处理漏怪（地面/飞行共用）。返回 true 表示已判负（调用方应立即 return）。
 func _handle_leak(e: Dictionary) -> bool:
 	health = maxi(0, health - int(e.leak))
@@ -593,6 +601,7 @@ func _update_enemy_movement(e: Dictionary, dt: float) -> bool:
 	var def: Dictionary = Data.ENEMIES[e.kind]
 	var mut_key: String = str(e.get("mutation", ""))
 	var mdef: Dictionary = Data.mutation_def(mut_key) if mut_key != "" else {}
+	var bv: Dictionary = _boss_variant_of(e)
 	# 1. 冲刺计时
 	if def.has("sprint"):
 		var sdef: Dictionary = def.sprint
@@ -601,12 +610,13 @@ func _update_enemy_movement(e: Dictionary, dt: float) -> bool:
 		if e.sprint_timer <= 0.0 and e.sprint_cd <= 0.0:
 			e.sprint_timer = float(sdef.duration)
 			e.sprint_cd = float(sdef.cd)
-	# 2. 狂暴
-	if def.has("enrage_threshold"):
+	# 2. 狂暴（Boss 变体可覆写阈值与倍率）
+	var enrage_threshold = bv.get("enrage_threshold", def.get("enrage_threshold", null))
+	if enrage_threshold != null:
 		var was: bool = e.enraged
-		e.enraged = (e.hp / e.max_hp) <= float(def.enrage_threshold)
+		e.enraged = (e.hp / e.max_hp) <= float(enrage_threshold)
 		if e.enraged and not was:
-			event.emit("boss_skill", {"skill": "enrage", "pos": e.pos})
+			event.emit("boss_skill", {"skill": "enrage", "pos": e.pos, "variant": str(e.get("boss_variant", ""))})
 			sfx.emit("boss_skill")
 	# 2b. 狂化变异：血量比例 ≤ 阈值后进入 frenzy
 	if mdef.has("enrage_threshold"):
@@ -622,8 +632,9 @@ func _update_enemy_movement(e: Dictionary, dt: float) -> bool:
 		sp *= float(def.sprint.mult)
 	# Boss 狂暴与狂化变异可能同时触发：取较大倍率，不叠乘
 	var enrage_mult: float = 1.0
-	if e.enraged and def.has("enrage_mult"):
-		enrage_mult = maxf(enrage_mult, float(def.enrage_mult))
+	if e.enraged:
+		var enrage_base: float = float(bv.get("enrage_mult", def.get("enrage_mult", 1.0)))
+		enrage_mult = maxf(enrage_mult, enrage_base)
 	if bool(e.get("frenzy", false)) and mdef.has("enrage_speed_mult"):
 		enrage_mult = maxf(enrage_mult, float(mdef.enrage_speed_mult))
 	sp *= enrage_mult
@@ -685,6 +696,15 @@ func _spawn_from_queue(kind: String) -> void:
 	var cell: Vector2i = map.entry
 	var pos: Vector2 = Data.cell_center(cell)
 	var shield: float = float(def.get("shield", 0.0))
+	# v14b：Boss 变体倍率（仅首领；普通敌人 boss_variant 为空串）
+	var boss_vkey: String = ""
+	var bv: Dictionary = {}
+	if bool(def.get("is_boss", false)):
+		bv = Data.boss_variant_for_wave(wave)
+		boss_vkey = str(bv.get("key", ""))
+		hp *= float(bv.get("hp_mult", 1.0))
+		spd *= float(bv.get("speed_mult", 1.0))
+		shield *= float(bv.get("shield_mult", 1.0))
 	if wave > Data.TOTAL_WAVES and shield > 0.0:
 		shield *= pow(Data.ENDLESS_SHIELD_GROWTH, float(wave - Data.TOTAL_WAVES))
 	var flying: bool = _is_flying(kind)
@@ -725,11 +745,13 @@ func _spawn_from_queue(kind: String) -> void:
 		"mutation": mut,
 		"frenzy": false,
 		"regen_pause": 0.0,
+		"boss_variant": boss_vkey,
+		"shield_pulsed": false,
 		"_dead": false,
 	}
 	enemies.append(e)
 	if def.is_boss:
-		event.emit("boss_spawn", {"pos": pos, "id": id})
+		event.emit("boss_spawn", {"pos": pos, "id": id, "variant": boss_vkey, "name": str(bv.get("name", def.name))})
 		sfx.emit("boss")
 
 
@@ -802,6 +824,8 @@ func _summon_children(parent: Dictionary, kind: String, count: int, hp_ratio: fl
 			"mutation": child_mut,
 			"frenzy": false,
 			"regen_pause": 0.0,
+			"boss_variant": "",
+			"shield_pulsed": false,
 			"_dead": false,
 		}
 		enemies.append(child)
@@ -1993,6 +2017,7 @@ func _damage(enemy: Dictionary, amount: float, tower, silent: bool = false, is_e
 		elif damage_type != "":
 			_add_damage_by_tower(damage_type, amount)
 	var def: Dictionary = Data.ENEMIES[enemy.kind]
+	var bv: Dictionary = _boss_variant_of(enemy)
 	if not silent:
 		sfx.emit("hit")
 		event.emit("hit", {
@@ -2004,14 +2029,25 @@ func _damage(enemy: Dictionary, amount: float, tower, silent: bool = false, is_e
 		})
 		if is_execute:
 			sfx.emit(Data.EXECUTE_SFX)
-	# Boss 召唤阈值
-	if enemy.hp > 0.0 and def.has("summon"):
-		var summons: Array = def.summon
+	# Boss 召唤阈值（变体优先，无变体回退默认 Boss 召唤表）
+	var summons: Array = bv.get("summon", def.get("summon", []))
+	if enemy.hp > 0.0 and not summons.is_empty():
 		while enemy.summoned < summons.size() and enemy.hp / enemy.max_hp <= float(summons[enemy.summoned].threshold):
 			var grp: Dictionary = summons[enemy.summoned]
 			enemy.summoned += 1
 			_summon_children(enemy, str(grp.kind), int(grp.count))
-			event.emit("boss_skill", {"skill": "summon", "pos": enemy.pos, "kind": str(grp.kind)})
+			event.emit("boss_skill", {"skill": "summon", "pos": enemy.pos, "kind": str(grp.kind), "variant": str(enemy.get("boss_variant", ""))})
+			sfx.emit("boss_skill")
+	# Boss 半血护盾再生脉冲（变体专属；每只 Boss 仅触发一次，死亡时不触发）
+	if enemy.hp > 0.0 and bv.has("shield_pulse") and not bool(enemy.get("shield_pulsed", false)):
+		var sp_def: Dictionary = bv.shield_pulse
+		if enemy.hp / enemy.max_hp <= float(sp_def.threshold):
+			enemy["shield_pulsed"] = true
+			var add_sh: float = 0.0
+			if float(enemy.shield_max) > 0.0:
+				add_sh = float(enemy.shield_max) * float(sp_def.ratio)
+				enemy.shield = minf(float(enemy.shield_max), float(enemy.shield) + add_sh)
+			event.emit("boss_skill", {"skill": "shield_pulse", "pos": enemy.pos, "amount": add_sh, "variant": str(enemy.get("boss_variant", ""))})
 			sfx.emit("boss_skill")
 	# 死亡
 	if enemy.hp <= 0.0 and _is_enemy_alive(enemy):
@@ -2031,7 +2067,7 @@ func _damage(enemy: Dictionary, amount: float, tower, silent: bool = false, is_e
 			stats["max_combo"] = combo
 		var cmult: float = Data.combo_score_mult(combo)
 		score += int(round(float(rwd * Data.SCORE_PER_GOLD) * cmult))
-		event.emit("kill", {"pos": enemy.pos, "kind": enemy.kind, "reward": enemy.reward, "gold": rwd, "combo": combo, "combo_mult": cmult})
+		event.emit("kill", {"pos": enemy.pos, "kind": enemy.kind, "reward": enemy.reward, "gold": rwd, "combo": combo, "combo_mult": cmult, "variant": str(enemy.get("boss_variant", ""))})
 		if bool(def.is_boss):
 			sfx.emit("boss_kill")
 		else:
@@ -2039,6 +2075,12 @@ func _damage(enemy: Dictionary, amount: float, tower, silent: bool = false, is_e
 		if Data.is_combo_milestone(combo):
 			event.emit("combo_milestone", {"combo": combo, "mult": cmult, "pos": enemy.pos})
 			sfx.emit(Data.COMBO_SFX)
+		# Boss 亡语裂解（变体专属，如 brood 增殖母体：死亡时爆出孢子潮）
+		if bv.has("death_burst"):
+			var db: Dictionary = bv.death_burst
+			_summon_children(enemy, str(db.kind), int(db.count))
+			event.emit("boss_skill", {"skill": "death_burst", "pos": enemy.pos, "kind": str(db.kind), "variant": str(enemy.get("boss_variant", ""))})
+			sfx.emit("boss_skill")
 		if def.has("split"):
 			var sp: Dictionary = def.split
 			var split_count: int = int(sp.count)
