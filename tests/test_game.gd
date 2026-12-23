@@ -755,10 +755,10 @@ func _test_04_waves_pause_speed_lost() -> void:
 	check(g.ready_timer == 0.0, "开波后 ready_timer=0")
 	check(not g.call_next_wave(), "fighting 状态 call_next_wave 返回 false")
 	var pv0: Dictionary = g.get_wave_preview(0)
-	var pv11: Dictionary = g.get_wave_preview(11)
-	check(approx(float(pv0.hp_scale), float(Data.WAVES[0].hp_scale)) and pv0.groups == Data.WAVES[0].groups and approx(float(pv11.hp_scale), float(Data.WAVES[11].hp_scale)) and pv11.groups == Data.WAVES[11].groups, "get_wave_preview 合法下标（hp_scale/groups 同 WAVES）")
+	var pv_last: Dictionary = g.get_wave_preview(Data.TOTAL_WAVES - 1)
+	check(approx(float(pv0.hp_scale), float(Data.WAVES[0].hp_scale)) and pv0.groups == Data.WAVES[0].groups and approx(float(pv_last.hp_scale), float(Data.WAVES[Data.TOTAL_WAVES - 1].hp_scale)) and pv_last.groups == Data.WAVES[Data.TOTAL_WAVES - 1].groups, "get_wave_preview 合法下标（hp_scale/groups 同 WAVES）")
 	check(g.get_wave_preview(-1).is_empty(), "get_wave_preview(-1) 返回 {}")
-	check(g.get_wave_preview(12) == Data.wave_def(13) and not g.get_wave_preview(12).is_empty(), "v3：get_wave_preview(12) 返回无尽第 13 波（Data.wave_def(13)）")
+	check(g.get_wave_preview(Data.TOTAL_WAVES) == Data.wave_def(Data.TOTAL_WAVES + 1) and not g.get_wave_preview(Data.TOTAL_WAVES).is_empty(), "v13：get_wave_preview(20) 返回无尽第 21 波（Data.wave_def(21)）")
 
 	# 刷第一只怪
 	g.update(0.0001)
@@ -2037,7 +2037,7 @@ func _test_boss_enrage() -> void:
 	check(approx(v.progress, 62.0 * 0.05), "[enrage] 普通敌人速度不变")
 
 
-# ── 8. 完整通关 12 波 ───────────────────────────────────
+# ── 8. 完整通关 20 波 ───────────────────────────────────
 func _expected_base_enemies() -> int:
 	var total := 0
 	for w in Data.WAVES:
@@ -2112,29 +2112,29 @@ func _test_08_full_playthrough() -> void:
 
 	_clear_logs()
 	var guard := 0
-	while g.state != "won" and g.state != "lost" and guard < 100000:
+	while g.state != "won" and g.state != "lost" and guard < 200000:
 		guard += 1
 		if g.state == "ready":
 			g.call_next_wave()
 		g.update(0.05)
-	check(g.state == "won", "12 波全部打完 state == won", "state=%s wave=%d guard=%d hp=%d leaks=%d" % [g.state, g.wave, guard, g.health, g.stats.leaks])
-	check(g.wave == Data.TOTAL_WAVES, "最终 wave == TOTAL_WAVES (12)")
+	check(g.state == "won", "20 波全部打完 state == won", "state=%s wave=%d guard=%d hp=%d leaks=%d" % [g.state, g.wave, guard, g.health, g.stats.leaks])
+	check(g.wave == Data.TOTAL_WAVES, "最终 wave == TOTAL_WAVES (20)")
 	check(_count_events("won") == 1 and _events_of("won")[0].is_empty(), "发一次 won 事件（空 payload）")
 	check(_has_sfx("won"), "发 won 音效")
 	check(_count_events("lost") == 0 and not _has_sfx("lost"), "通关过程无 lost")
 	check(g.health > 0, "通关时生命 > 0", "hp=%d" % g.health)
 	check(g.enemies.is_empty() and g.spawn_queue.is_empty() and g.zones.is_empty(), "通关后无敌人/队列/区域残留")
-	check(_count_events("wave_clear") == Data.TOTAL_WAVES, "12 波各发一次 wave_clear", "count=%d" % _count_events("wave_clear"))
+	check(_count_events("wave_clear") == Data.TOTAL_WAVES, "20 波各发一次 wave_clear", "count=%d" % _count_events("wave_clear"))
 	var clear_waves := {}
 	for ev in _events_of("wave_clear"):
 		clear_waves[ev.wave] = ev.bonus
-	check(clear_waves.get(12, -1) == Data.WAVE_CLEAR_BASE_BONUS + 12 * Data.WAVE_CLEAR_PER_WAVE, "第 12 波清波奖励 = 20 + 12*3 = 56")
-	check(_count_events("boss_spawn") == 5 and _has_sfx("boss"), "5 只 boss 刷出并触发 boss 音效", "boss_spawn=%d" % _count_events("boss_spawn"))
+	check(clear_waves.get(Data.TOTAL_WAVES, -1) == Data.WAVE_CLEAR_BASE_BONUS + Data.TOTAL_WAVES * Data.WAVE_CLEAR_PER_WAVE, "第 20 波清波奖励 = 20 + 20*3 = 80")
+	check(_count_events("boss_spawn") == 8 and _has_sfx("boss"), "8 只 boss（W6×1/W12×2/W16×2/W20×3）刷出并触发 boss 音效", "boss_spawn=%d" % _count_events("boss_spawn"))
 	check(g.stats.leaks == 0, "强阵容零漏怪", "leaks=%d health=%d" % [g.stats.leaks, g.health])
 	var expected_total: int = _expected_base_enemies() + _expected_split_children() + _expected_summon_children()
 	check(g.stats.kills == expected_total, "击杀数 == 基础敌人 + 分裂子体 + 召唤子体 = %d" % expected_total, "kills=%d" % g.stats.kills)
 	check(g.stats.towers_built == cells.size() and g.stats.gold_earned > 0 and g.stats.damage_dealt > 0.0, "stats 统计合理")
-	check(_count_events("split") == 20, "20 只分裂菌全部触发分裂", "split=%d" % _count_events("split"))
+	check(_count_events("split") == 60, "60 只分裂菌全部触发分裂", "split=%d" % _count_events("split"))
 	check(_count_events("boss_skill") > 0, "通关过程触发过 Boss 技能")
 
 	# map.hp_mult / map.gold_mult 生效
@@ -2501,46 +2501,46 @@ func _test_20c_combo_tiers_milestones_heavy_execute() -> void:
 func _test_20d_endless_shield_scaling() -> void:
 	var g = _new_game(0, true)
 	_start_clean_wave(g)
-	# 12 波及之前：护盾完全不变
-	g.wave = 12
+	# 20 波及之前：护盾完全不变
+	g.wave = Data.TOTAL_WAVES
 	g._spawn_from_queue("shield")
-	var s12: Dictionary = g.enemies[g.enemies.size() - 1]
-	check(approx(s12.shield, 80.0) and approx(s12.shield_max, 80.0), "[v6/endless] 第 12 波护盾不变：80")
-	# 第 13 波：80 * 1.10^1 = 88
-	g.wave = 13
+	var s20: Dictionary = g.enemies[g.enemies.size() - 1]
+	check(approx(s20.shield, 80.0) and approx(s20.shield_max, 80.0), "[v6/endless] 第 20 波护盾不变：80")
+	# 第 21 波：80 * 1.10^1 = 88
+	g.wave = Data.TOTAL_WAVES + 1
 	g._spawn_from_queue("shield")
-	var s13: Dictionary = g.enemies[g.enemies.size() - 1]
-	check(approx(s13.shield, 88.0, 0.001) and approx(s13.shield_max, 88.0, 0.001), "[v6/endless] 第 13 波护盾 80*1.1=88", "shield=%f" % s13.shield)
-	# 第 15 波：80 * 1.10^3 = 106.48
-	g.wave = 15
+	var s21: Dictionary = g.enemies[g.enemies.size() - 1]
+	check(approx(s21.shield, 88.0, 0.001) and approx(s21.shield_max, 88.0, 0.001), "[v6/endless] 第 21 波护盾 80*1.1=88", "shield=%f" % s21.shield)
+	# 第 23 波：80 * 1.10^3 = 106.48
+	g.wave = Data.TOTAL_WAVES + 3
 	g._spawn_from_queue("shield")
-	var s15: Dictionary = g.enemies[g.enemies.size() - 1]
-	check(approx(s15.shield, 80.0 * pow(1.10, 3.0), 0.001) and approx(s15.shield_max, 80.0 * pow(1.10, 3.0), 0.001), "[v6/endless] 第 15 波护盾 80*1.1^3=106.48", "shield=%f" % s15.shield)
+	var s23: Dictionary = g.enemies[g.enemies.size() - 1]
+	check(approx(s23.shield, 80.0 * pow(1.10, 3.0), 0.001) and approx(s23.shield_max, 80.0 * pow(1.10, 3.0), 0.001), "[v6/endless] 第 23 波护盾 80*1.1^3=106.48", "shield=%f" % s23.shield)
 	# 无盾敌人不受影响
 	g._spawn_from_queue("virus")
-	var v15: Dictionary = g.enemies[g.enemies.size() - 1]
-	check(v15.shield == 0.0 and v15.shield_max == 0.0, "[v6/endless] 无盾敌人护盾仍为 0")
-	# 第 12 波：保持不变
-	g.wave = 12
+	var v23: Dictionary = g.enemies[g.enemies.size() - 1]
+	check(v23.shield == 0.0 and v23.shield_max == 0.0, "[v6/endless] 无盾敌人护盾仍为 0")
+	# 第 20 波：保持不变
+	g.wave = Data.TOTAL_WAVES
 	g._spawn_from_queue("boss")
-	var b12: Dictionary = g.enemies[g.enemies.size() - 1]
-	check(approx(b12.shield, 150.0), "[v6/endless] 第 12 波 boss 护盾不变：150")
+	var b20: Dictionary = g.enemies[g.enemies.size() - 1]
+	check(approx(b20.shield, 150.0), "[v6/endless] 第 20 波 boss 护盾不变：150")
 
-	# _summon_children 同步缩放：wave 14 → 80 * 1.10^2 = 96.8
-	var parent: Dictionary = s13
-	g.wave = 14
+	# _summon_children 同步缩放：wave 22 → 80 * 1.10^2 = 96.8
+	var parent: Dictionary = s21
+	g.wave = Data.TOTAL_WAVES + 2
 	var before_n: int = g.enemies.size()
 	g._summon_children(parent, "shield", 2)
 	check(g.enemies.size() == before_n + 2, "[v6/endless] _summon_children 生成 2 个盾兵")
 	var c0: Dictionary = g.enemies[before_n]
 	var c1: Dictionary = g.enemies[before_n + 1]
 	check(approx(c0.shield, 80.0 * pow(1.10, 2.0), 0.001) and approx(c1.shield_max, 80.0 * pow(1.10, 2.0), 0.001), "[v6/endless] 召唤盾兵护盾按波次缩放：80*1.1^2=96.8", "shield=%f" % c0.shield)
-	g.wave = 12
+	g.wave = Data.TOTAL_WAVES
 	var before_n2: int = g.enemies.size()
 	g._summon_children(parent, "shield", 1)
-	var c12: Dictionary = g.enemies[before_n2]
-	check(approx(c12.shield, 80.0), "[v6/endless] 第 12 波召唤盾兵护盾不变：80")
-	g.wave = 14
+	var c20: Dictionary = g.enemies[before_n2]
+	check(approx(c20.shield, 80.0), "[v6/endless] 第 20 波召唤盾兵护盾不变：80")
+	g.wave = Data.TOTAL_WAVES + 2
 	var before_n3: int = g.enemies.size()
 	g._summon_children(parent, "virus", 1)
 	var cv: Dictionary = g.enemies[before_n3]
@@ -3102,14 +3102,14 @@ func _trigger_lost(g, wave_num: int, score_val: int) -> void:
 	g.update(2.0)
 
 
-## 普通模式 map 0：布强阵容 → 预设 stats.leaks → 只打第 12 波并通关结算。
+## 普通模式 map 0：布强阵容 → 预设 stats.leaks → 只打第 20 波并通关结算。
 func _finish_normal_with_leaks(leaks: int, scores_path: String):
 	var g = _new_game(0, false, scores_path)
 	g.start_game(0)
 	g.gold = 1000000
 	_build_strong_lineup(g)
 	g.state = "ready"
-	g.wave = 11
+	g.wave = Data.TOTAL_WAVES - 1
 	g.ready_timer = 0.0
 	g.stats.leaks = leaks
 	g.score = 0
@@ -3764,52 +3764,80 @@ func _test_14a_difficulty() -> void:
 
 
 func _test_14b_wave_def() -> void:
+	check(Data.TOTAL_WAVES == 20 and Data.WAVES.size() == 20, "v13: TOTAL_WAVES == 20 且 WAVES 长度为 20")
 	var prefix_ok := true
 	for i in range(1, Data.TOTAL_WAVES + 1):
 		var wd: Dictionary = Data.wave_def(i)
 		if not approx(float(wd.hp_scale), float(Data.WAVES[i - 1].hp_scale)) or wd.groups != Data.WAVES[i - 1].groups:
 			prefix_ok = false
-	check(prefix_ok, "Data.wave_def(1..12) 的 hp_scale/groups 同原表 WAVES[0..11]")
-	var w13: Dictionary = Data.wave_def(13)
-	check(approx(float(w13.hp_scale), float(Data.WAVES[0].hp_scale) * 1.16), "wave_def(13).hp_scale = WAVES[0].hp_scale * 1.16 = 1.16")
-	check(w13.groups.size() == Data.WAVES[0].groups.size(), "wave_def(13) 沿用模板 1 组数（13 非 4 倍数，不追加 boss）")
-	var w13_ok := true
-	for gi in range(w13.groups.size()):
-		var g13: Dictionary = w13.groups[gi]
-		var g1: Dictionary = Data.WAVES[0].groups[gi]
-		if g13.kind != g1.kind or int(g13.count) != int(g1.count):
-			w13_ok = false
-		if not approx(float(g13.interval), maxf(0.18, float(g1.interval) * 0.97)):
-			w13_ok = false
-		if not approx(float(g13.gap), float(g1.gap)):
-			w13_ok = false
-	check(w13_ok, "wave_def(13) 各组 kind/count/gap 同模板 1，interval = template*0.97 = 0.6014")
+	check(prefix_ok, "Data.wave_def(1..20) 的 hp_scale/groups 同原表 WAVES[0..19]")
 
-	var w16: Dictionary = Data.wave_def(16)
-	check(approx(float(w16.hp_scale), float(Data.WAVES[3].hp_scale) * pow(1.16, 4.0)), "wave_def(16).hp_scale = WAVES[3].hp_scale(1.1) * 1.16^4")
-	check(w16.groups.size() == Data.WAVES[3].groups.size() + 1, "wave_def(16)（4 的倍数）追加 1 个 boss 组")
-	var b16: Dictionary = w16.groups[w16.groups.size() - 1]
-	check(b16.kind == "boss" and int(b16.count) == 1 + int(4 / 12) and approx(float(b16.interval), 1.4) and approx(float(b16.gap), 0.8), "wave_def(16) boss 组 count=1, interval=1.4, gap=0.8")
-	check(approx(float(w16.groups[0].interval), float(Data.WAVES[3].groups[0].interval) * pow(0.97, 4.0)), "wave_def(16) 模板组 interval = template * 0.97^4")
+	# 第 6/12/16/20 波 Boss 阶梯校验，其余波无 Boss
+	var boss_waves: Array[int] = []
+	for i in range(1, Data.TOTAL_WAVES + 1):
+		var has_b := false
+		for grp in Data.wave_def(i).groups:
+			if str(grp.kind) == "boss":
+				has_b = true
+				break
+		if has_b:
+			boss_waves.append(i)
+	check(boss_waves == [6, 12, 16, 20], "v13: 普通 20 波 Boss 阶梯为第 6/12/16/20 波", "got=%s" % str(boss_waves))
 
+	# 1..30 波血量单调不降（含 W20 → W21 平滑衔接）
+	var mono_ok := true
+	var prev_hp: float = 0.0
+	for i in range(1, 31):
+		var cur_hp: float = float(Data.wave_def(i).hp_scale)
+		if cur_hp < prev_hp:
+			mono_ok = false
+		prev_hp = cur_hp
+	check(mono_ok, "v13: W1..W30 hp_scale 单调递增，W20→W21 无断崖跌落")
+
+	var base20: float = float(Data.WAVES[Data.TOTAL_WAVES - 1].hp_scale)
+	var tpl21: Dictionary = Data.WAVES[Data.ENDLESS_TEMPLATE_INDICES[0]]
+	var w21: Dictionary = Data.wave_def(21)
+	check(approx(float(w21.hp_scale), base20 * Data.ENDLESS_HP_GROWTH), "wave_def(21).hp_scale = W20(3.55) * 1.14")
+	check(float(w21.hp_scale) > base20, "wave_def(21).hp_scale 严格大于第 20 波终局强度")
+	check(w21.groups.size() == tpl21.groups.size(), "wave_def(21) 沿用后期模板 W13 组数（21 非 4 倍数，不追加 boss）")
+	var w21_ok := true
+	for gi in range(w21.groups.size()):
+		var g21: Dictionary = w21.groups[gi]
+		var gt: Dictionary = tpl21.groups[gi]
+		if g21.kind != gt.kind or int(g21.count) != int(gt.count):
+			w21_ok = false
+		if not approx(float(g21.interval), maxf(0.18, float(gt.interval) * 0.97)):
+			w21_ok = false
+		if not approx(float(g21.gap), float(gt.gap)):
+			w21_ok = false
+	check(w21_ok, "wave_def(21) 各组 kind/count/gap 同 W13 模板，interval = template*0.97")
+
+	var tpl24: Dictionary = Data.WAVES[Data.ENDLESS_TEMPLATE_INDICES[3]]
 	var w24: Dictionary = Data.wave_def(24)
-	check(approx(float(w24.hp_scale), float(Data.WAVES[11].hp_scale) * pow(1.16, 12.0)), "wave_def(24).hp_scale = WAVES[11].hp_scale(1.86) * 1.16^12")
+	check(approx(float(w24.hp_scale), base20 * pow(Data.ENDLESS_HP_GROWTH, 4.0)), "wave_def(24).hp_scale = W20 * 1.14^4")
+	check(w24.groups.size() == tpl24.groups.size() + 1, "wave_def(24)（4 的倍数）追加 1 个 boss 组")
 	var b24: Dictionary = w24.groups[w24.groups.size() - 1]
-	check(b24.kind == "boss" and int(b24.count) == 1 + int(12 / 12), "wave_def(24) boss count = 1 + int(12/12) = 2")
+	check(b24.kind == "boss" and int(b24.count) == 3 + int(4 / 12) and approx(float(b24.interval), 1.4) and approx(float(b24.gap), 0.8), "wave_def(24) boss 组 count=3, interval=1.4, gap=0.8")
+	check(approx(float(w24.groups[0].interval), float(tpl24.groups[0].interval) * pow(0.97, 4.0)), "wave_def(24) 模板组 interval = template * 0.97^4")
 
-	var w20: Dictionary = Data.wave_def(20)
-	var w20_spore: Dictionary = w20.groups[0]
-	check(w20_spore.kind == "spore" and int(w20_spore.count) == 20 and approx(float(w20_spore.interval), 0.18), "wave_def(20) 模板 8 spore interval 0.22*0.97^12 被下限钳到 0.18", "interval=%f" % float(w20_spore.interval))
-	check(approx(float(w20.hp_scale), float(Data.WAVES[7].hp_scale) * pow(1.16, 8.0)), "wave_def(20).hp_scale = WAVES[7].hp_scale(1.4) * 1.16^8")
-	check(w20.groups.size() == Data.WAVES[7].groups.size() + 1 and w20.groups[w20.groups.size() - 1].kind == "boss", "wave_def(20) 追加 boss 组")
+	var w32: Dictionary = Data.wave_def(32)
+	check(approx(float(w32.hp_scale), base20 * pow(Data.ENDLESS_HP_GROWTH, 12.0)), "wave_def(32).hp_scale = W20 * 1.14^12")
+	var b32: Dictionary = w32.groups[w32.groups.size() - 1]
+	check(b32.kind == "boss" and int(b32.count) == 3 + int(12 / 12), "wave_def(32) boss count = 3 + int(12/12) = 4")
 
-	# get_wave_preview 0 基语义（负数 {}，>=12 返回无尽生成波）
+	# W30 (extra=10 → tpl idx 3 = W17, spore interval 0.22*0.97^10 = 0.162 → 钳到 0.18)
+	var w30: Dictionary = Data.wave_def(30)
+	var w30_spore: Dictionary = w30.groups[1]
+	check(w30_spore.kind == "spore" and int(w30_spore.count) == 26 and approx(float(w30_spore.interval), 0.18), "wave_def(30) W17 模板 spore interval 0.22*0.97^10 被下限钳到 0.18", "interval=%f" % float(w30_spore.interval))
+	check(approx(float(w30.hp_scale), base20 * pow(Data.ENDLESS_HP_GROWTH, 10.0)), "wave_def(30).hp_scale = W20 * 1.14^10")
+
+	# get_wave_preview 0 基语义（负数 {}，>=20 返回无尽生成波）
 	_clear_logs()
 	var g = _new_game(0, true)
 	check(g.get_wave_preview(-1).is_empty(), "get_wave_preview(-1) 返回 {}")
-	check(approx(float(g.get_wave_preview(0).hp_scale), float(Data.WAVES[0].hp_scale)) and g.get_wave_preview(0).groups == Data.WAVES[0].groups and approx(float(g.get_wave_preview(11).hp_scale), float(Data.WAVES[11].hp_scale)) and g.get_wave_preview(11).groups == Data.WAVES[11].groups, "get_wave_preview(0/11) 的 hp_scale/groups 同 WAVES[0/11]")
-	check(g.get_wave_preview(12) == Data.wave_def(13) and approx(float(g.get_wave_preview(12).hp_scale), 1.16), "get_wave_preview(12) 返回 Data.wave_def(13)（hp_scale 1.16）")
-	check(g.get_wave_preview(15) == Data.wave_def(16) and g.get_wave_preview(100) == Data.wave_def(101), "get_wave_preview(15/100) 返回对应无尽波定义")
+	check(approx(float(g.get_wave_preview(0).hp_scale), float(Data.WAVES[0].hp_scale)) and g.get_wave_preview(0).groups == Data.WAVES[0].groups and approx(float(g.get_wave_preview(19).hp_scale), float(Data.WAVES[19].hp_scale)) and g.get_wave_preview(19).groups == Data.WAVES[19].groups, "get_wave_preview(0/19) 的 hp_scale/groups 同 WAVES[0/19]")
+	check(g.get_wave_preview(20) == Data.wave_def(21) and approx(float(g.get_wave_preview(20).hp_scale), base20 * Data.ENDLESS_HP_GROWTH), "get_wave_preview(20) 返回 Data.wave_def(21)")
+	check(g.get_wave_preview(23) == Data.wave_def(24) and g.get_wave_preview(100) == Data.wave_def(101), "get_wave_preview(23/100) 返回对应无尽波定义")
 
 
 func _test_14c_endless() -> void:
@@ -3824,57 +3852,62 @@ func _test_14c_endless() -> void:
 	check(g.mode == "endless", "非 menu 状态 select_mode 忽略")
 	g.gold = 1000000
 	_build_strong_lineup(g)
-	# 直接打第 12 波
+	# 直接打第 20 波
 	g.state = "ready"
-	g.wave = 11
+	g.wave = Data.TOTAL_WAVES - 1
 	g.ready_timer = 0.0
 	g.stats.kills = 0
 	g.stats.leaks = 0
 	g.stats.gold_earned = 0
 	g.score = 0
 	_clear_logs()
-	check(g.call_next_wave() and g.wave == 12, "无尽模式：跳到第 12 波")
-	check(approx(g._wave_hp_scale, float(Data.WAVES[11].hp_scale)), "第 12 波 _wave_hp_scale = 1.86")
+	check(g.call_next_wave() and g.wave == Data.TOTAL_WAVES, "无尽模式：跳到第 20 波")
+	check(approx(g._wave_hp_scale, float(Data.WAVES[Data.TOTAL_WAVES - 1].hp_scale)), "第 20 波 _wave_hp_scale = 3.55")
 	var guard := 0
-	while g.state == "fighting" and guard < 50000:
+	while g.state == "fighting" and guard < 80000:
 		guard += 1
 		g.update(0.05)
-	check(g.state == "ready", "无尽模式打完第 12 波回到 ready（不是 won）", "state=%s guard=%d" % [g.state, guard])
-	check(g.wave == 12, "无尽模式清波后 wave 仍为 12")
+	check(g.state == "ready", "无尽模式打完第 20 波回到 ready（不是 won）", "state=%s guard=%d" % [g.state, guard])
+	check(g.wave == Data.TOTAL_WAVES, "无尽模式清波后 wave 仍为 20")
 	check(_count_events("won") == 0 and _count_events("lost") == 0, "无尽模式不发 won/lost 事件")
-	check(_count_events("wave_clear") == 1 and _events_of("wave_clear")[0].wave == 12, "无尽模式正常发 wave_clear{wave:12}")
+	check(_count_events("wave_clear") == 1 and _events_of("wave_clear")[0].wave == Data.TOTAL_WAVES, "无尽模式正常发 wave_clear{wave:20}")
 	check(g.result.is_empty() and g.rating_stars == 0 and g.rating_grade == "" and g.state == "ready", "无尽模式未结算：result 空、评级 0/\"\"")
 	check(approx(g.ready_timer, Data.AUTO_WAVE_DELAY), "无尽模式清波后 ready_timer = AUTO_WAVE_DELAY")
-	check(g.score >= Data.SCORE_PER_WAVE * 12, "第 12 波清波得分已计入（score >= 150*12）", "score=%d" % g.score)
-	# 开第 13 波
-	var score_before_13: int = g.score
+	check(g.score >= Data.SCORE_PER_WAVE * Data.TOTAL_WAVES, "第 20 波清波得分已计入（score >= 150*20）", "score=%d" % g.score)
+	# 开第 21 波（平滑衔接无尽）
+	var score_before_21: int = g.score
 	_clear_logs()
-	check(g.call_next_wave() and g.wave == 13, "无尽模式 call_next_wave 开第 13 波")
-	check(g.state == "fighting", "第 13 波进入 fighting")
-	check(approx(g._wave_hp_scale, float(Data.wave_def(13).hp_scale)), "第 13 波 _wave_hp_scale = wave_def(13).hp_scale = 1.16", "scale=%f" % g._wave_hp_scale)
-	check(_count_events("wave_start") == 1 and _events_of("wave_start")[0].wave == 13, "发 wave_start{wave:13}")
-	check(_count_events("early_bonus") == 1 and _events_of("early_bonus")[0].amount == 13, "ready_timer=4.0 提前开第 13 波给提前奖励 13")
-	check(g.spawn_queue.size() == 8, "第 13 波沿用模板 1：virus 8 只")
-	check(g.spawn_queue[0].kind == "virus" and approx(float(g.spawn_queue[0].delay), 0.62 * 0.97), "第 13 波刷怪间隔 = 0.62*0.97 = 0.6014", "delay=%f" % float(g.spawn_queue[0].delay))
-	check(approx(float(g.spawn_queue[7].delay), 0.62 * 0.97 + 0.0), "第 13 波末项 delay = interval（模板 gap 0）")
+	check(g.call_next_wave() and g.wave == 21, "无尽模式 call_next_wave 开第 21 波")
+	check(g.state == "fighting", "第 21 波进入 fighting")
+	var hp21: float = float(Data.wave_def(21).hp_scale)
+	check(approx(g._wave_hp_scale, hp21), "第 21 波 _wave_hp_scale = wave_def(21).hp_scale", "scale=%f" % g._wave_hp_scale)
+	check(_count_events("wave_start") == 1 and _events_of("wave_start")[0].wave == 21, "发 wave_start{wave:21}")
+	check(_count_events("early_bonus") == 1 and _events_of("early_bonus")[0].amount == 13, "ready_timer=4.0 提前开第 21 波给提前奖励 13")
+	var tpl21: Dictionary = Data.WAVES[Data.ENDLESS_TEMPLATE_INDICES[0]]
+	var expected_q21: int = 0
+	for grp in tpl21.groups:
+		expected_q21 += int(grp.count)
+	check(g.spawn_queue.size() == expected_q21, "第 21 波沿用后期模板 W13 总刷怪数 = %d" % expected_q21, "got=%d" % g.spawn_queue.size())
+	check(g.spawn_queue[0].kind == str(tpl21.groups[0].kind) and approx(float(g.spawn_queue[0].delay), float(tpl21.groups[0].interval) * 0.97), "第 21 波首个刷怪间隔 = template*0.97", "delay=%f" % float(g.spawn_queue[0].delay))
 	g.update(0.0001)
-	check(g.enemies.size() == 1, "第 13 波刷出第一只敌人")
-	var e13: Dictionary = g.enemies[0]
-	check(e13.kind == "virus" and approx(e13.hp, 58.0 * 1.16) and approx(e13.max_hp, 58.0 * 1.16), "第 13 波 virus hp = 58 * 1.16 = 67.28", "hp=%f" % e13.hp)
-	check(approx(e13.speed, 62.0 * (1.0 + Data.ENEMY_SPEED_PER_WAVE * 12.0)), "第 13 波速度按 wave=13 成长：62*(1+0.012*12)")
-	check(g.score == score_before_13, "开第 13 波本身不加分")
+	check(g.enemies.size() == 1, "第 21 波刷出第一只敌人")
+	var e21: Dictionary = g.enemies[0]
+	var e21_base: Dictionary = Data.ENEMIES[str(tpl21.groups[0].kind)]
+	check(e21.kind == str(tpl21.groups[0].kind) and approx(e21.hp, float(e21_base.hp) * hp21) and approx(e21.max_hp, float(e21_base.hp) * hp21), "第 21 波首怪血量按 W20*1.14 承接", "hp=%f" % e21.hp)
+	check(approx(e21.speed, float(e21_base.speed) * (1.0 + Data.ENEMY_SPEED_PER_WAVE * 20.0)), "第 21 波速度按 wave=21 成长")
+	check(g.score == score_before_21, "开第 21 波本身不加分")
 
-	# 无尽模式自动开波（ready_timer 耗尽）→ wave 14
+	# 无尽模式自动开波（ready_timer 耗尽）→ wave 22
 	g.state = "ready"
-	g.wave = 13
+	g.wave = 21
 	g.ready_timer = 0.0
 	g.enemies.clear()
 	g.spawn_queue.clear()
 	_clear_logs()
 	g.update(0.05)
-	check(g.wave == 14 and g.state == "fighting", "无尽模式 ready 自动开下一波（wave 14）")
+	check(g.wave == 22 and g.state == "fighting", "无尽模式 ready 自动开下一波（wave 22）")
 	check(_count_events("early_bonus") == 0, "自动开波无提前奖励")
-	check(approx(g._wave_hp_scale, float(Data.wave_def(14).hp_scale)), "第 14 波 _wave_hp_scale = wave_def(14).hp_scale")
+	check(approx(g._wave_hp_scale, float(Data.wave_def(22).hp_scale)), "第 22 波 _wave_hp_scale = wave_def(22).hp_scale")
 
 
 # ── 15. 得分 / 评级 / 最高分 ────────────────────────────
@@ -3952,7 +3985,7 @@ func _test_15b_normal_ratings() -> void:
 		var expect_grade: String = str(c[2])
 		var g = _finish_normal_with_leaks(leaks, _fresh_tmp_path("rate_n_%d" % leaks))
 		check(g.state == "won", "normal 通关（预设 leaks=%d）state == won" % leaks, "state=%s" % g.state)
-		check(g.wave == Data.TOTAL_WAVES, "normal 通关 wave == 12")
+		check(g.wave == Data.TOTAL_WAVES, "normal 通关 wave == 20")
 		check(g.stats.leaks == leaks, "预设 leaks=%d 未被实战漏怪改变（强阵容零漏怪）" % leaks, "leaks=%d" % g.stats.leaks)
 		check(g.rating_stars == expect_stars and g.rating_grade == expect_grade, "normal 胜利 leaks=%d → %d 星 %s" % [leaks, expect_stars, expect_grade], "got %d 星 %s" % [g.rating_stars, g.rating_grade])
 		check(g.result.stars == expect_stars and g.result.grade == expect_grade and g.result.won == true, "result 星级/评级/won 与结算一致（leaks=%d）" % leaks)
@@ -3969,13 +4002,13 @@ func _test_15b_normal_ratings() -> void:
 	check(all_req, "result 包含全部 17 个字段")
 	check(gs.result.score == gs.score and gs.score > 0, "result.score == 当前 score > 0", "score=%d" % gs.score)
 	check(gs.result.stars == 3 and gs.result.grade == "S" and gs.result.won == true, "leaks=0 通关：3 星 S、won=true")
-	check(gs.result.new_record == true and gs.result.best_score == gs.score and gs.result.best_wave == 12, "首次记录：new_record=true, best_score=score, best_wave=12")
+	check(gs.result.new_record == true and gs.result.best_score == gs.score and gs.result.best_wave == Data.TOTAL_WAVES, "首次记录：new_record=true, best_score=score, best_wave=20")
 	check(gs.result.map_id == "petri" and gs.result.map_name == "培养皿", "result map_id/map_name 正确")
 	check(gs.result.difficulty_key == "normal" and gs.result.difficulty_name == "普通", "result difficulty_key/difficulty_name 正确")
 	check(gs.result.mode == "normal", "result.mode == normal")
 	check(gs.rating_stars == 3 and gs.rating_grade == "S", "字段 rating_stars/rating_grade 与 result 同步")
-	check(gs.highscores.has("petri|normal|normal") and gs.highscores["petri|normal|normal"] == {"score": gs.score, "wave": 12, "stars": 3}, "highscores['petri|normal|normal'] 写入 {score, wave:12, stars:3}")
-	check(gs.get_best("petri", "normal", "normal") == {"score": gs.score, "wave": 12, "stars": 3}, "get_best 返回已保存记录")
+	check(gs.highscores.has("petri|normal|normal") and gs.highscores["petri|normal|normal"] == {"score": gs.score, "wave": Data.TOTAL_WAVES, "stars": 3}, "highscores['petri|normal|normal'] 写入 {score, wave:20, stars:3}")
+	check(gs.get_best("petri", "normal", "normal") == {"score": gs.score, "wave": Data.TOTAL_WAVES, "stars": 3}, "get_best 返回已保存记录")
 	check(FileAccess.file_exists(p_s), "新纪录写入 highscores_path 文件")
 
 	# 失败（normal）：1 星 C，result.won=false
@@ -3992,15 +4025,15 @@ func _test_15b_normal_ratings() -> void:
 
 
 func _test_15c_endless_ratings() -> void:
-	# 无尽模式只可能 lost：按 wave 档位给星与 grade
+	# 无尽模式只可能 lost：按 wave 档位给星与 grade（TOTAL_WAVES+2=22 → B, +6=26 → A, +10=30 → S）
 	var cases := [
-		[13, 1, "C"],
-		[14, 2, "B"],
-		[17, 2, "B"],
-		[18, 3, "A"],
-		[21, 3, "A"],
-		[22, 3, "S"],
+		[21, 1, "C"],
+		[22, 2, "B"],
+		[25, 2, "B"],
+		[26, 3, "A"],
+		[29, 3, "A"],
 		[30, 3, "S"],
+		[40, 3, "S"],
 	]
 	for c in cases:
 		var wv: int = int(c[0])
@@ -4175,10 +4208,15 @@ func _test_16_back_to_menu_maps() -> void:
 
 func _test_17_v4_mutations() -> void:
 	_clear_logs()
-	# 变异轮转确定性（普通 1..12）
-	var expect_normal := ["", "", "armored", "insulated", "swift", "frenzy", "regen", "split_boost", "armored", "insulated", "swift", "frenzy"]
+	# 变异轮转确定性（普通 1..20：1-2 无；3-20 恰好完整 3 轮 6 种变异）
+	var expect_normal := [
+		"", "",
+		"armored", "insulated", "swift", "frenzy", "regen", "split_boost",
+		"armored", "insulated", "swift", "frenzy", "regen", "split_boost",
+		"armored", "insulated", "swift", "frenzy", "regen", "split_boost",
+	]
 	var rot_ok := true
-	for i in range(1, 13):
+	for i in range(1, Data.TOTAL_WAVES + 1):
 		var wd: Dictionary = Data.wave_def(i)
 		if Data.mutation_for_wave(i) != expect_normal[i - 1] or str(wd.mutation) != expect_normal[i - 1]:
 			rot_ok = false
@@ -4187,14 +4225,17 @@ func _test_17_v4_mutations() -> void:
 				rot_ok = false
 		elif str(wd.mutation_info.get("key", "")) != expect_normal[i - 1]:
 			rot_ok = false
-	check(rot_ok, "普通 1..12 波变异轮转：1-2 无 → 甲壳/隔热/迅捷/狂化/再生/增殖 → 甲壳/隔热/迅捷/狂化")
-	# 无尽模式同规则（applies_to 不满足时顺延）
-	var expect_endless := ["regen", "armored", "armored", "insulated", "swift", "frenzy", "regen", "split_boost", "armored", "insulated", "swift", "frenzy"]
+	check(rot_ok, "普通 1..20 波变异轮转：1-2 无 → 3 轮完整 甲壳/隔热/迅捷/狂化/再生/增殖")
+	# 无尽模式同规则（21..32：26/32 波落到含分裂菌的 W19 模板，完整 6 变异循环）
+	var expect_endless := [
+		"armored", "insulated", "swift", "frenzy", "regen", "split_boost",
+		"armored", "insulated", "swift", "frenzy", "regen", "split_boost",
+	]
 	var rot_e_ok := true
-	for i in range(13, 25):
-		if Data.mutation_for_wave(i) != expect_endless[i - 13] or str(Data.wave_def(i).mutation) != expect_endless[i - 13]:
+	for i in range(21, 33):
+		if Data.mutation_for_wave(i) != expect_endless[i - 21] or str(Data.wave_def(i).mutation) != expect_endless[i - 21]:
 			rot_e_ok = false
-	check(rot_e_ok, "无尽 13..24 波变异轮转确定（14 波无分裂菌→增殖顺延为甲壳；20 波有分裂菌→增殖）")
+	check(rot_e_ok, "无尽 21..32 波变异轮转确定：2 轮完整 6 变异（26/32 波均含分裂菌→增殖）")
 	check(Data.mutation_for_wave(0) == "" and Data.mutation_for_wave(-3) == "", "mutation_for_wave(<=0) 返回空")
 	check(Data.mutation_applies("split_boost", "splitter") and not Data.mutation_applies("split_boost", "spore") and not Data.mutation_applies("split_boost", "virus"), "split_boost 只作用于 splitter")
 	check(Data.mutation_applies("armored", "virus") and Data.mutation_applies("armored", "boss") and not Data.mutation_applies("", "virus") and not Data.mutation_applies("bogus", "virus"), "applies_to 为空 = 全体；未知/空 key 不生效")
@@ -4565,13 +4606,13 @@ func _test_19_v4_settlement() -> void:
 	var ge3 = _new_game(0, false, pe)
 	ge3.select_mode("endless")
 	ge3.start_game(0)
-	_trigger_lost(ge3, 16, 6000)
-	check(ge3.result.new_record and ge3.result.best_score == 6000 and ge3.result.best_wave == 16 and ge3.highscores["petri|normal|endless"] == {"score": 6000, "wave": 16, "stars": 2}, "无尽：分数与波数都刷新 → 6000/16/2 星", str(ge3.highscores["petri|normal|endless"]))
+	_trigger_lost(ge3, 23, 6000)
+	check(ge3.result.new_record and ge3.result.best_score == 6000 and ge3.result.best_wave == 23 and ge3.highscores["petri|normal|endless"] == {"score": 6000, "wave": 23, "stars": 2}, "无尽：分数与波数都刷新 → 6000/23/2 星", str(ge3.highscores["petri|normal|endless"]))
 	var ge4 = _new_game(0, false, pe)
 	ge4.select_mode("endless")
 	ge4.start_game(0)
 	_trigger_lost(ge4, 8, 1000)
-	check(not ge4.result.new_record and ge4.result.best_score == 6000 and ge4.result.best_wave == 16 and ge4.highscores["petri|normal|endless"] == {"score": 6000, "wave": 16, "stars": 2}, "无尽：分数与波数都更低 → 不算新纪录，记录不变")
+	check(not ge4.result.new_record and ge4.result.best_score == 6000 and ge4.result.best_wave == 23 and ge4.highscores["petri|normal|endless"] == {"score": 6000, "wave": 23, "stars": 2}, "无尽：分数与波数都更低 → 不算新纪录，记录不变")
 	var pn = _fresh_tmp_path("v4_normal_best")
 	var gn1 = _new_game(0, false, pn)
 	gn1.start_game(0)

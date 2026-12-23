@@ -508,17 +508,20 @@ func _finish(won: bool) -> void:
 			stars = 1
 			grade = "C"
 	else:
-		if wave >= 18:
+		var endless_b: int = Data.TOTAL_WAVES + 2
+		var endless_a: int = Data.TOTAL_WAVES + 6
+		var endless_s: int = Data.TOTAL_WAVES + 10
+		if wave >= endless_a:
 			stars = 3
-		elif wave >= 14:
+		elif wave >= endless_b:
 			stars = 2
 		else:
 			stars = 1
-		if wave >= 22:
+		if wave >= endless_s:
 			grade = "S"
-		elif wave >= 18:
+		elif wave >= endless_a:
 			grade = "A"
-		elif wave >= 14:
+		elif wave >= endless_b:
 			grade = "B"
 		else:
 			grade = "C"

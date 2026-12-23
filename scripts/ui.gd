@@ -2106,7 +2106,7 @@ func _draw_hud(state: String) -> void:
 	_draw_hud_health()
 	draw_line(Vector2(374, 14), Vector2(374, 42), UI.a(c.border_soft, 1.0), 1.0)
 
-	# 波次（普通：X/12；无尽：X · 无尽）
+	# 波次（普通：X/20；无尽：X · 无尽）
 	var wv: int = int(game.wave)
 	var endless: bool = _current_mode() == "endless"
 	if endless:
@@ -4242,7 +4242,7 @@ func _draw_result_damage_section(cx: float, res: Dictionary, stats: Dictionary, 
 ## 结算页「每波成绩」：144px 子容器内 —— 顶部栏 tab（332~354），变异圆点 369，柱条轨 379~433，波次数字 450
 func _draw_result_wave_section(cx: float, log_arr: Array, is_endless: bool, pal: Dictionary) -> void:
 	var mid: Rect2 = RESULT_MID_RECT
-	var items: Array = _wave_log_window(log_arr, 12)
+	var items: Array = _wave_log_window(log_arr, Data.TOTAL_WAVES)
 	var total_count: int = 0
 	for e in log_arr:
 		if e is Dictionary:
@@ -4263,19 +4263,21 @@ func _draw_result_wave_section(cx: float, log_arr: Array, is_endless: bool, pal:
 	for e in items:
 		max_score = maxi(max_score, maxi(0, int(e.get("score", 0))))
 	var n: int = items.size()
-	var slot_w: float = 42.0
-	var bar_w: float = 24.0
+	var slot_w: float = 42.0 if n <= 12 else minf(42.0, (mid.size.x - 32.0) / float(n))
+	var bar_w: float = 24.0 if n <= 12 else clampf(slot_w * 0.62, 12.0, 24.0)
 	var total_w: float = float(n) * slot_w - (slot_w - bar_w)
 	var x0: float = cx - total_w * 0.5
 	var track_top: float = RESULT_WAVE_TRACK_TOP
 	var track_h: float = RESULT_WAVE_TRACK_H
 	var mark_y: float = RESULT_WAVE_MARKER_Y
 	var label_y: float = RESULT_WAVE_LABEL_Y
+	var bar_radius: int = 6 if bar_w >= 20.0 else 4
+	var label_font: int = 9 if n <= 16 else 8
 	for i in range(n):
 		var e: Dictionary = items[i]
 		var bx: float = x0 + float(i) * slot_w + (slot_w - bar_w) * 0.5
 		var track := Rect2(bx, track_top, bar_w, track_h)
-		UI.draw_chip(self, track, pal.accent, {"selected": false, "hovered": false, "alpha": _cur_alpha * 0.55, "radius": 6, "bg_alpha": 0.10, "border_alpha": 0.30})
+		UI.draw_chip(self, track, pal.accent, {"selected": false, "hovered": false, "alpha": _cur_alpha * 0.55, "radius": bar_radius, "bg_alpha": 0.10, "border_alpha": 0.30})
 		var sc: int = maxi(0, int(e.get("score", 0)))
 		var ratio: float = float(sc) / float(maxi(1, max_score))
 		var bh: float = maxf(3.0, (track_h - 3.0) * ratio) if sc > 0 else 2.5
@@ -4293,7 +4295,7 @@ func _draw_result_wave_section(cx: float, log_arr: Array, is_endless: bool, pal:
 			draw_circle(Vector2(bx + bar_w * 0.5, mark_y), 3.0, mcol)
 			draw_circle(Vector2(bx + bar_w * 0.5 - 0.8, mark_y - 0.8), 1.0, Color(1, 1, 1, 0.65))
 		var wnum: int = int(e.get("wave", i + 1))
-		_text_center(bx + bar_w * 0.5, label_y, str(wnum), 9, _a(pal.text_dim, 0.90))
+		_text_center(bx + bar_w * 0.5, label_y, str(wnum), label_font, _a(pal.text_dim, 0.90))
 
 
 func _draw_result(state: String) -> void:
