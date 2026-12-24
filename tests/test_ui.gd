@@ -275,6 +275,14 @@ class HoverUI extends "res://scripts/ui.gd":
 		_apply_hover(hover_at(fake_mouse))
 
 
+# v17：带 get_primary_boss 的 mock（验证 Boss 血条优先走 game 方法分支）
+class BossInfoMock extends MockGame:
+	var primary: Dictionary = {}
+
+	func get_primary_boss() -> Dictionary:
+		return primary
+
+
 # v6：带 cycle_tower_target_mode 的 mock（验证 UI 优先调用 game 方法分支）
 class CycleMock extends MockGame:
 	var cycle_calls: int = 0
@@ -417,8 +425,9 @@ func _run() -> void:
 	await _test_v14b_boss_variants()
 	await _test_v14c_showcase_button()
 	await _test_v16_slim_banner()
+	await _test_v17_tactical_pause_and_boss_bar()
 
-	print("=== test_ui v16 结束：PASS=%d FAIL=%d ===" % [_pass_count, _fail_count])
+	print("=== test_ui v17 结束：PASS=%d FAIL=%d ===" % [_pass_count, _fail_count])
 	root.remove_child(_ui)
 	_ui.queue_free()
 	if FileAccess.file_exists(tut_path):
@@ -1050,22 +1059,26 @@ func _test_ready() -> void:
 	_eq(_mock.speed, 1.0, "cycle_speed: speed=2.5 → 1.0")
 	_mock.speed = 1.0
 
-	# 暂停按钮
+	# 暂停按钮（v17：纯战术暂停，不弹菜单遮罩）
 	_mock.sfx.clear()
 	var pr: Vector2 = _ui.pause_rect().get_center()
 	_mock.paused = false
+	_ui.pause_menu_open = false
 	_check(_ui.handle_click(pr), "暂停按钮点击返回 true")
 	_eq(_mock.paused, true, "暂停按钮 → paused=true")
+	_eq(_ui.is_pause_menu_open(), false, "暂停按钮只做战术暂停，不打开菜单弹窗")
 	_eq(_mock.sfx, ["click"], "暂停按钮发出 click")
-	_check(_ui.is_over_ui(Vector2(400, 300)), "暂停时 is_over_ui(战场) == true")
-	_check(_ui.handle_click(Vector2(400, 300)), "暂停时点击战场返回 true")
-	_eq(_mock.paused, true, "暂停时点击战场不会解除暂停")
-	_check(_ui.handle_click(Vector2(600, 20)), "暂停时点击顶部返回 true")
-	_eq(_mock.paused, true, "暂停时点击原暂停按钮位置不解除暂停")
+	_eq(_ui.is_over_ui(Vector2(400, 300)), false, "战术暂停时战场空地 is_over_ui == false（可自由布阵）")
+	_eq(_ui.handle_click(Vector2(400, 300)), false, "战术暂停时点击战场穿透返回 false")
+	_eq(_mock.paused, true, "战术暂停时点击战场不会解除暂停")
+	_check(_ui.is_over_ui(Vector2(600, 20)), "战术暂停时顶栏仍算 UI")
+	_check(_ui.handle_click(_ui.speed_rect().get_center()), "战术暂停时顶栏倍速按钮仍可点")
+	_eq(_mock.speed, 2.0, "战术暂停时倍速仍可切换")
+	_mock.speed = 1.0
 	_mock.sfx.clear()
-	_check(_ui.handle_click(_ui.pause_resume_rect().get_center()), "暂停面板继续按钮返回 true")
-	_eq(_mock.paused, false, "继续按钮解除暂停")
-	_eq(_mock.sfx, ["click"], "继续按钮发出 click")
+	_check(_ui.handle_click(pr), "战术暂停时再次点击暂停按钮返回 true")
+	_eq(_mock.paused, false, "再次点击暂停按钮恢复战斗")
+	_eq(_mock.sfx, ["click"], "恢复战斗发 click")
 
 	# 无尽模式召唤：波次继续递增
 	_mock.mode = "endless"
@@ -1466,9 +1479,9 @@ func _test_panel_bounds() -> void:
 
 
 func _test_pause() -> void:
-	print("-- 暂停面板：继续 / 重新开始 / 返回标题 --")
+	print("-- 暂停弹窗（v17 菜单弹窗）：继续 / 重新开始 / 返回标题 --")
 	_mock.state = "ready"
-	_mock.paused = true
+	_mock.paused = false
 	_mock.gold = 150
 	_mock.map_index = 2
 	_mock.map = Data.MAPS[2]
@@ -1478,23 +1491,37 @@ func _test_pause() -> void:
 	_mock.calls.clear()
 	_mock.sfx.clear()
 	_ui.selected_tower = {}
+	_ui.pause_menu_open = false
+	_ui._paused_before_menu = false
+	_ui.open_pause_menu()
+	_eq(_ui.pause_menu_open, true, "菜单按钮/API 打开 pause_menu_open")
+	_eq(_mock.paused, true, "打开菜单弹窗时强制暂停游戏")
+	_mock.calls.clear()
+	_mock.sfx.clear()
 
 	_check(_ui.is_over_ui(Vector2(400, 300)), "paused: is_over_ui(战场) == true")
 	_check(_ui.is_over_ui(Vector2(10, 10)), "paused: is_over_ui(任意) == true")
 	_check(_ui.handle_click(Vector2(400, 300)), "paused: 战场点击返回 true")
 	_eq(_mock.paused, true, "paused: 战场点击不解除暂停")
-	_check(_ui.handle_click(Vector2(600, 20)), "paused: 顶部点击返回 true")
-	_eq(_mock.paused, true, "paused: 顶部点击不解除暂停")
-	_check(_ui.handle_click(_ui.selected_panel_rect().get_center()), "paused: 点详情面板原位置返回 true")
-	_eq(_mock.paused, true, "paused: 点详情面板原位置不解除暂停")
-	_check(_ui.handle_click(_ui.result_restart_rect().get_center()), "paused: 点结算按钮原位置返回 true")
-	_eq(_mock.calls.size(), 0, "paused: 空白/其他位置点击无动作")
+	# 点弹窗外遮罩：关闭菜单并恢复打开前的暂停状态（此处打开前未暂停）
+	_check(_ui.handle_click(Vector2(600, 20)), "paused: 点弹窗外顶部返回 true")
+	_eq(_ui.pause_menu_open, false, "paused: 点弹窗外关闭菜单")
+	_eq(_mock.paused, false, "paused: 点弹窗外恢复未暂停（_paused_before_menu）")
+	# 重新打开：弹窗内空白 / 非按钮区域只消费不动作、不穿透
+	_ui.open_pause_menu()
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_check(_ui.handle_click(Vector2(576, 230)), "paused: 点弹窗内空白返回 true")
+	_eq(_mock.paused, true, "paused: 弹窗内空白不解除暂停")
+	_check(_ui.handle_click(_ui.result_restart_rect().get_center()), "paused: 点弹窗内原结算按钮位置返回 true")
+	_eq(_mock.calls.size(), 0, "paused: 弹窗内空白/其他位置点击无动作")
 	_ui.selected_tower = {"type": "neutrophil", "level": 1}
 	_ui.selected_build_type = "killer_t"
 	_check(_ui.handle_click(_ui.pause_back_rect().position + Vector2(3, 3)), "paused: 点返回标题左上角返回 true")
 	_check(_mock.calls.has("back_to_menu"), "paused: 返回标题调用 back_to_menu")
 	_eq(_mock.state, "menu", "paused: 返回标题后 state=menu")
 	_eq(_mock.paused, false, "paused: 返回标题后 paused=false")
+	_eq(_ui.pause_menu_open, false, "paused: 返回标题后菜单关闭")
 	_eq(_mock.map_index, 2, "paused: 返回标题保留地图")
 	_eq(_mock.difficulty_index, 2, "paused: 返回标题保留难度")
 	_eq(_mock.mode, "endless", "paused: 返回标题保留模式")
@@ -1503,12 +1530,13 @@ func _test_pause() -> void:
 
 	# 重新开始
 	_mock.state = "fighting"
-	_mock.paused = true
+	_mock.paused = false
 	_mock.map_index = 1
 	_mock.map = Data.MAPS[1]
 	_mock.difficulty_index = 0
 	_mock.difficulty = Data.DIFFICULTIES[0]
 	_mock.mode = "normal"
+	_ui.open_pause_menu()
 	_ui.selected_build_type = "killer_t"
 	_ui.selected_tower = {"type": "neutrophil", "level": 1}
 	_ui._boss_warn_t = 1.2
@@ -1517,6 +1545,7 @@ func _test_pause() -> void:
 	_check(_ui.handle_click(_ui.pause_restart_rect().get_center()), "paused: 点击重新开始返回 true")
 	_check(_mock.calls.has("restart"), "paused: restart 被调用")
 	_eq(_mock.paused, false, "paused: 重开后 paused=false")
+	_eq(_ui.pause_menu_open, false, "paused: 重开后菜单关闭")
 	_eq(_mock.state, "ready", "paused: 重开后 state=ready")
 	_eq(_ui.selected_tower, {}, "paused: 重开后清空 selected_tower")
 	_eq(_ui.selected_build_type, "neutrophil", "paused: 重开后 selected_build_type 重置")
@@ -1527,21 +1556,25 @@ func _test_pause() -> void:
 
 	# 继续（ready）
 	_mock.state = "ready"
-	_mock.paused = true
+	_mock.paused = false
+	_ui.open_pause_menu()
 	_mock.sfx.clear()
 	_check(_ui.handle_click(_ui.pause_resume_rect().get_center()), "paused(ready): 继续返回 true")
 	_eq(_mock.paused, false, "paused(ready): 继续解除暂停")
-	_eq(_mock.sfx, ["click"], "paused(ready): 继续发出 click")
+	_eq(_ui.pause_menu_open, false, "paused(ready): 继续关闭菜单弹窗")
+	_eq(_mock.sfx, ["panel_close"], "paused(ready): 继续关闭发 panel_close")
 
 	# 继续（fighting）
 	_mock.state = "fighting"
-	_mock.paused = true
+	_mock.paused = false
+	_ui.open_pause_menu()
 	_mock.calls.clear()
 	_mock.sfx.clear()
 	_check(_ui.handle_click(_ui.pause_resume_rect().get_center()), "paused(fighting): 继续返回 true")
 	_eq(_mock.paused, false, "paused(fighting): 继续解除暂停")
+	_eq(_ui.pause_menu_open, false, "paused(fighting): 继续关闭菜单弹窗")
 	_eq(_mock.state, "fighting", "paused(fighting): 继续保持在 fighting")
-	_eq(_mock.sfx, ["click"], "paused(fighting): 继续发出 click")
+	_eq(_mock.sfx, ["panel_close"], "paused(fighting): 继续关闭发 panel_close")
 	_mock.state = "ready"
 	_mock.mode = "normal"
 	_mock.map_index = 0
@@ -1697,12 +1730,15 @@ func _test_hover() -> void:
 	_ui.selected_tower = {}
 	_eq(_ui.hover_at(_ui.selected_branch_rect(0).get_center()), "", "未选塔: 原分支位置 hover == 空")
 
-	# 暂停（3 个按钮）
-	_mock.paused = true
+	# 菜单弹窗（3 个按钮）
+	_mock.state = "ready"
+	_mock.paused = false
+	_ui.open_pause_menu()
 	_eq(_ui.hover_at(_ui.pause_resume_rect().get_center()), "resume", "paused: hover_at(继续) == resume")
 	_eq(_ui.hover_at(_ui.pause_restart_rect().get_center()), "pause_restart", "paused: hover_at(重开) == pause_restart")
 	_eq(_ui.hover_at(_ui.pause_back_rect().get_center()), "pause_back", "paused: hover_at(返回标题) == pause_back")
 	_eq(_ui.hover_at(Vector2(576, 220)), "", "paused: hover_at(暂停标题) == 空")
+	_ui.close_pause_menu()
 	_mock.paused = false
 
 	# 结算（2 个按钮）
@@ -2112,8 +2148,10 @@ func _test_draw_states() -> void:
 	_ui._boss_warn_t = 0.08
 	await _wait_frames(2)
 
-	# ── 暂停遮罩：3 个按钮 hover ──
-	_mock.paused = true
+	# ── 菜单弹窗：3 个按钮 hover ──
+	_mock.state = "ready"
+	_mock.paused = false
+	_ui.open_pause_menu()
 	_ui.fake_mouse = _ui.pause_resume_rect().get_center()
 	await _wait_frames(2)
 	_ui.fake_mouse = _ui.pause_restart_rect().get_center()
@@ -2122,6 +2160,7 @@ func _test_draw_states() -> void:
 	await _wait_frames(2)
 	_ui.selected_tower = {}
 	_ui.fake_mouse = Vector2(-1, -1)
+	_ui.close_pause_menu()
 	_mock.paused = false
 	_mock.mode = "normal"
 
@@ -2346,8 +2385,11 @@ func _test_v4_mutation_banner() -> void:
 	await _wait_frames(3)
 	_ui._boss_warn_t = 0.0
 	_mock.paused = true
-	_eq(_ui.ready_banner_visible(), false, "暂停时 ready 横幅隐藏")
+	_eq(_ui.ready_banner_visible(), true, "v17: 战术暂停（未开菜单）时 ready 预告细条仍保持可见")
 	_mock.paused = false
+	_ui.open_pause_menu()
+	_eq(_ui.ready_banner_visible(), false, "v17: 菜单弹窗打开时 ready 预告细条隐藏")
+	_ui.close_pause_menu()
 	_mock.state = "fighting"
 	_eq(_ui.ready_banner_visible(), false, "fighting 状态不显示 ready 横幅")
 	_mock.state = "ready"
@@ -2777,17 +2819,19 @@ func _test_v5_sounds() -> void:
 	await _wait_frames(3)
 	_eq(_mock.sfx.count("panel_close"), 1, "panel_close：关闭后不重复")
 
-	# 暂停面板
-	_mock.sfx.clear()
-	_mock.paused = true
-	await _wait_frames(3)
-	_eq(_mock.sfx.count("panel_open"), 1, "panel_open：暂停面板打开一次")
-	await _wait_frames(4)
-	_eq(_mock.sfx.count("panel_open"), 1, "panel_open：暂停停留不重复")
-	_mock.sfx.clear()
+	# 菜单弹窗（v17：与战术暂停解耦）
+	_mock.state = "ready"
 	_mock.paused = false
+	_mock.sfx.clear()
+	_ui.open_pause_menu()
 	await _wait_frames(3)
-	_eq(_mock.sfx.count("panel_close"), 1, "panel_close：暂停关闭一次")
+	_eq(_mock.sfx.count("panel_open"), 1, "panel_open：菜单弹窗打开一次")
+	await _wait_frames(4)
+	_eq(_mock.sfx.count("panel_open"), 1, "panel_open：菜单停留不重复")
+	_mock.sfx.clear()
+	_ui.close_pause_menu()
+	await _wait_frames(3)
+	_eq(_mock.sfx.count("panel_close"), 1, "panel_close：菜单弹窗关闭一次")
 
 	# 结算面板
 	_mock.sfx.clear()
@@ -2974,9 +3018,11 @@ func _test_v5_draw_and_anim() -> void:
 		_ui.fake_mouse = _ui.card_rect(i).get_center()
 		await _wait_frames(1)
 
-	# 暂停遮罩 + 动画
+	# 菜单弹窗 + 动画
 	_mock.sfx.clear()
-	_mock.paused = true
+	_mock.state = "ready"
+	_mock.paused = false
+	_ui.open_pause_menu()
 	_ui.fake_mouse = _ui.pause_resume_rect().get_center()
 	await _wait_frames(1)
 	_check(_ui._anim_alpha("pause") >= 0.0 and _ui._anim_alpha("pause") <= 1.0, "暂停动画 alpha 在 0–1")
@@ -2986,6 +3032,7 @@ func _test_v5_draw_and_anim() -> void:
 	await _wait_frames(2)
 	_ui.fake_mouse = _ui.pause_back_rect().get_center()
 	await _wait_frames(2)
+	_ui.close_pause_menu()
 	_mock.paused = false
 	_ui.fake_mouse = Vector2(10, 10)
 	await _wait_frames(3)
@@ -3118,13 +3165,14 @@ func _test_v4_buttons() -> void:
 	_mock.paused = false
 	_ui.fake_mouse = Vector2(-1, -1)
 	await _wait_frames(2)
-	# 标题页 / 暂停页 绘制（提示含 M 静音 / U·S）多帧无错
+	# 标题页 / 菜单弹窗 绘制（提示含 M 静音 / U·S）多帧无错
 	_mock.state = "menu"
 	await _wait_frames(2)
 	_mock.state = "ready"
-	_mock.paused = true
-	await _wait_frames(2)
 	_mock.paused = false
+	_ui.open_pause_menu()
+	await _wait_frames(2)
+	_ui.close_pause_menu()
 	await _wait_frames(2)
 
 
@@ -3676,10 +3724,11 @@ func _test_v6_ui() -> void:
 	_mock.speed = 3.0
 	_eq(_ui.top_icon_tooltip_text("speed"), "倍速 ×3 [F]", "speed Tooltip: ×3")
 	_mock.speed = 1.0
-	_eq(_ui.top_icon_tooltip_text("pause"), "暂停 [P]", "pause Tooltip: 未暂停显示暂停")
+	_eq(_ui.top_icon_tooltip_text("pause"), "战术暂停 [P]（可自由布阵）", "v17: pause Tooltip: 未暂停显示战术暂停")
 	_mock.paused = true
-	_eq(_ui.top_icon_tooltip_text("pause"), "继续 [P]", "pause Tooltip: 已暂停显示继续")
+	_eq(_ui.top_icon_tooltip_text("pause"), "继续战斗 [P]", "v17: pause Tooltip: 已暂停显示继续战斗")
 	_mock.paused = false
+	_eq(_ui.top_icon_tooltip_text("menu_btn"), "菜单 / 设置 [Esc]", "v17: menu_btn Tooltip 文案")
 	_eq(_ui.top_icon_tooltip_text("mute"), "静音 [M]", "mute Tooltip: 未静音显示静音")
 	_ui.muted = true
 	_eq(_ui.top_icon_tooltip_text("mute"), "取消静音 [M]", "mute Tooltip: 已静音显示取消静音")
@@ -3920,9 +3969,10 @@ func _test_v7_ui() -> void:
 	_ui.fake_mouse = Vector2(-1, -1)
 	_ui.close_codex()
 
-	# 暂停页入口 + 不穿透 + 开始/重开/返回标题重置
+	# 菜单弹窗内手册入口 + 不穿透 + 开始/重开/返回标题重置
 	_mock.state = "ready"
-	_mock.paused = true
+	_mock.paused = false
+	_ui.open_pause_menu()
 	await _wait_frames(2)
 	var pbtn: Rect2 = _ui.codex_button_rect()
 	_eq(pbtn, Rect2(628, 134, 136, 28), "暂停页手册按钮 (628,134,136,28)")
@@ -3944,7 +3994,8 @@ func _test_v7_ui() -> void:
 	_eq(_ui.is_codex_open(), false, "request_restart 关闭手册")
 	_eq(_ui.result_tab, "waves", "request_restart 重置 result_tab")
 	_mock.state = "ready"
-	_mock.paused = true
+	_mock.paused = false
+	_ui.open_pause_menu()
 	_ui.open_codex("towers")
 	_ui._back_to_menu()
 	_eq(_ui.is_codex_open(), false, "back_to_menu 关闭手册")
@@ -4065,15 +4116,16 @@ func _test_v7_ui() -> void:
 	_eq(_ui.result_tab, "waves", "返回标题后 result_tab 重置")
 	await _wait_frames(2)
 
-	# ── 4. 暂停页分轨音量滑条 ─────────────────────────
+	# ── 4. 菜单弹窗分轨音量滑条 ─────────────────────────
 	_mock.state = "ready"
-	_mock.paused = true
+	_mock.paused = false
 	_mock.gold = 500
 	_mock.towers.clear()
 	_ui.selected_tower = {}
 	_ui.music_volume = 1.0
 	_ui.sfx_volume = 1.0
 	_ui._pause_drag = ""
+	_ui.open_pause_menu()
 	await _wait_frames(2)
 	var mr: Rect2 = _ui.pause_music_slider_rect()
 	var sr: Rect2 = _ui.pause_sfx_slider_rect()
@@ -4160,18 +4212,20 @@ func _test_v7_ui() -> void:
 	_ui.fake_mouse = Vector2(-1, -1)
 	await _wait_frames(1)
 
-	# 原有暂停按钮不受影响
+	# 原有菜单弹窗按钮不受影响
 	_mock.sfx.clear()
 	_check(_ui.handle_click(_ui.pause_resume_rect().get_center()), "暂停(音量后): 点继续返回 true")
 	_eq(_mock.paused, false, "暂停(音量后): 继续解除暂停")
-	_eq(_mock.sfx, ["click"], "暂停(音量后): 继续发 click")
-	_mock.paused = true
+	_eq(_ui.pause_menu_open, false, "暂停(音量后): 继续关闭菜单弹窗")
+	_eq(_mock.sfx, ["panel_close"], "暂停(音量后): 继续关闭发 panel_close")
+	_ui.open_pause_menu()
 	_mock.calls.clear()
 	_mock.sfx.clear()
 	_check(_ui.handle_click(_ui.pause_restart_rect().get_center()), "暂停(音量后): 点重新开始返回 true")
 	_check(_mock.calls.has("restart"), "暂停(音量后): 重新开始调用 restart")
 	_eq(_mock.paused, false, "暂停(音量后): 重开解除暂停")
-	_mock.paused = true
+	_eq(_ui.pause_menu_open, false, "暂停(音量后): 重开后菜单关闭")
+	_ui.open_pause_menu()
 	_mock.calls.clear()
 	_mock.sfx.clear()
 	_check(_ui.handle_click(_ui.pause_back_rect().get_center()), "暂停(音量后): 点返回标题返回 true")
@@ -4563,8 +4617,8 @@ func _test_v10_layout_no_overflow() -> void:
 	_check(not speed_r.intersects(pause_r) and not speed_r.intersects(call_r) and not speed_r.intersects(mute_r), "v10: 倍速按钮与召唤/暂停/静音均无重叠")
 	_check(call_r.end.x <= speed_r.position.x, "v10: 召唤按钮不压住倍速按钮")
 	_check(speed_r.end.x <= pause_r.position.x and pause_r.end.x <= mute_r.position.x, "v10: 顶栏按钮从左到右排列")
-	_eq(pause_r.position.x - speed_r.end.x, 8.0, "v10: 倍速与暂停间距 8px")
-	_eq(mute_r.position.x - pause_r.end.x, 8.0, "v10: 暂停与静音间距 8px")
+	_eq(pause_r.position.x - speed_r.end.x, 6.0, "v17: 倍速与暂停间距 6px（给菜单按钮腾位）")
+	_eq(mute_r.position.x - pause_r.end.x, 6.0, "v17: 暂停与静音间距 6px")
 	_check(speed_r.position.y >= 0.0 and speed_r.end.y <= Data.TOP_BAR_HEIGHT, "v10: 倍速按钮在顶栏内")
 	_check(mute_r.end.x <= 1140.0, "v10: 最右静音按钮不超出 1140")
 	var max_extra_w: float = 0.0
@@ -4725,9 +4779,10 @@ func _test_v10_layout_no_overflow() -> void:
 	_mock.towers.clear()
 	_ui.selected_tower = {}
 
-	# ── 4. 暂停弹窗：按钮 / 滑条 / 手册入口全部在面板内且互不重叠 ──
+	# ── 4. 菜单弹窗：按钮 / 滑条 / 手册入口全部在面板内且互不重叠 ──
 	_mock.state = "ready"
-	_mock.paused = true
+	_mock.paused = false
+	_ui.open_pause_menu()
 	await _wait_frames(2)
 	var pp: Rect2 = UIScript.PAUSE_PANEL_RECT
 	_eq(pp, Rect2(376, 124, 400, 422), "v10: 暂停面板 (376,124,400,422)")
@@ -4755,6 +4810,7 @@ func _test_v10_layout_no_overflow() -> void:
 	await _wait_frames(2)
 	_eq(_ui._hover_id, "codex_btn", "v10: 暂停页手册按钮悬停正常")
 	_ui.fake_mouse = Vector2(-1, -1)
+	_ui.close_pause_menu()
 	_mock.paused = false
 	await _wait_frames(2)
 
@@ -5508,3 +5564,322 @@ func _banner_actual_row_width(segs: Array, lay: Dictionary) -> float:
 	if n_show < segs.size():
 		total += gap + _ui._text_w("…", fs)
 	return total
+
+
+func _test_v17_tactical_pause_and_boss_bar() -> void:
+	print("-- v17：战术暂停不弹框 + 顶栏菜单按钮 + 撤回文案 + Boss 顶部大血条 --")
+	_ui.tutorial_done = true
+	_ui.tutorial_active = false
+	_ui.tutorial_step = 0
+	_ui.fake_mouse = Vector2(-1, -1)
+	_ui.codex_open = false
+	_ui.menu_prep_open = false
+	_ui.pause_menu_open = false
+	_ui._paused_before_menu = false
+	_ui._boss_warn_t = 0.0
+	_ui._boss_warn_variant = ""
+	_ui._banner_dismissed_wave = -1
+	_ui.selected_tower = {}
+	_ui.selected_build_type = "neutrophil"
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.mode = "normal"
+	_mock.wave = 0
+	_mock.gold = 999
+	_mock.health = Data.MAX_HEALTH
+	_mock.towers.clear()
+	_mock.enemies.clear()
+	_mock.calls.clear()
+	_mock.sfx.clear()
+
+	# ── 1. 顶栏 4 图标 + 菜单按钮几何 ──
+	var cr: Rect2 = _ui.call_wave_rect()
+	var sr: Rect2 = _ui.speed_rect()
+	var pr: Rect2 = _ui.pause_rect()
+	var mr: Rect2 = _ui.mute_rect()
+	var mnr: Rect2 = _ui.menu_button_rect()
+	_eq(cr, Rect2(772, 6, 184, 44), "v17: call_wave_rect == (772,6,184,44)")
+	_eq(sr, Rect2(966, 10, 48, 36), "v17: speed_rect == (966,10,48,36)")
+	_eq(pr, Rect2(1020, 10, 36, 36), "v17: pause_rect == (1020,10,36,36)")
+	_eq(mr, Rect2(1062, 10, 36, 36), "v17: mute_rect == (1062,10,36,36)")
+	_eq(mnr, Rect2(1104, 10, 36, 36), "v17: menu_button_rect == (1104,10,36,36)")
+	_eq(sr.position.x - cr.end.x, 10.0, "v17: 召唤按钮与倍速间距 10")
+	_check(not cr.intersects(sr) and not sr.intersects(pr) and not pr.intersects(mr) and not mr.intersects(mnr), "v17: 顶栏 5 个右侧控件互不重叠")
+	_check(sr.end.x <= pr.position.x and pr.end.x <= mr.position.x and mr.end.x <= mnr.position.x, "v17: 4 图标按钮从左到右排列")
+	for rc in [cr, sr, pr, mr, mnr]:
+		_check(rc.position.y >= 0.0 and rc.end.y <= Data.TOP_BAR_HEIGHT, "v17: 顶栏控件 %s 在顶栏内" % str(rc))
+	_check(mnr.end.x <= 1140.0, "v17: 最右菜单按钮不超出 1140")
+	_check(cr.position.x > 765.0, "v17: 召唤按钮左缘 772 不压地图胶囊最大右缘 ~765")
+	_eq(_ui.hover_at(mnr.get_center()), "menu_btn", "v17: hover_at(菜单按钮) == menu_btn")
+	_eq(_ui.top_icon_tooltip_text("menu_btn"), "菜单 / 设置 [Esc]", "v17: 菜单按钮 Tooltip 文案")
+	_check(_ui.top_icon_tooltip_rect("menu_btn").end.x <= 1144.0, "v17: 菜单 Tooltip 右缘 <= 1144")
+	_eq(_ui.top_icon_tooltip_text("pause"), "战术暂停 [P]（可自由布阵）", "v17: 未暂停时暂停按钮 Tooltip 文案")
+	_mock.paused = true
+	_eq(_ui.top_icon_tooltip_text("pause"), "继续战斗 [P]", "v17: 已暂停时暂停按钮 Tooltip 文案")
+	_mock.paused = false
+
+	# ── 2. toggle_pause：纯战术暂停，绝不打开菜单弹窗 ──
+	_mock.state = "ready"
+	_mock.paused = false
+	_ui.pause_menu_open = false
+	_mock.sfx.clear()
+	_ui.toggle_pause()
+	_eq(_mock.paused, true, "v17: toggle_pause 切到暂停")
+	_eq(_ui.pause_menu_open, false, "v17: toggle_pause 不打开 pause_menu_open")
+	_eq(_ui.is_pause_menu_open(), false, "v17: is_pause_menu_open == false")
+	_ui.toggle_pause()
+	_eq(_mock.paused, false, "v17: 再次 toggle_pause 恢复战斗")
+	_eq(_ui.pause_menu_open, false, "v17: 仍未打开菜单弹窗")
+	# 顶栏暂停按钮同理
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.pause_rect().get_center()), "v17: 顶栏暂停按钮点击返回 true")
+	_eq(_mock.paused, true, "v17: 顶栏暂停按钮 → 战术暂停")
+	_eq(_ui.pause_menu_open, false, "v17: 顶栏暂停按钮不弹菜单遮罩")
+	_eq(_mock.sfx, ["click"], "v17: 暂停按钮发 click")
+
+	# ── 3. 战术暂停下：自由布阵/选塔/升级/索敌/撤回；预告细条与轻提示可见；点击穿透 ──
+	_mock.state = "ready"
+	_mock.paused = true
+	_mock.gold = 600
+	_mock.towers.clear()
+	_ui.selected_tower = {}
+	_ui._banner_dismissed_wave = -1
+	_eq(_ui.is_over_ui(Vector2(400, 300)), false, "v17: 战术暂停时战场空地 is_over_ui == false")
+	_eq(_ui.handle_click(Vector2(400, 300)), false, "v17: 战术暂停时战场点击返回 false（交给 main）")
+	_eq(_ui.hover_at(Vector2(400, 300)), "", "v17: 战术暂停时战场 hover 为空")
+	_check(_ui.ready_banner_visible(), "v17: 战术暂停且未选塔时预告细条保持可见")
+	_eq(_ui.handle_click(_ui.ready_banner_close_rect().get_center()), true, "v17: 战术暂停时预告条 × 仍可关闭")
+	_ui._banner_dismissed_wave = -1
+	_eq(_ui.ready_banner_visible(), true, "v17: 重置后预告细条恢复可见")
+	# 轻量状态提示区域点击穿透
+	_eq(_ui.is_over_ui(Vector2(576, 543)), false, "v17: 战术暂停轻提示区域点击穿透（is_over_ui false）")
+	_eq(_ui.handle_click(Vector2(576, 543)), false, "v17: 战术暂停轻提示区域 handle_click false")
+	# 顶栏其他按钮可点：倍速 / 静音 / 菜单
+	_mock.speed = 1.0
+	_check(_ui.handle_click(_ui.speed_rect().get_center()), "v17: 战术暂停时倍速按钮可点")
+	_eq(_mock.speed, 2.0, "v17: 战术暂停时倍速正常切换")
+	_mock.speed = 1.0
+	# 底部建塔卡可点选
+	_ui.selected_build_type = "neutrophil"
+	_check(_ui.handle_click(_ui.card_rect(2).get_center()), "v17: 战术暂停时建造卡可点")
+	_eq(_ui.selected_build_type, Data.TOWER_ORDER[2], "v17: 战术暂停时建造卡正常切塔")
+	_ui.selected_build_type = "neutrophil"
+	# 选塔面板可见、可升级、可索敌、可切换撤回
+	_mock.towers.clear()
+	var tp: Dictionary = _spawn_tower("neutrophil", 1, "")
+	_ui.selected_tower = tp
+	await _wait_frames(2)
+	_check(_ui._hud_view._panel_active_flags().get("selected", false), "v17: 战术暂停时详情面板仍为活跃状态（不因暂停隐藏）")
+	_check(_ui.is_over_ui(_ui.selected_panel_rect().get_center()), "v17: 战术暂停时详情面板算 UI 命中")
+	_check(_ui.handle_click(_ui.selected_branch_rect(0).get_center()), "v17: 战术暂停时点分支升级返回 true")
+	_eq(int(tp.get("level", 1)), 2, "v17: 战术暂停时分支升级实际生效")
+	_eq(str(tp.get("branch", "")), "burst", "v17: 战术暂停时升级到 burst 分支")
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.selected_target_rect().get_center()), "v17: 战术暂停时点索敌胶囊返回 true")
+	_eq(str(tp.get("target_mode", "")), "strong", "v17: 战术暂停时索敌切换生效")
+	# 撤回 fresh 新塔（选中面板可点）
+	var tf: Dictionary = _spawn_tower("plasma", 1, "")
+	tf["fresh"] = true
+	_ui.selected_tower = tf
+	var gold_before: int = _mock.gold
+	_check(_ui.handle_click(_ui.selected_sell_rect().get_center()), "v17: 战术暂停时点撤回/出售返回 true")
+	_check(_mock.towers.has(tf) == false, "v17: 战术暂停时撤回新塔移除成功")
+	_check(_mock.gold > gold_before, "v17: 战术暂停时撤回返还金币")
+	_ui.selected_tower = {}
+	_mock.towers.clear()
+	await _wait_frames(2)
+
+	# ── 4. 菜单按钮 / open_pause_menu / close_pause_menu ──
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.gold = 500
+	_ui.pause_menu_open = false
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.menu_button_rect().get_center()), "v17: 点顶栏菜单按钮返回 true")
+	_eq(_ui.pause_menu_open, true, "v17: 菜单按钮打开 pause_menu_open")
+	_eq(_mock.paused, true, "v17: 打开菜单弹窗时游戏暂停")
+	_eq(_ui._press_id, "menu_btn", "v17: 菜单按钮按下反馈")
+	_check(_mock.sfx.has("panel_open"), "v17: 打开菜单弹窗播 panel_open")
+	_check(_ui._hud_view._panel_active_flags().get("pause", false), "v17: _panel_active_flags()['pause'] == pause_menu_open")
+	_check(_ui.is_over_ui(Vector2(400, 300)), "v17: 菜单弹窗打开时全屏遮罩拦截")
+	_check(_ui.handle_click(Vector2(400, 300)), "v17: 菜单弹窗打开时战场点击被吞")
+	_eq(_ui.hover_at(_ui.pause_resume_rect().get_center()), "resume", "v17: 菜单弹窗继续按钮 hover")
+	_eq(_ui.hover_at(_ui.speed_rect().get_center()), "", "v17: 菜单弹窗打开时底层顶栏不再响应 hover")
+	_ui.fake_mouse = _ui.pause_resume_rect().get_center()
+	await _wait_frames(3)
+	_eq(_ui._hover_id, "resume", "v17: 菜单弹窗继续按钮悬停识别")
+	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(1)
+	# 点「继续游戏」恢复战斗
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.pause_resume_rect().get_center()), "v17: 点继续游戏返回 true")
+	_eq(_ui.pause_menu_open, false, "v17: 继续游戏关闭菜单弹窗")
+	_eq(_mock.paused, false, "v17: 继续游戏恢复战斗")
+	_eq(_mock.sfx, ["panel_close"], "v17: 继续游戏播 panel_close")
+	# 先战术暂停再开菜单：点弹窗外关闭后恢复到“仍然暂停”
+	_mock.paused = true
+	_ui.open_pause_menu()
+	_eq(_ui._paused_before_menu, true, "v17: 记录打开菜单前已处于战术暂停")
+	_check(_ui.handle_click(Vector2(40, 620)), "v17: 点弹窗外遮罩关闭返回 true")
+	_eq(_ui.pause_menu_open, false, "v17: 点弹窗外关闭菜单")
+	_eq(_mock.paused, true, "v17: 关闭后恢复菜单前的战术暂停状态")
+	_eq(_ui._paused_before_menu, false, "v17: 关闭后重置 _paused_before_menu")
+	# 未暂停时开菜单：点弹窗外关闭恢复为未暂停
+	_mock.paused = false
+	_ui.open_pause_menu()
+	_check(_ui.handle_click(Vector2(40, 620)), "v17: 未暂停时开菜单点外关闭返回 true")
+	_eq(_mock.paused, false, "v17: 点外关闭恢复到未暂停")
+	# toggle_pause 在菜单打开时关闭菜单并恢复战斗
+	_ui.open_pause_menu()
+	_eq(_ui.pause_menu_open, true, "v17: 重新打开菜单")
+	_ui.toggle_pause()
+	_eq(_ui.pause_menu_open, false, "v17: 菜单打开时 toggle_pause 关闭菜单")
+	_eq(_mock.paused, false, "v17: 菜单打开时 toggle_pause 恢复战斗")
+	# toggle_pause_menu / is_pause_menu_open
+	_ui.toggle_pause_menu()
+	_eq(_ui.is_pause_menu_open(), true, "v17: toggle_pause_menu 打开")
+	_eq(_mock.paused, true, "v17: toggle_pause_menu 打开时暂停")
+	_ui.toggle_pause_menu()
+	_eq(_ui.is_pause_menu_open(), false, "v17: toggle_pause_menu 关闭")
+	_eq(_mock.paused, false, "v17: toggle_pause_menu 关闭并恢复战斗")
+	# 状态重置
+	_ui.open_pause_menu()
+	_ui.request_restart()
+	_eq(_ui.pause_menu_open, false, "v17: request_restart 关闭菜单弹窗")
+	_eq(_ui._paused_before_menu, false, "v17: request_restart 清空 _paused_before_menu")
+	_mock.state = "ready"
+	_ui.open_pause_menu()
+	_ui.on_event("restart", {})
+	_eq(_ui.pause_menu_open, false, "v17: on_event(restart) 关闭菜单弹窗")
+	_mock.state = "ready"
+	_ui.open_pause_menu()
+	_ui._back_to_menu()
+	_eq(_ui.pause_menu_open, false, "v17: _back_to_menu 关闭菜单弹窗")
+	_mock.state = "menu"
+	_ui.open_pause_menu()
+	_eq(_ui.pause_menu_open, false, "v17: 非 ready/fighting 状态 open_pause_menu 无效")
+	_mock.state = "ready"
+	_mock.paused = false
+
+	# ── 5. 未开火新塔 100% 撤回文案与青绿样式 ──
+	_eq(_ui.sell_button_label(75, true), "撤回 (S) +75 金", "v17: fresh 塔按钮文案 == 撤回 (S) +75 金")
+	_eq(_ui.sell_button_label(75, false), "出售 (S) +75 金", "v17: 非 fresh 塔按钮文案 == 出售 (S) +75 金")
+	_eq(_ui.sell_button_label(75), "出售 (S) +75 金", "v17: sell_button_label 单参调用向后兼容")
+	_mock.towers.clear()
+	var tfresh: Dictionary = _spawn_tower("neutrophil", 1, "")
+	tfresh["fresh"] = true
+	_ui.selected_tower = tfresh
+	_mock.gold = 500
+	await _wait_frames(3)
+	var told: Dictionary = _spawn_tower("neutrophil", 1, "")
+	told["fresh"] = false
+	_ui.selected_tower = told
+	await _wait_frames(2)
+	_ui.selected_tower = {}
+	_mock.towers.clear()
+
+	# ── 6. Boss 顶部大血条 ──
+	var boss_a: Dictionary = {"kind": "boss", "hp": 1420.0, "max_hp": 2000.0, "shield": 240.0, "max_shield": 240.0, "enraged": false, "boss_variant": "aegis"}
+	_mock.enemies.clear()
+	_mock.enemies.append(boss_a)
+	_mock.state = "fighting"
+	_mock.paused = false
+	_mock.wave = 6
+	_ui.pause_menu_open = false
+	_ui.codex_open = false
+	_ui._boss_warn_t = 0.0
+	_ui.selected_tower = {}
+	_eq(_ui.boss_bar_rect(), Rect2(306, 60, 540, 28), "v17: boss_bar_rect == (306,60,540,28)")
+	_eq(_ui.boss_bar_visible(), true, "v17: Boss 存活且无警报时 boss_bar_visible == true")
+	var bi: Dictionary = _ui._overlay_view._primary_boss_info()
+	_eq(str(bi.get("name", "")), "重盾超级细菌", "v17: Boss 血条名取变体名")
+	_eq(int(bi.get("count", 0)), 1, "v17: Boss 数量为 1")
+	_check(absf(float(bi.get("hp", 0.0)) - 1420.0) < 0.01 and absf(float(bi.get("max_hp", 0.0)) - 2000.0) < 0.01, "v17: Boss hp/max_hp 正确")
+	_eq(int((bi.get("summon_thresholds", []) as Array).size()), 2, "v17: 召唤阈值刻度 2 个")
+	_check(absf(float(bi.get("enrage_threshold", 0.0)) - 0.30) < 0.001, "v17: 狂暴阈值 0.30")
+	# 点击穿透
+	var bcenter: Vector2 = _ui.boss_bar_rect().get_center()
+	_eq(_ui.is_over_ui(bcenter), false, "v17: Boss 血条正文 is_over_ui == false（穿透）")
+	_eq(_ui.handle_click(bcenter), false, "v17: Boss 血条正文 handle_click == false（穿透）")
+	_eq(_ui.hover_at(bcenter), "", "v17: Boss 血条正文 hover_at == 空")
+	await _wait_frames(3)
+	# 警报 / 菜单 / 手册 / 状态切换时自动隐藏
+	_ui._boss_warn_t = 1.0
+	_eq(_ui.boss_bar_visible(), false, "v17: Boss 警报期间血条隐藏")
+	_ui._boss_warn_t = 0.0
+	_eq(_ui.boss_bar_visible(), true, "v17: 警报结束血条恢复")
+	_ui.open_pause_menu()
+	_eq(_ui.boss_bar_visible(), false, "v17: 菜单弹窗打开时 Boss 血条隐藏")
+	_ui.close_pause_menu(true)
+	_eq(_ui.boss_bar_visible(), true, "v17: 关闭菜单后 Boss 血条恢复")
+	_ui.open_codex()
+	_eq(_ui.boss_bar_visible(), false, "v17: 免疫手册打开时 Boss 血条隐藏")
+	_ui.close_codex()
+	_eq(_ui.boss_bar_visible(), true, "v17: 关闭手册后 Boss 血条恢复")
+	_mock.state = "ready"
+	_eq(_ui.boss_bar_visible(), false, "v17: 准备期不显示 Boss 血条")
+	_mock.state = "fighting"
+	boss_a["hp"] = 0.0
+	_eq(_ui.boss_bar_visible(), false, "v17: Boss 死亡后血条隐藏")
+	boss_a["hp"] = 1420.0
+	# 多 Boss + 狂暴 + 无护盾；以及另一变体渲染零报错
+	boss_a["enraged"] = true
+	boss_a["shield"] = 0.0
+	boss_a["max_shield"] = 0.0
+	var boss_b: Dictionary = {"kind": "boss", "hp": 900.0, "max_hp": 1500.0, "shield": 0.0, "max_shield": 0.0, "enraged": false, "boss_variant": "brood"}
+	_mock.enemies.append(boss_b)
+	_eq(int(_ui._overlay_view._primary_boss_info().get("count", 0)), 2, "v17: 多 Boss 计数为 2")
+	await _wait_frames(3)
+	boss_a["boss_variant"] = "apex"
+	boss_a["enraged"] = false
+	boss_a["shield"] = 300.0
+	boss_a["max_shield"] = 300.0
+	await _wait_frames(3)
+	_check(true, "v17: 多 Boss / 狂暴 / 带护盾 / 变体切换渲染 3 帧无报错")
+	# 优先走 game.get_primary_boss 分支
+	var bm: BossInfoMock = BossInfoMock.new()
+	bm.state = "fighting"
+	bm.paused = false
+	bm.enemies = [{"kind": "boss", "hp": 100.0, "max_hp": 100.0, "boss_variant": "aegis"}]
+	bm.primary = {
+		"count": 3, "name": "终极耐药体", "hp": 3000.0, "max_hp": 5000.0,
+		"shield": 500.0, "max_shield": 500.0, "enraged": true,
+		"summon_thresholds": [0.66, 0.33], "enrage_threshold": 0.35,
+		"color": Color(1.0, 0.18, 0.38, 1.0), "accent": Color(1.0, 0.84, 0.28, 1.0),
+	}
+	var bui = HoverUI.new()
+	bui.game = bm
+	bui.tutorial_done = true
+	bui._tutorial_loaded = true
+	bui.tutorial_active = false
+	bui.tutorial_step = 0
+	bui.fake_mouse = Vector2(-1, -1)
+	root.add_child(bui)
+	await _wait_frames(2)
+	_eq(bui.boss_bar_visible(), true, "v17: get_primary_boss 分支 Boss 血条可见")
+	var binfo: Dictionary = bui._overlay_view._primary_boss_info()
+	_eq(int(binfo.get("count", 0)), 3, "v17: get_primary_boss 返回的 count=3 透传")
+	_eq(str(binfo.get("name", "")), "终极耐药体", "v17: get_primary_boss 返回的 name 透传")
+	_eq(bool(binfo.get("enraged", false)), true, "v17: get_primary_boss 返回的 enraged 透传")
+	_eq(_ui.boss_bar_rect(), Rect2(306, 60, 540, 28), "v17: 新实例 boss_bar_rect 一致")
+	root.remove_child(bui)
+	bui.queue_free()
+	await _wait_frames(1)
+
+	# 恢复初始态
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.wave = 0
+	_mock.gold = 150
+	_mock.towers.clear()
+	_mock.enemies.clear()
+	_ui.selected_tower = {}
+	_ui.selected_build_type = "neutrophil"
+	_ui.pause_menu_open = false
+	_ui._paused_before_menu = false
+	_ui.codex_open = false
+	_ui._boss_warn_t = 0.0
+	_ui._boss_warn_variant = ""
+	_ui._banner_dismissed_wave = -1
+	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(2)

@@ -19,16 +19,66 @@ func select_build(type_key: String) -> void:
 	u._sfx("select")
 
 
+## v17：顶栏暂停按钮 / P 键 = 纯战术暂停（冻结敌人与倒计时，不弹全屏遮罩）；菜单弹窗开启时则关闭并继续战斗
 func toggle_pause() -> void:
 	if u.game == null:
 		return
 	if u.game.state != "ready" and u.game.state != "fighting":
 		return
-	u.game.paused = not u.game.paused
+	if u.pause_menu_open:
+		u._flash_press("pause")
+		close_pause_menu(true)
+		return
+	u.game.paused = not bool(u.game.paused)
 	if not u.game.paused:
 		u._pause_drag = ""
 	u._flash_press("pause")
 	u._sfx("click")
+
+
+## v17：设置 / 菜单弹窗（与战术暂停解耦）
+func is_pause_menu_open() -> bool:
+	return u.pause_menu_open
+
+
+func open_pause_menu() -> void:
+	if u.game == null:
+		return
+	if u.game.state != "ready" and u.game.state != "fighting":
+		return
+	if u.pause_menu_open:
+		return
+	u._paused_before_menu = bool(u.game.paused)
+	u.pause_menu_open = true
+	u.game.paused = true
+	u.selected_tower = {}
+	u._pause_drag = ""
+	u._panel_anim_t["pause"] = 0.0
+	u._panel_flags["pause"] = true
+	u._sfx("panel_open")
+
+
+## 关闭菜单弹窗：resume_game=true 强制恢复战斗；否则恢复到打开菜单前的暂停状态
+func close_pause_menu(resume_game: bool = false) -> void:
+	if u.game == null:
+		return
+	if not u.pause_menu_open:
+		u._pause_drag = ""
+		return
+	u.pause_menu_open = false
+	u._panel_flags["pause"] = false
+	u._panel_anim_t["pause"] = 0.0
+	u.game.paused = false if resume_game else u._paused_before_menu
+	u._paused_before_menu = false
+	u._pause_drag = ""
+	u._sfx("panel_close")
+
+
+func toggle_pause_menu() -> void:
+	if u.pause_menu_open:
+		close_pause_menu(true)
+	else:
+		open_pause_menu()
 
 
 func cycle_speed() -> void:
@@ -55,6 +105,10 @@ func request_restart() -> void:
 	u._boss_warn_t = 0.0
 	u._boss_warn_variant = ""
 	u._banner_dismissed_wave = -1
+	u.pause_menu_open = false
+	u._paused_before_menu = false
+	u._panel_flags["pause"] = false
+	u._panel_anim_t["pause"] = 0.0
 	u.menu_prep_open = false
 	u.codex_open = false
 	u.result_tab = "waves"
@@ -84,6 +138,10 @@ func on_event(kind: String, data: Dictionary) -> void:
 		u._boss_warn_t = 0.0
 		u._boss_warn_variant = ""
 		u._banner_dismissed_wave = -1
+		u.pause_menu_open = false
+		u._paused_before_menu = false
+		u._panel_flags["pause"] = false
+		u._panel_anim_t["pause"] = 0.0
 		u.menu_prep_open = false
 		u.codex_open = false
 		u.result_tab = "waves"
@@ -188,11 +246,11 @@ func handle_click(pos: Vector2) -> bool:
 					break
 		return true
 
-	# 3. 暂停：暂停面板按钮 / 手册入口 / 分轨音量滑条，其余点击全部吞掉
-	if u.game.paused:
+	# 3. 设置/菜单弹窗（v17：仅 pause_menu_open 时弹出并拦截；战术暂停 game.paused 不拦截）
+	if u.pause_menu_open:
 		if u.PAUSE_RESUME_RECT.has_point(pos):
 			u._flash_press("resume")
-			toggle_pause()
+			close_pause_menu(true)
 		elif u.PAUSE_RESTART_RECT.has_point(pos):
 			u._flash_press("pause_restart")
 			request_restart()
@@ -208,6 +266,9 @@ func handle_click(pos: Vector2) -> bool:
 		elif u.pause_sfx_slider_rect().has_point(pos):
 			u._pause_drag = "sfx"
 			u._overlay_view._apply_volume_from_x("sfx", pos.x, true)
+		elif not u.PAUSE_PANEL_RECT.has_point(pos):
+			# 点弹窗外遮罩：关闭并恢复到打开菜单前的暂停状态
+			close_pause_menu()
 		return true
 
 	if state != "ready" and state != "fighting":
@@ -236,6 +297,9 @@ func handle_click(pos: Vector2) -> bool:
 			u._flash_press("mute")
 			u.emit_signal("mute_requested")
 			u._sfx("click")
+		elif u.menu_button_rect().has_point(pos):
+			u._flash_press("menu_btn")
+			open_pause_menu()
 		return true
 
 	# 5. 底部建造栏：整条消费
@@ -265,7 +329,7 @@ func is_over_ui(pos: Vector2) -> bool:
 	if u.codex_open:
 		return true
 	var state: String = u.game.state
-	if state == "menu" or state == "won" or state == "lost" or u.game.paused:
+	if state == "menu" or state == "won" or state == "lost" or u.pause_menu_open:
 		return true
 	if state != "ready" and state != "fighting":
 		return false
@@ -315,6 +379,10 @@ func start_from_prep() -> void:
 	u._boss_warn_t = 0.0
 	u._boss_warn_variant = ""
 	u._banner_dismissed_wave = -1
+	u.pause_menu_open = false
+	u._paused_before_menu = false
+	u._panel_flags["pause"] = false
+	u._panel_anim_t["pause"] = 0.0
 	u.codex_open = false
 	u.result_tab = "waves"
 	u._pause_drag = ""
@@ -368,7 +436,7 @@ func _input(event: InputEvent) -> void:
 		if (event.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0:
 			u._pause_drag = ""
 			return
-		if u.game == null or not bool(u.game.paused):
+		if u.game == null or not u.pause_menu_open:
 			u._pause_drag = ""
 			return
 		var kind: String = u._pause_drag
@@ -386,6 +454,10 @@ func _back_to_menu() -> void:
 	u._boss_warn_t = 0.0
 	u._boss_warn_variant = ""
 	u._banner_dismissed_wave = -1
+	u.pause_menu_open = false
+	u._paused_before_menu = false
+	u._panel_flags["pause"] = false
+	u._panel_anim_t["pause"] = 0.0
 	u.menu_prep_open = false
 	u.codex_open = false
 	u.result_tab = "waves"
@@ -427,6 +499,11 @@ func _process(delta: float) -> void:
 		u.selected_tower = {}
 		u._boss_warn_t = 0.0
 		u._boss_warn_variant = ""
+		if u.pause_menu_open:
+			u.pause_menu_open = false
+			u._panel_flags["pause"] = false
+			u._panel_anim_t["pause"] = 0.0
+		u._paused_before_menu = false
 	elif not u.selected_tower.is_empty():
 		# 只认引用身份：被卖掉 / 重开后的旧引用要清掉
 		var alive: bool = false
@@ -440,12 +517,12 @@ func _process(delta: float) -> void:
 	if not u.selected_tower.is_empty():
 		if not is_same(u.selected_tower, u._prev_selected_ref):
 			if state == "ready" or state == "fighting":
-				if not bool(_game_get("paused", false)):
+				if not u.pause_menu_open:
 					u._sfx("select")
 		u._prev_selected_ref = u.selected_tower
 	else:
 		u._prev_selected_ref = null
-	if not bool(u.game.paused):
+	if not u.pause_menu_open:
 		u._pause_drag = ""
 	u._hud_view._update_panel_transitions(delta)
 	u._hud_view._sync_hud_feedback(delta)
@@ -498,7 +575,7 @@ func hover_at(pos: Vector2) -> String:
 			if u.result_tab_rect(i).has_point(pos):
 				return "result_tab_%d" % i
 		return ""
-	if u.game.paused:
+	if u.pause_menu_open:
 		if u.PAUSE_RESUME_RECT.has_point(pos):
 			return "resume"
 		if u.PAUSE_RESTART_RECT.has_point(pos):
@@ -526,6 +603,8 @@ func hover_at(pos: Vector2) -> String:
 			return "pause"
 		if u.mute_rect().has_point(pos):
 			return "mute"
+		if u.menu_button_rect().has_point(pos):
+			return "menu_btn"
 		return ""
 	if pos.y >= Data.FIELD_BOTTOM:
 		for i in range(Data.TOWER_ORDER.size()):
@@ -564,21 +643,27 @@ func _draw() -> void:
 		u._hud_view._draw_build_bar()
 		if u._combo_alpha > 0.0 and u._combo_display >= 3 and not u.game.paused:
 			u._hud_view._draw_combo_badge()
+		# v17：Boss 顶部大血条（仅战斗中、无警报、未开菜单/手册时显示；点击穿透）
+		if u._overlay_view.boss_bar_visible():
+			u._overlay_view._draw_boss_bar()
 		if u._overlay_view.ready_banner_visible():
 			u._overlay_view._draw_ready_banner()
-		if not u.game.paused and not u.selected_tower.is_empty():
+		if not u.pause_menu_open and not u.selected_tower.is_empty():
 			u._panel_view._draw_selected_panel()
-		if u._boss_warn_t > 0.0 and not u.game.paused:
+		if u._boss_warn_t > 0.0 and not u.pause_menu_open:
 			u._overlay_view._draw_boss_warning()
-		if not u.game.paused and u._hover_id.begins_with("card_"):
+		if not u.pause_menu_open and u._hover_id.begins_with("card_"):
 			var idx: int = int(u._hover_id.substr(5))
 			if idx >= 0 and idx < Data.TOWER_ORDER.size():
 				u._hud_view._draw_build_tooltip(idx)
-		if not u.game.paused and (u._hover_id == "speed" or u._hover_id == "pause" or u._hover_id == "mute"):
+		if not u.pause_menu_open and (u._hover_id == "speed" or u._hover_id == "pause" or u._hover_id == "mute" or u._hover_id == "menu_btn"):
 			u._hud_view._draw_top_tooltip()
-		if u._toast_t > 0.0 and not u.game.paused:
+		if u._toast_t > 0.0 and not u.pause_menu_open:
 			u._hud_view._draw_gold_toast()
-		if u.game.paused:
+		# v17：战术暂停轻量提示胶囊（点击穿透）
+		if bool(u.game.paused) and not u.pause_menu_open and not u.codex_open:
+			u._overlay_view._draw_tactical_pause_pill()
+		if u.pause_menu_open:
 			u._overlay_view._draw_pause_overlay()
 	if u._overlay_view._tutorial_visible_for_state():
 		u._overlay_view._draw_tutorial()

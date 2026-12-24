@@ -57,9 +57,11 @@ func top_icon_tooltip_text(btn_id: String) -> String:
 		"speed":
 			return "倍速 ×%d [F]" % int(round(float(u.game.speed)))
 		"pause":
-			return "继续 [P]" if bool(u.game.paused) else "暂停 [P]"
+			return "继续战斗 [P]" if bool(u.game.paused) else "战术暂停 [P]（可自由布阵）"
 		"mute":
 			return "取消静音 [M]" if u.muted else "静音 [M]"
+		"menu_btn":
+			return "菜单 / 设置 [Esc]"
 		_:
 			return ""
 
@@ -77,6 +79,8 @@ func top_icon_tooltip_rect(btn_id: String) -> Rect2:
 			btn = u.pause_rect()
 		"mute":
 			btn = u.mute_rect()
+		"menu_btn":
+			btn = u.menu_button_rect()
 		_:
 			return Rect2()
 	var fs: int = 11
@@ -157,8 +161,8 @@ func _panel_active_flags() -> Dictionary:
 	var state: String = str(u._menu_view._game_get("state", ""))
 	var paused: bool = bool(u._menu_view._game_get("paused", false))
 	return {
-		"selected": (state == "ready" or state == "fighting") and not paused and not u.selected_tower.is_empty(),
-		"pause": paused,
+		"selected": (state == "ready" or state == "fighting") and not u.pause_menu_open and not u.selected_tower.is_empty(),
+		"pause": u.pause_menu_open,
 		"result": state == "won" or state == "lost",
 		"tutorial": u._overlay_view._tutorial_visible_for_state(),
 		"prep": u.menu_prep_open and state == "menu",
@@ -453,6 +457,7 @@ func _draw_hud(state: String) -> void:
 	_draw_icon_button_v5(u.speed_rect(), "speed", "speed", speed_lv > 1, c.gold, "×%d" % speed_lv)
 	_draw_icon_button_v5(u.pause_rect(), "pause", "play" if bool(u.game.paused) else "pause", bool(u.game.paused), c.cyan, "")
 	_draw_icon_button_v5(u.mute_rect(), "mute", "mute" if u.muted else "sound", u.muted, c.red, "")
+	_draw_icon_button_v5(u.menu_button_rect(), "menu_btn", "settings", u.pause_menu_open, c.cyan, "")
 	_draw_status_strip()
 
 
@@ -565,6 +570,9 @@ func _draw_top_tooltip() -> void:
 		"mute":
 			accent = UI.C.red
 			btn = u.mute_rect()
+		"menu_btn":
+			accent = UI.C.cyan
+			btn = u.menu_button_rect()
 	u.draw_style_box(u._make_sb(Color(0, 0, 0, 0), Color(0, 0, 0, 0), 8, 0, u._a(accent, 0.25), 8, Vector2(0, 1)), rect)
 	u.draw_style_box(u._make_sb(Color(0.030, 0.052, 0.100, 0.97 * u._cur_alpha), u._a(accent, 0.82), 8, 1, Color(0, 0, 0, 0.35 * u._cur_alpha), 5, Vector2(0, 2)), rect)
 	# 指向按钮的小三角
@@ -787,7 +795,7 @@ func _draw_call_button() -> void:
 
 func _draw_fighting_capsule() -> void:
 	var c: Dictionary = UI.C
-	var rect := Rect2(788, 12, 198, 32)
+	var rect := Rect2(772, 12, 184, 32)
 	var pulse: float = 0.5 + 0.5 * sin(u._time * 4.0)
 	var minfo_pre: Dictionary = u._overlay_view._current_mutation_info()
 	var has_m: bool = u._overlay_view.current_mutation_short_text() != ""

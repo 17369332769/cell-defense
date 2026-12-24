@@ -835,7 +835,10 @@ func upgrade_button_label(cost: int) -> String:
 	return "%s (%s)" % [base, upgrade_hotkey_text()]
 
 
-func sell_button_label(refund: int) -> String:
+## v17：未开火新塔（fresh=true）100% 原价撤回；默认参数保持向下兼容
+func sell_button_label(refund: int, is_fresh: bool = false) -> String:
+	if is_fresh:
+		return "撤回 (%s) +%d 金" % [sell_hotkey_text(), refund]
 	return "出售 (%s) +%d 金" % [sell_hotkey_text(), refund]
 
 
@@ -913,10 +916,13 @@ func _draw_sell_button(t: Dictionary) -> void:
 	var rect: Rect2 = u.selected_sell_rect()
 	var hovered: bool = u._hover_id == "sell"
 	var refund: int = int(u.game.tower_sell_value(t))
+	var is_fresh: bool = bool(t.get("fresh", false))
 	var state: String = u._btn_state("sell", hovered)
-	var vr: Rect2 = u._glass_button(rect, state, "gold", 9)
-	var fitted_sell: Array = u._fit_text(sell_button_label(refund), 11, vr.size.x - 12.0)
-	u._text_center_mid(vr.position.x + vr.size.x * 0.5, vr.position.y + vr.size.y * 0.5, str(fitted_sell[0]), int(fitted_sell[1]), Color(1.0, 0.90, 0.62), true)
+	# v17：fresh 未开火新塔 → 柔和青绿（primary/mint）按钮提示 100% 原价撤回
+	var vr: Rect2 = u._glass_button(rect, state, "primary" if is_fresh else "gold", 9)
+	var fitted_sell: Array = u._fit_text(sell_button_label(refund, is_fresh), 11, vr.size.x - 12.0)
+	var tcol: Color = Color(0.86, 1.0, 0.94, 0.98) if is_fresh else Color(1.0, 0.90, 0.62)
+	u._text_center_mid(vr.position.x + vr.size.x * 0.5, vr.position.y + vr.size.y * 0.5, str(fitted_sell[0]), int(fitted_sell[1]), tcol, true)
 
 
 # ── 准备阶段：波次预告横幅（支持无尽波次与 6 种敌人自适应）──
