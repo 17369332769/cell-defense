@@ -404,7 +404,7 @@ func compute_frame(state: String) -> Dictionary:
 	}
 	if state != "ready" and state != "fighting":
 		return out
-	if r.game == null or bool(r.game.get("paused")):
+	if r.game == null or (bool(r.game.get("paused")) and not bool(r.allow_paused_hover)):
 		return out
 	var td: Dictionary = Data.TOWERS.get(r.build_type, {})
 	var snap: Vector2 = r.mouse_pos
@@ -500,7 +500,7 @@ func capsule_pending(state: String) -> bool:
 		return frame_capsule
 	if state != "ready" and state != "fighting":
 		return false
-	if r.game == null or bool(r.game.get("paused")):
+	if r.game == null or (bool(r.game.get("paused")) and not bool(r.allow_paused_hover)):
 		return false
 	if r._font == null:
 		return false

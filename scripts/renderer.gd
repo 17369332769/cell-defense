@@ -23,6 +23,7 @@ var build_type: String = "neutrophil"
 var selected_tower: Dictionary = {}
 var mouse_pos: Vector2 = Vector2.ZERO
 var hover_enabled: bool = false
+var allow_paused_hover: bool = false
 
 # ── 共享常量 ──────────────────────────────────────────────
 const VIEW_W := 1152.0

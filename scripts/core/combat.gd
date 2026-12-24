@@ -316,6 +316,8 @@ func _emit_shot(tower: Dictionary, branch: String, shape: String, targets: Array
 
 
 func _fire_tower(tower: Dictionary, target: Dictionary, eff: Dictionary) -> void:
+	# 开火即失去「未开火新塔」原价撤回资格（含光环/未发射形态也一视同仁）
+	tower["fresh"] = false
 	var def: Dictionary = Data.TOWERS[tower.type]
 	var cfg: Dictionary = Data.tower_config(tower.type, int(tower.level), str(tower.branch))
 	var shape: String = str(cfg.shape)

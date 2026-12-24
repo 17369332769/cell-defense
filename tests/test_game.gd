@@ -31,7 +31,7 @@ const EVENT_REQUIRED_KEYS := {
 	"leak": ["pos", "kind", "leak"],
 	"place": ["pos", "type"],
 	"upgrade": ["pos", "type", "level", "branch"],
-	"sell": ["pos", "type", "refund"],
+	"sell": ["pos", "type", "refund", "full_refund"],
 	"wave_clear": ["wave", "bonus"],
 	"won": [],
 	"lost": [],
@@ -88,6 +88,7 @@ func _initialize() -> void:
 	_test_21_v7_damage_stats_and_boss()
 	_test_22_v12_perf_and_layout()
 	_test_23_v14b_boss_variants()
+	_test_24_v15b_fresh_towers_and_boss_bar()
 	_test_09_allowlists_payloads()
 	_test_10_perf_smoke()
 	_remove_file(_tmp_score_default)
@@ -3302,6 +3303,185 @@ func _test_23f_raw_boss_fallback() -> void:
 	var kevs: Array = _events_of("kill")
 	check(g._find_enemy(rb) < 0 and kevs.size() == 1 and str(kevs[0].get("variant", "x")) == "" and _boss_skill_events("death_burst").is_empty(), "[v14b/compat] 无变体 Boss 击杀：无亡语裂解，kill.variant 为空串")
 	check(not _has_sfx("boss_skill"), "[v14b/compat] 无变体 Boss 击杀不额外发 boss_skill 音效")
+
+
+# ── 24. v15b：未开火新塔原价撤回 + 主 Boss 顶部血条数据 ──
+func _test_24_v15b_fresh_towers_and_boss_bar() -> void:
+	_test_24a_fresh_sell_and_upgrade()
+	_test_24b_fresh_fire_wave_and_undo()
+	_test_24c_primary_boss()
+
+
+func _test_24a_fresh_sell_and_upgrade() -> void:
+	_clear_logs()
+	var g = _new_game(0, true)
+	g.gold = 1000
+	check(g.try_place_tower(Data.cell_center(Vector2i(5, 4)), "neutrophil"), "[v15b/fresh] 放 L1 白细胞")
+	var t: Dictionary = g.towers[0]
+	check(bool(t.get("fresh", false)) == true, "[v15b/fresh] 新放 L1 塔 fresh=true")
+	check(g.tower_sell_value(t) == 50 and int(Data.TOWERS["neutrophil"].cost) == 50, "[v15b/fresh] 未开火 L1 售价 = 100% 原价 50")
+	var gold_before: int = g.gold
+	check(g.sell_tower(t), "[v15b/fresh] 原价撤回成功")
+	check(g.gold == gold_before + 50, "[v15b/fresh] 金币 +50（非 33）", "gold=%d" % g.gold)
+	var sev: Dictionary = _events_of("sell")[0]
+	check(sev.refund == 50 and sev.full_refund == true and sev.pos == Data.cell_center(Vector2i(5, 4)) and sev.type == "neutrophil", "[v15b/fresh] sell 事件 refund=50 / full_refund=true", str(sev))
+	# 升级到 L2 后 lose fresh：回归常规 65%
+	var g2 = _new_game(0, true)
+	g2.gold = 1000
+	check(g2.try_place_tower(Data.cell_center(Vector2i(5, 4)), "neutrophil"), "[v15b/fresh] 准备升级塔")
+	var t2: Dictionary = g2.towers[0]
+	var cost1: int = int(Data.tower_branch("neutrophil", "burst").upgrade_cost[0])
+	check(g2.upgrade_tower(t2, "burst") and t2.level == 2, "[v15b/fresh] 升级到 L2")
+	check(bool(t2.get("fresh", true)) == false, "[v15b/fresh] 升级 L2 后 fresh=false")
+	var spent2: int = int(t2.spent)
+	var expect2: int = int(round(float(spent2) * Data.SELL_REFUND_RATIO))
+	check(g2.tower_sell_value(t2) == expect2 and expect2 < spent2, "[v15b/fresh] 升级后售价回归 65%%：round(%d*0.65)=%d" % [spent2, expect2], "val=%d spent=%d" % [g2.tower_sell_value(t2), spent2])
+	_clear_logs()
+	var gold2: int = g2.gold
+	check(g2.sell_tower(t2), "[v15b/fresh] 卖出升级塔")
+	check(g2.gold == gold2 + expect2 and _events_of("sell")[0].full_refund == false, "[v15b/fresh] 升级塔出售 full_refund=false 返还 %d" % expect2)
+
+
+func _test_24b_fresh_fire_wave_and_undo() -> void:
+	# 战斗中刚放的 L1 塔：开火前 fresh=true，开火后立刻失效
+	_clear_logs()
+	var gf = _new_game(0, true)
+	gf.gold = 1000
+	_start_clean_wave(gf)
+	check(gf.try_place_tower(Data.cell_center(Vector2i(5, 4)), "neutrophil"), "[v15b/fresh] 战斗中放白细胞")
+	var tf: Dictionary = gf.towers[0]
+	check(bool(tf.get("fresh", false)) == true, "[v15b/fresh] 战斗中刚放未开火 fresh=true")
+	_make_enemy(gf, "virus", Vector2i(5, 5), {"hp": 100.0, "remaining": 10.0})
+	_clear_logs()
+	gf.update(0.001)
+	check(_count_events("shot") == 1, "[v15b/fresh] 塔开火一次")
+	check(bool(tf.get("fresh", true)) == false, "[v15b/fresh] 开火后立即 fresh=false")
+	check(gf.tower_sell_value(tf) == int(round(50.0 * Data.SELL_REFUND_RATIO)), "[v15b/fresh] 开火后售价回归 65%=33", "val=%d" % gf.tower_sell_value(tf))
+
+	# 准备期放的塔：call_next_wave 开波后全部失效（含光环塔）
+	var gw = _new_game(0, true)
+	gw.gold = 1000
+	check(gw.try_place_tower(Data.cell_center(Vector2i(5, 4)), "neutrophil"), "[v15b/fresh] 准备期放白细胞")
+	check(gw.try_place_tower(Data.cell_center(Vector2i(5, 6)), "dendritic"), "[v15b/fresh] 准备期放树突细胞")
+	check(gw.try_place_tower(Data.cell_center(Vector2i(7, 4)), "killer_t"), "[v15b/fresh] 准备期放杀伤T")
+	var t_n: Dictionary = gw.towers[0]
+	var t_a: Dictionary = gw.towers[1]
+	var t_k: Dictionary = gw.towers[2]
+	check(bool(t_n.get("fresh", false)) and bool(t_a.get("fresh", false)) and bool(t_k.get("fresh", false)), "[v15b/fresh] 准备期三塔均 fresh=true")
+	gw.ready_timer = 0.0
+	_clear_logs()
+	check(gw.call_next_wave(), "[v15b/fresh] 开第 1 波")
+	check(not bool(t_n.get("fresh", true)) and not bool(t_a.get("fresh", true)) and not bool(t_k.get("fresh", true)), "[v15b/fresh] call_next_wave 后全场塔 fresh=false（含光环塔）")
+	check(gw.tower_sell_value(t_n) == int(round(50.0 * Data.SELL_REFUND_RATIO)) and gw.tower_sell_value(t_a) == int(round(100.0 * Data.SELL_REFUND_RATIO)), "[v15b/fresh] 开波后售价回归 65%（33 / 65）", "%d / %d" % [gw.tower_sell_value(t_n), gw.tower_sell_value(t_a)])
+
+	# undo_last_fresh_tower：从末尾向前连续撤回
+	var gu = _new_game(0, true)
+	gu.gold = 10000
+	var g0: int = gu.gold
+	var c_n: int = int(Data.TOWERS["neutrophil"].cost)
+	var c_m: int = int(Data.TOWERS["macrophage"].cost)
+	var c_k: int = int(Data.TOWERS["nk"].cost)
+	check(gu.try_place_tower(Data.cell_center(Vector2i(5, 4)), "neutrophil"), "[v15b/undo] 放塔 n")
+	check(gu.try_place_tower(Data.cell_center(Vector2i(6, 4)), "macrophage"), "[v15b/undo] 放塔 m")
+	check(gu.try_place_tower(Data.cell_center(Vector2i(7, 4)), "nk"), "[v15b/undo] 放塔 k")
+	var u_n: Dictionary = gu.towers[0]
+	var u_m: Dictionary = gu.towers[1]
+	var u_k: Dictionary = gu.towers[2]
+	var n_id: int = int(u_n.id)
+	var m_id: int = int(u_m.id)
+	var k_id: int = int(u_k.id)
+	_clear_logs()
+	var r1: Dictionary = gu.undo_last_fresh_tower()
+	check(not r1.is_empty() and int(r1.get("id", -1)) == k_id and str(r1.get("type", "")) == "nk" and gu.towers.size() == 2 and not gu.towers.has(u_k), "[v15b/undo] 撤回最近新塔 nk（从末尾向前）", str(r1))
+	check(gu.gold == g0 - c_n - c_m, "[v15b/undo] 撤回 nk 原价返还 %d" % c_k, "gold=%d" % gu.gold)
+	check(_count_events("sell") == 1 and int(_events_of("sell")[0].refund) == c_k and _events_of("sell")[0].full_refund == true, "[v15b/undo] 撤回发 sell 事件 refund=%d / full_refund=true" % c_k)
+	var r2: Dictionary = gu.undo_last_fresh_tower()
+	check(not r2.is_empty() and int(r2.get("id", -1)) == m_id and gu.towers.size() == 1 and is_same(gu.towers[0], u_n), "[v15b/undo] 再撤回 macrophage")
+	var r3: Dictionary = gu.undo_last_fresh_tower()
+	check(not r3.is_empty() and int(r3.get("id", -1)) == n_id and gu.towers.is_empty() and gu.gold == g0, "[v15b/undo] 连续撤回三塔金币完全回本", "gold=%d/%d" % [gu.gold, g0])
+	_clear_logs()
+	var r4: Dictionary = gu.undo_last_fresh_tower()
+	check(r4.is_empty() and gu.towers.is_empty() and gu.gold == g0 and _count_events("sell") == 0, "[v15b/undo] 无 fresh 塔时安全返回 {} 且不发事件")
+
+	# 跳过已升级（非 fresh）的末尾塔，撤回更早的 fresh 塔
+	var gu2 = _new_game(0, true)
+	gu2.gold = 10000
+	gu2.try_place_tower(Data.cell_center(Vector2i(5, 4)), "neutrophil")
+	gu2.try_place_tower(Data.cell_center(Vector2i(6, 4)), "killer_t")
+	var f1: Dictionary = gu2.towers[0]
+	var f2: Dictionary = gu2.towers[1]
+	var f2_id: int = int(f2.id)
+	var branch_k: String = str(Data.TOWERS["killer_t"].branches[0].key)
+	check(gu2.upgrade_tower(f2, branch_k) and not bool(f2.get("fresh", true)), "[v15b/undo] 末尾杀伤T 升级后 fresh=false")
+	var rr: Dictionary = gu2.undo_last_fresh_tower()
+	check(not rr.is_empty() and int(rr.get("id", -1)) == int(f1.id) and gu2.towers.size() == 1 and is_same(gu2.towers[0], f2) and int(gu2.towers[0].id) == f2_id, "[v15b/undo] 跳过末尾已升级塔，撤回更早的 fresh 白细胞")
+	check(gu2.undo_last_fresh_tower().is_empty(), "[v15b/undo] 剩余仅非 fresh 塔时返回 {}")
+
+
+func _test_24c_primary_boss() -> void:
+	_clear_logs()
+	var gn = _new_game(0, true)
+	check(gn.get_primary_boss().is_empty(), "[v15b/bossbar] 无 Boss 返回 {}")
+	_make_enemy(gn, "virus", Vector2i(5, 5), {"hp": 50.0})
+	check(gn.get_primary_boss().is_empty(), "[v15b/bossbar] 仅普通敌人返回 {}")
+	_make_enemy(gn, "boss", Vector2i(5, 3), {"hp": 0.0, "max_hp": 950.0})
+	check(gn.get_primary_boss().is_empty(), "[v15b/bossbar] hp<=0 的 Boss 不计入、返回 {}")
+
+	# 单 Boss：W6 aegis
+	var g1 = _new_game(0, true)
+	_start_clean_wave(g1)
+	var b6 = _spawn_boss_at(g1, 6)
+	var p6: Dictionary = g1.get_primary_boss()
+	check(not p6.is_empty() and int(p6.id) == int(b6.id) and int(p6.count) == 1 and str(p6.variant) == "aegis" and str(p6.name) == "重盾超级细菌", "[v15b/bossbar] 单 Boss aegis：id/count=1/variant/name", str(p6))
+	check(approx(float(p6.hp), 950.0) and approx(float(p6.max_hp), 950.0) and approx(float(p6.shield), 172.5) and approx(float(p6.max_shield), 172.5), "[v15b/bossbar] aegis hp/max_hp/shield/max_shield=172.5")
+	var th6: Array = p6.summon_thresholds
+	check(th6.size() == 2 and approx(float(th6[0]), 0.66) and approx(float(th6[1]), 0.33), "[v15b/bossbar] aegis 召唤阈值 [0.66, 0.33]", str(th6))
+	check(approx(float(p6.enrage_threshold), 0.30) and p6.enraged == false, "[v15b/bossbar] aegis 狂暴阈值 0.30 / enraged=false")
+	check(p6.color == Data.BOSS_VARIANTS["aegis"].color and p6.accent == Data.BOSS_VARIANTS["aegis"].accent, "[v15b/bossbar] aegis color/accent 取变体定义")
+
+	# 单 Boss：W20 apex
+	var g20 = _new_game(0, true)
+	_start_clean_wave(g20)
+	_spawn_boss_at(g20, 20)
+	var p20: Dictionary = g20.get_primary_boss()
+	check(str(p20.variant) == "apex" and str(p20.name) == "终极耐药体" and approx(float(p20.shield), 202.5) and approx(float(p20.max_shield), 202.5) and approx(float(p20.enrage_threshold), 0.35) and (p20.summon_thresholds as Array).size() == 2, "[v15b/bossbar] apex：name/shield 202.5/狂暴阈值 0.35/2 档召唤阈值", str(p20))
+	check(p20.color == Data.BOSS_VARIANTS["apex"].color and p20.accent == Data.BOSS_VARIANTS["apex"].accent, "[v15b/bossbar] apex color/accent 取变体定义")
+
+	# 双 Boss：W12 brood ×2，按剩余路程/进度/id 选最靠前者
+	var g2 = _new_game(0, true)
+	_start_clean_wave(g2)
+	var b1 = _spawn_boss_at(g2, 12)
+	var b2 = _spawn_boss_at(g2, 12)
+	check(str(b1.boss_variant) == "brood" and str(b2.boss_variant) == "brood" and not is_same(b1, b2), "[v15b/bossbar] 准备：W12 双 brood Boss")
+	b1.remaining = 8.0
+	b1.progress = 2.0
+	b2.remaining = 6.0
+	b2.progress = 1.0
+	var p2: Dictionary = g2.get_primary_boss()
+	check(int(p2.count) == 2 and int(p2.id) == int(b2.id) and str(p2.variant) == "brood" and str(p2.name) == "增殖母体", "[v15b/bossbar] 双 Boss：count=2、选 remaining 最小者 b2", str(p2))
+	check(approx(float(p2.hp), float(b2.hp)) and approx(float(p2.max_hp), float(b2.max_hp)) and approx(float(p2.shield), 135.0) and approx(float(p2.max_shield), 135.0), "[v15b/bossbar] 双 Boss：取 b2 的 hp/shield=135")
+	var th2: Array = p2.summon_thresholds
+	check(th2.size() == 2 and approx(float(th2[0]), 0.66) and approx(float(th2[1]), 0.33) and approx(float(p2.enrage_threshold), 0.30), "[v15b/bossbar] brood 召唤阈值 [0.66,0.33]/狂暴阈值 0.30")
+	b2.remaining = 8.0
+	b2.progress = 3.0
+	p2 = g2.get_primary_boss()
+	check(int(p2.id) == int(b2.id), "[v15b/bossbar] remaining 相同 → progress 大者 b2 优先")
+	b2.progress = 2.0
+	p2 = g2.get_primary_boss()
+	check(int(p2.id) == int(b1.id), "[v15b/bossbar] remaining/progress 均同 → id 小者 b1 优先")
+	b1.hp = 0.0
+	p2 = g2.get_primary_boss()
+	check(int(p2.count) == 1 and int(p2.id) == int(b2.id), "[v15b/bossbar] Boss hp=0 不计入 count=1，选中存活 b2")
+
+	# 无变体手写 Boss：回退默认数据与阈值
+	var gr = _new_game(0, true)
+	_start_clean_wave(gr)
+	_make_enemy(gr, "boss", Vector2i(5, 5), {"hp": 500.0, "max_hp": 950.0, "shield": 80.0, "remaining": 2.0})
+	var pr: Dictionary = gr.get_primary_boss()
+	var thr: Array = pr.summon_thresholds
+	check(not pr.is_empty() and str(pr.variant) == "" and str(pr.name) == "超级细菌" and approx(float(pr.hp), 500.0) and approx(float(pr.max_hp), 950.0) and approx(float(pr.shield), 80.0) and approx(float(pr.max_shield), 80.0), "[v15b/bossbar] 无变体手写 Boss：variant 空 / 默认名 / hp / shield")
+	check(thr.size() == 2 and approx(float(thr[0]), 0.66) and approx(float(thr[1]), 0.33) and approx(float(pr.enrage_threshold), 0.30), "[v15b/bossbar] 无变体回退默认召唤/狂暴阈值 0.66/0.33/0.30")
+	check(pr.color == Data.ENEMIES["boss"].color and pr.accent == Data.ENEMIES["boss"].accent, "[v15b/bossbar] 无变体回退默认 color/accent")
 
 
 # ── 9. 白名单 / payload / 覆盖度 ────────────────────────

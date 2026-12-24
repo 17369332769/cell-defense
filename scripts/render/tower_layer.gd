@@ -283,7 +283,7 @@ func draw_towers(state: String) -> void:
 	if r.selected_tower is Dictionary and not r.selected_tower.is_empty():
 		sel_id = int(r.selected_tower.get("id", -1))
 	var hover_cell := Vector2i(-99, -99)
-	var can_hover: bool = (state == "ready" or state == "fighting") and not bool(r.game.paused) and r.hover_enabled
+	var can_hover: bool = (state == "ready" or state == "fighting") and (not bool(r.game.paused) or bool(r.allow_paused_hover)) and r.hover_enabled
 	if can_hover:
 		hover_cell = Data.pos_to_cell(r.mouse_pos)
 	var has_eff: bool = r.game.has_method("tower_effective_stats")
