@@ -58,7 +58,9 @@ func draw_bars(pos: Vector2, radius: float, hp_ratio: float, shield_ratio: float
 	var h: float = 6.0 if is_boss else 3.6
 	var x: float = pos.x - w * 0.5
 	var y: float = pos.y - radius - (24.0 if is_boss else 10.0)
-	r.draw_rect(Rect2(x - 1.2, y - 1.2, w + 2.4, h + 2.4), Color(0.0, 0.02, 0.04, 0.78 * alpha))
+	# 血条深色底框加深，混战中一眼可见残血状态
+	r.draw_rect(Rect2(x - 1.4, y - 1.4, w + 2.8, h + 2.8), Color(0.0, 0.015, 0.03, 0.92 * alpha))
+	r.draw_rect(Rect2(x - 0.6, y - 0.6, w + 1.2, h + 1.2), Color(0.0, 0.02, 0.04, 0.86 * alpha))
 	var c: Color = hp_color(hp_ratio)
 	r.draw_rect(Rect2(x, y, maxf(1.0, w * hp_ratio), h), _with_a(c, alpha))
 	if is_boss:
@@ -66,7 +68,7 @@ func draw_bars(pos: Vector2, radius: float, hp_ratio: float, shield_ratio: float
 	if show_shield and shield_ratio > 0.001:
 		var sy: float = y - (5.2 if is_boss else 3.8)
 		var sh: float = 3.0 if is_boss else 2.2
-		r.draw_rect(Rect2(x - 1.0, sy - 1.0, w + 2.0, sh + 2.0), Color(0.0, 0.03, 0.06, 0.74 * alpha))
+		r.draw_rect(Rect2(x - 1.2, sy - 1.2, w + 2.4, sh + 2.4), Color(0.0, 0.02, 0.05, 0.90 * alpha))
 		r.draw_rect(Rect2(x, sy, maxf(1.0, w * shield_ratio), sh), Color(0.42, 0.88, 1.0, alpha))
 
 
@@ -235,6 +237,8 @@ func draw_enemy_shadow_glow(d: Dictionary) -> void:
 		b.ellipse(pos + Vector2(0.0, radius * 0.92), sr2, sr2 * 0.40, Color(0.0, 0.01, 0.02, 0.36 * alpha))
 	var g_rad: float = radius * appear
 	if g_rad > 1.0:
+		# 深色高对比背衬柔影：在强荧光地面/毒雾/弹幕中稳住敌人轮廓（合批 0 额外 DC）
+		b.disc(draw_pos, g_rad * (1.34 if is_boss else 1.28) + 2.0, Color(0.015, 0.022, 0.055, 0.52 * alpha))
 		b.disc(draw_pos, g_rad * (1.34 if is_boss else 1.44), Color(col.r, col.g, col.b, (0.12 if is_boss else 0.085) * alpha))
 		b.disc(draw_pos, g_rad * 1.10, Color(accent.r, accent.g, accent.b, 0.065 * alpha))
 
