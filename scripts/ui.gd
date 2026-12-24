@@ -92,6 +92,7 @@ var _hover_id: String = ""
 var _cursor_pointing: bool = false
 var _boss_warn_t: float = 0.0                    # Boss 警告横幅剩余显示时间（秒）
 var _boss_warn_variant: String = ""              # v14b：当前警告横幅的 Boss 变体 key（"" = 旧版默认超级细菌）
+var _banner_dismissed_wave: int = -1             # v16：本准备期手动点 × 收起预告条的波次（-1 = 未收起）
 var _cur_alpha: float = 1.0                      # 面板入场淡入用的当前绘制透明度
 var _panel_flags: Dictionary = {"selected": false, "pause": false, "result": false, "tutorial": false, "prep": false}
 var _panel_anim_t: Dictionary = {"selected": 0.0, "pause": 0.0, "result": 0.0, "tutorial": 0.0, "prep": 0.0}
@@ -809,8 +810,8 @@ func _upgrade_cost_for(t: Dictionary, key: String, branch_key: String, tier: int
 func _wave_log_window(log_arr: Array, max_n: int = 12) -> Array:
 	return _overlay_view._wave_log_window(log_arr, max_n)
 
-func banner_enemy_layout(segs: Array) -> Dictionary:
-	return _overlay_view.banner_enemy_layout(segs)
+func banner_enemy_layout(segs: Array, max_w: float = 492.0) -> Dictionary:
+	return _overlay_view.banner_enemy_layout(segs, max_w)
 
 func branch_badge_text(index: int) -> String:
 	return _panel_view.branch_badge_text(index)
@@ -883,6 +884,12 @@ func ready_banner_rect() -> Rect2:
 
 func ready_banner_visible() -> bool:
 	return _overlay_view.ready_banner_visible()
+
+func ready_banner_close_rect() -> Rect2:
+	return _overlay_view.ready_banner_close_rect()
+
+func dismiss_ready_banner() -> void:
+	_menu_view.dismiss_ready_banner()
 
 func request_restart() -> void:
 	_menu_view.request_restart()

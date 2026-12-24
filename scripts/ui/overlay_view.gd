@@ -88,32 +88,38 @@ func _next_wave_preview() -> Dictionary:
 	}
 
 
-## 预告横幅矩形：宽度固定 520，高度随变异 / 最终波提示 / 能力行自适应
-## v11：波次预告横幅 3 层精简版高度（标题 → 变异应对 → 敌人构成；删倒计时奖励与能力长句）
+## v16：贴顶栏极简细条高度 —— 默认单行 34px；仅「变异 + 应对提示」同时存在时底部加一行 16px（总高 50px）
 func _ready_banner_height(pv: Dictionary) -> float:
-	var h: float = 8.0                 # 顶部留白
-	h += 32.0                          # 标题（含首领/最终波徽标）
-	if str(pv.get("warning_text", "")) != "":
-		h += 28.0
-	if str(pv.get("mutation_label", "")) != "":
-		h += 28.0
-		if str(pv.get("counter_text", "")) != "":
-			h += 20.0
-	h += 30.0                          # 下一波敌人构成（3D 图标 × 数量）
-	h += 8.0                           # 底部留白
-	return h
+	if str(pv.get("mutation_label", "")) != "" and str(pv.get("counter_text", "")) != "":
+		return 50.0
+	return 34.0
 
 
+## v16：横幅矩形 —— 宽 800 水平居中、紧贴顶栏下方 4px（x=176, y=60；最高底边 110 不压第 2~11 行）
 func ready_banner_rect() -> Rect2:
 	var pv: Dictionary = _next_wave_preview()
-	return Rect2(316, 74, 520, _ready_banner_height(pv))
+	return Rect2(176, 60, 800, _ready_banner_height(pv))
 
 
-## Boss 警告显示期间让位隐藏 ready 横幅，避免两块横幅叠在一起
+## v16：右侧 × 手动关闭按钮（固定相对位置；点击/hover 需结合 ready_banner_visible() 判断）
+func ready_banner_close_rect() -> Rect2:
+	var r: Rect2 = ready_banner_rect()
+	return Rect2(r.end.x - 28.0, r.position.y + 6.0, 22.0, 22.0)
+
+
+## 预告条可见条件：准备期且未暂停/无 Boss 警告；选塔时自动收起；本波手动 × 关闭后保持隐藏
 func ready_banner_visible() -> bool:
 	if u.game == null:
 		return false
-	return str(u.game.state) == "ready" and not bool(u._menu_view._game_get("paused", false)) and u._boss_warn_t <= 0.0
+	if str(u.game.state) != "ready":
+		return false
+	if bool(u._menu_view._game_get("paused", false)) or u._boss_warn_t > 0.0:
+		return false
+	if not u.selected_tower.is_empty():
+		return false
+	if u._banner_dismissed_wave == int(u.game.wave):
+		return false
+	return true
 
 
 ## 敌人能力白话标签（单一主标签；boss 的护盾标签见 enemy_ability_tags）
@@ -198,14 +204,13 @@ func current_mutation_short_text() -> String:
 	return nm
 
 
-## v9：波次预告敌人构成行 —— 迷你头像直径（普通 15px / Boss 17px）
+## v16：细条敌人构成行 —— 迷你头像直径（普通 16px / Boss 20px）
 func _banner_enemy_icon_size(is_boss: bool) -> float:
-	return 17.0 if is_boss else 15.0
+	return 20.0 if is_boss else 16.0
 
 
-## v9：波次预告敌人构成行自适应布局（绘制与测试共用；总宽始终 ≤ 492，落在 520 宽横幅内）
-func banner_enemy_layout(segs: Array) -> Dictionary:
-	var max_w: float = 492.0
+## v16：敌人构成行自适应布局（max_w 可传入主行真实剩余宽度；单参默认 492 兼容旧测试）
+func banner_enemy_layout(segs: Array, max_w: float = 492.0) -> Dictionary:
 	var cfgs: Array = [[13, 14, 22.0], [13, 14, 10.0], [11, 12, 8.0]]
 	var fs: int = 13
 	var bfs: int = 14
@@ -268,59 +273,82 @@ func _draw_banner_enemy_icon(center: Vector2, radius: float, kind: String, col: 
 		u.draw_arc(center, r * 1.04, 0.0, TAU, 24, u._a(col, 0.68), 1.2, true)
 
 
+## v16：预告细条主行布局（左侧标题/分隔线/警示与变异胶囊、右侧敌人区、× 关闭按钮；绘制与测试共用）
+func banner_row_layout(pv: Dictionary, rect: Rect2) -> Dictionary:
+	var row_cy: float = rect.position.y + 17.0
+	var close_r := Rect2(rect.end.x - 28.0, rect.position.y + 6.0, 22.0, 22.0)
+	var x: float = rect.position.x + 14.0
+	var next_n: int = int(pv.get("wave", (int(u._menu_view._game_get("wave", 0)) + 1)))
+	var title: String = "第 %d 波" % next_n
+	var title_x: float = x
+	x += u._text_w(title, 14) + 8.0
+	var sep_x: float = x
+	x += 12.0
+	var warn_rect := Rect2()
+	var warn_text: String = ""
+	var wtxt_in: String = str(pv.get("warning_text", ""))
+	if wtxt_in != "":
+		var wlabel: String = wtxt_in
+		if bool(pv.get("has_boss", false)):
+			wlabel = "最终波·首领" if bool(pv.get("is_final", false)) else "首领波"
+		var wf: Array = u._fit_text(wlabel, 11, 120.0)
+		warn_text = str(wf[0])
+		warn_rect = Rect2(x, row_cy - 10.0, u._text_w(warn_text, 11) + 16.0, 20.0)
+		x = warn_rect.end.x + 8.0
+	var mut_dot := Vector2.ZERO
+	var mut_rect := Rect2()
+	var mut_text: String = ""
+	var mlabel: String = str(pv.get("mutation_label", ""))
+	if mlabel != "":
+		mut_dot = Vector2(x + 4.0, row_cy)
+		var mf: Array = u._fit_text(mlabel, 10, 150.0)
+		mut_text = str(mf[0])
+		mut_rect = Rect2(x + 12.0, row_cy - 10.0, u._text_w(mut_text, 10) + 16.0, 20.0)
+		x = mut_rect.end.x + 8.0
+	var en_x0: float = x
+	var en_x1: float = close_r.position.x - 10.0
+	return {
+		"row_cy": row_cy, "close_rect": close_r,
+		"title_x": title_x, "title_text": title, "sep_x": sep_x,
+		"warn_rect": warn_rect, "warn_text": warn_text,
+		"mut_dot": mut_dot, "mut_rect": mut_rect, "mut_text": mut_text,
+		"enemies_x0": en_x0, "enemies_x1": en_x1, "avail_w": maxf(80.0, en_x1 - en_x0),
+	}
+
+
 func _draw_ready_banner() -> void:
 	var pal: Dictionary = Data.PALETTE
 	var pv: Dictionary = _next_wave_preview()
 	var rect: Rect2 = ready_banner_rect()
-	var glow: float = 0.5 + 0.5 * sin(u._time * 2.4)
-	u._glass_panel(rect, {"radius": 14, "level": 1, "accent": pal.accent, "glow": true})
-	u.draw_rect(Rect2(rect.position.x + 26, rect.position.y, rect.size.x - 52, 2), u._a(pal.accent, 0.55 + 0.25 * glow))
-
 	var cx: float = rect.position.x + rect.size.x * 0.5
-	var next_n: int = int(pv.get("wave", int(u.game.wave) + 1))
-	# v10：按块推进 cursor（每块间留 6~10px 呼吸空白，与 _ready_banner_height 一致）
-	var cursor: float = rect.position.y + 8.0
-	# 第一行：标题
-	u._text_center(cx, cursor + 24.0, "第 %d 波即将来袭" % next_n, 21, Color(0.90, 0.98, 1.0), true)
-	cursor += 32.0
+	var a: float = u._cur_alpha
+	var lay: Dictionary = banner_row_layout(pv, rect)
+	var row_cy: float = float(lay["row_cy"])
+	var close_r: Rect2 = lay["close_rect"]
 
-	# 最终波 / 首领波：红字提示（只在 ready 横幅显示；Boss 警告期间整条横幅让位）
-	var warn_text: String = str(pv.get("warning_text", ""))
-	if warn_text != "":
-		var fitted_warn: Array = u._fit_text(warn_text, 15, rect.size.x - 64.0)
-		var wtxt: String = str(fitted_warn[0])
-		var ws: int = int(fitted_warn[1])
-		var ww: float = u._text_w(wtxt, ws)
-		var total_warn_w: float = 18.0 + ww
-		var wx0: float = cx - total_warn_w * 0.5
-		var wchip := Rect2(rect.position.x + 16.0, cursor + 3.0, rect.size.x - 32.0, 20.0)
-		u._chip(wchip, pal.danger, false, false, false, 7)
-		u._hud_view._draw_warn_triangle(Vector2(wx0 + 7.0, cursor + 13.0), 6.0, pal.danger)
-		u._text_bold(Vector2(wx0 + 18.0, cursor + 18.0), wtxt, ws, Color(1.0, 0.72, 0.72), 1)
-		cursor += 28.0
+	# v16：轻透深蓝玻璃细条（圆角 10、半透深底 ~0.84、细亮顶边线，不画厚重投影）
+	u.draw_style_box(u._make_sb(Color(0.030, 0.048, 0.100, 0.84 * a), u._a(pal.accent, 0.34), 10, 1, Color(0, 0, 0, 0), 0, Vector2.ZERO), rect)
+	u.draw_line(Vector2(rect.position.x + 12.0, rect.position.y + 1.2), Vector2(rect.end.x - 12.0, rect.position.y + 1.2), Color(0.76, 0.95, 1.0, 0.26 * a), 1.0, true)
 
-	# 变异株徽标：用 mutation.color 醒目显示 + 一行应对提示
-	var mlabel: String = str(pv.get("mutation_label", ""))
+	# ── 左侧：第 X 波 · [首领/最终波红胶囊] [彩色变异胶囊] ──
+	u._text_bold(Vector2(float(lay["title_x"]), row_cy + 14.0 * 0.35), str(lay["title_text"]), 14, Color(0.90, 0.98, 1.0, 0.98), 1)
+	u.draw_line(Vector2(float(lay["sep_x"]), row_cy - 6.0), Vector2(float(lay["sep_x"]), row_cy + 6.0), u._a(pal.accent, 0.42), 1.2, true)
+
+	var warn_rect: Rect2 = lay["warn_rect"]
+	if warn_rect.size.x > 0.0:
+		u._badge(warn_rect.position, str(lay["warn_text"]), pal.danger, 11, false, false, 8.0, 20.0)
+
 	var mcol_raw = pv.get("mutation_color", pal.accent)
 	var mcol: Color = mcol_raw if mcol_raw is Color else pal.accent
-	if mlabel != "":
-		var fitted_m: Array = u._fit_text(mlabel, 12, rect.size.x - 72.0)
-		var btxt: String = str(fitted_m[0])
-		var bfs: int = int(fitted_m[1])
-		var bw: float = u._text_w(btxt, bfs) + 30.0
-		var pill := Rect2(cx - bw * 0.5, cursor + 3.0, bw, 22.0)
-		u._chip(pill, mcol, true, false, true, 11)
-		u.draw_circle(Vector2(pill.position.x + 12.0, pill.position.y + 11.0), 3.4, mcol)
-		u._text_center_mid(cx + 3.0, pill.position.y + 11.0, btxt, bfs, Color(0.97, 1.0, 1.0, 1.0), true)
-		cursor += 28.0
-		var counter_text: String = str(pv.get("counter_text", ""))
-		if counter_text != "":
-			u._draw_text_fit_center(cx, cursor + 13.0, counter_text, 10, u._a(mcol, 0.92), rect.size.x - 48.0)
-			cursor += 20.0
+	var mut_rect: Rect2 = lay["mut_rect"]
+	if mut_rect.size.x > 0.0:
+		# 彩色小圆点 + 变异胶囊（高 20px）
+		var mdot: Vector2 = lay["mut_dot"]
+		u.draw_circle(mdot, 3.0, mcol)
+		u.draw_circle(mdot + Vector2(-0.8, -0.8), 1.1, Color(1, 1, 1, 0.55 * a))
+		u._badge(mut_rect.position, str(lay["mut_text"]), mcol, 10, true, true, 8.0, 20.0)
 
-	# v11：删除「倒计时 + 提前召唤奖励」行（与顶栏右上角召唤按钮重复）
-
-	# 下一波敌人构成（Data.wave_def 同时支持普通波次与无尽生成波次）
+	# ── 右侧剩余空间：迷你 3D 敌人头像 × 数量（按 avail_w 自适应压缩/截断）──
 	var wdef: Dictionary = pv.get("wdef", {})
 	var groups: Array = wdef.get("groups", [])
 	var order: Array = []
@@ -342,25 +370,19 @@ func _draw_ready_banner() -> void:
 			var ecol: Color = edef.get("color", pal.text)
 			if is_boss:
 				ecol = pal.danger
-				# v14b：Boss 条目显示变体名并使用变体主色（仍纳入 banner_enemy_layout 自适应）
 				if not bv.is_empty():
 					nm = str(bv.get("name", nm))
 					var bvc = bv.get("color", null)
 					if bvc is Color:
 						ecol = bvc
 			segs.append({"kind": kind2, "text": "%s ×%d" % [nm, int(counts[kind2])], "color": ecol, "boss": is_boss})
-
-		# v9/v10：自适应布局（迷你 3D 头像替代纯色圆点）：正常 / 压缩间距 / 缩小字号；仍超宽则截断加省略号
-		var lay: Dictionary = banner_enemy_layout(segs)
-		var fs: int = int(lay["fs"])
-		var bfs: int = int(lay["bfs"])
-		var gap: float = float(lay["gap"])
-		var total_w: float = float(lay["total_w"])
-		var n_show: int = int(lay["n_show"])
-
-		var x: float = cx - total_w * 0.5
-		var row_cy: float = cursor + 15.0
-		var base_y: float = row_cy + 4.5
+		var avail_w: float = float(lay["avail_w"])
+		var elay: Dictionary = banner_enemy_layout(segs, avail_w)
+		var fs: int = int(elay["fs"])
+		var bfs: int = int(elay["bfs"])
+		var gap: float = float(elay["gap"])
+		var n_show: int = int(elay["n_show"])
+		var ex: float = float(lay["enemies_x0"])
 		for i in range(n_show):
 			var sgi: Dictionary = segs[i]
 			var sboss: bool = bool(sgi.get("boss", false))
@@ -369,20 +391,31 @@ func _draw_ready_banner() -> void:
 			var stxt: String = str(sgi["text"])
 			var sw2: float = u._text_w(stxt, sfs)
 			var icon_d: float = _banner_enemy_icon_size(sboss)
-			_draw_banner_enemy_icon(Vector2(x + icon_d * 0.5, row_cy), icon_d * 0.5, str(sgi.get("kind", "")), scol, sboss)
-			var tx: float = x + icon_d + 5.0
+			_draw_banner_enemy_icon(Vector2(ex + icon_d * 0.5, row_cy), icon_d * 0.5, str(sgi.get("kind", "")), scol, sboss)
+			var tx: float = ex + icon_d + 5.0
+			var base_y: float = row_cy + float(sfs) * 0.35
 			if sboss:
 				u._text_bold(Vector2(tx, base_y), stxt, sfs, scol, 1)
 			else:
 				u._text(Vector2(tx, base_y), stxt, sfs, scol)
-			x += icon_d + 5.0 + sw2 + gap
+			ex += icon_d + 5.0 + sw2 + gap
 		if n_show < segs.size():
-			u._text(Vector2(x, base_y), "…", fs, pal.text_dim)
-		cursor += 30.0
-	else:
-		cursor += 30.0
+			u._text(Vector2(ex, row_cy + float(fs) * 0.35), "…", fs, pal.text_dim)
 
-	# v11：删除底部能力白话长句（飞行/护盾/分裂…），保持横幅只留 3 层信息
+	# ── 最右侧 × 关闭按钮（悬停泛红/高亮）──
+	var hov: bool = u._hover_id == "ready_banner_close"
+	var cstate: String = u._btn_state("ready_banner_close", hov)
+	var cvr: Rect2 = close_r
+	if cstate == "pressed":
+		cvr.position.y += 1.0
+	u._chip(cvr, UI.C.red if hov else pal.text_dim, false, hov, hov, 7)
+	UI.draw_icon(u, "cross", cvr.get_center(), 9.0, Color(1.0, 0.88, 0.90, 0.98 * a) if hov else Color(0.82, 0.88, 0.96, 0.82 * a))
+
+	# ── 可选第 2 行：变异应对提示（仅 mlabel 且 counter_text 同时存在；总高 50）──
+	var mlabel: String = str(pv.get("mutation_label", ""))
+	var counter_text: String = str(pv.get("counter_text", ""))
+	if mlabel != "" and counter_text != "":
+		u._draw_text_fit_center(cx, rect.position.y + 44.0, counter_text, 10, u._a(mcol, 0.92), rect.size.x - 32.0)
 
 
 # ── Boss 警告横幅 ───────────────────────────────────────

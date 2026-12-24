@@ -54,12 +54,20 @@ func request_restart() -> void:
 	u.selected_build_type = "neutrophil"
 	u._boss_warn_t = 0.0
 	u._boss_warn_variant = ""
+	u._banner_dismissed_wave = -1
 	u.menu_prep_open = false
 	u.codex_open = false
 	u.result_tab = "waves"
 	u._pause_drag = ""
 	u._clear_feedback_state()
 	u.game.emit_sfx("click")
+
+
+## v16：手动点 × 收起本准备期的波次预告条（记录当前 wave，下一波准备期自动恢复）
+func dismiss_ready_banner() -> void:
+	if u.game == null:
+		return
+	u._banner_dismissed_wave = int(u.game.wave)
 
 
 ## main 把 game.event 转发到这里：boss_spawn 触发警告横幅（v14b 记录变体 key），restart 清掉残留状态，其余安全忽略。
@@ -75,11 +83,14 @@ func on_event(kind: String, data: Dictionary) -> void:
 	elif kind == "restart":
 		u._boss_warn_t = 0.0
 		u._boss_warn_variant = ""
+		u._banner_dismissed_wave = -1
 		u.menu_prep_open = false
 		u.codex_open = false
 		u.result_tab = "waves"
 		u._pause_drag = ""
 		u._clear_feedback_state()
+	elif kind == "wave_start":
+		u._banner_dismissed_wave = -1
 
 
 ## v15：备战弹窗点击处理（关闭 / 左右切图 / 圆点直达 / 难度 / 模式 / 进入战场 / 点面板外关闭）
@@ -202,6 +213,13 @@ func handle_click(pos: Vector2) -> bool:
 	if state != "ready" and state != "fighting":
 		return false
 
+	# 3b. v16 波次预告细条：仅右侧 × 按钮消费点击，正文完全穿透战场
+	if u._overlay_view.ready_banner_visible() and u.ready_banner_close_rect().has_point(pos):
+		dismiss_ready_banner()
+		u._sfx("select")
+		u._flash_press("ready_banner_close")
+		return true
+
 	# 4. 顶部栏：整条消费
 	if pos.y <= Data.FIELD_TOP:
 		if state == "ready" and u.call_wave_rect().has_point(pos):
@@ -253,6 +271,9 @@ func is_over_ui(pos: Vector2) -> bool:
 		return false
 	if u._overlay_view._tutorial_visible_for_state() and u.tutorial_skip_rect().has_point(pos):
 		return true
+	# v16：预告细条仅 × 按钮算 UI 命中，正文穿透（不影响建塔预览/选塔）
+	if u._overlay_view.ready_banner_visible() and u.ready_banner_close_rect().has_point(pos):
+		return true
 	if pos.y <= Data.FIELD_TOP or pos.y >= Data.FIELD_BOTTOM:
 		return true
 	if not u.selected_tower.is_empty() and u.selected_panel_rect().has_point(pos):
@@ -293,6 +314,7 @@ func start_from_prep() -> void:
 	u.selected_build_type = "neutrophil"
 	u._boss_warn_t = 0.0
 	u._boss_warn_variant = ""
+	u._banner_dismissed_wave = -1
 	u.codex_open = false
 	u.result_tab = "waves"
 	u._pause_drag = ""
@@ -363,6 +385,7 @@ func _back_to_menu() -> void:
 	u.selected_build_type = "neutrophil"
 	u._boss_warn_t = 0.0
 	u._boss_warn_variant = ""
+	u._banner_dismissed_wave = -1
 	u.menu_prep_open = false
 	u.codex_open = false
 	u.result_tab = "waves"
@@ -491,6 +514,9 @@ func hover_at(pos: Vector2) -> String:
 		return ""
 	if state != "ready" and state != "fighting":
 		return ""
+	# v16：预告细条仅 × 按钮有悬停，正文区域返回空
+	if u._overlay_view.ready_banner_visible() and u.ready_banner_close_rect().has_point(pos):
+		return "ready_banner_close"
 	if pos.y <= Data.FIELD_TOP:
 		if state == "ready" and u.call_wave_rect().has_point(pos):
 			return "call_wave"
@@ -538,10 +564,10 @@ func _draw() -> void:
 		u._hud_view._draw_build_bar()
 		if u._combo_alpha > 0.0 and u._combo_display >= 3 and not u.game.paused:
 			u._hud_view._draw_combo_badge()
-		if not u.game.paused and not u.selected_tower.is_empty():
-			u._panel_view._draw_selected_panel()
 		if u._overlay_view.ready_banner_visible():
 			u._overlay_view._draw_ready_banner()
+		if not u.game.paused and not u.selected_tower.is_empty():
+			u._panel_view._draw_selected_panel()
 		if u._boss_warn_t > 0.0 and not u.game.paused:
 			u._overlay_view._draw_boss_warning()
 		if not u.game.paused and u._hover_id.begins_with("card_"):

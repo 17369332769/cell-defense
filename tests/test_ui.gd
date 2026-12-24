@@ -416,8 +416,9 @@ func _run() -> void:
 	await _test_v11_declutter()
 	await _test_v14b_boss_variants()
 	await _test_v14c_showcase_button()
+	await _test_v16_slim_banner()
 
-	print("=== test_ui v14c 结束：PASS=%d FAIL=%d ===" % [_pass_count, _fail_count])
+	print("=== test_ui v16 结束：PASS=%d FAIL=%d ===" % [_pass_count, _fail_count])
 	root.remove_child(_ui)
 	_ui.queue_free()
 	if FileAccess.file_exists(tut_path):
@@ -2301,9 +2302,12 @@ func _test_v4_mutation_banner() -> void:
 	_eq(pv["is_final"], false, "第 3 波不是最终波")
 	_eq(str(pv["warning_text"]), "", "第 3 波无红色警告")
 	var r3: Rect2 = _ui.ready_banner_rect()
-	_eq(r3.size.x, 520.0, "横幅固定宽 520")
-	_check(r3.size.y > 84.0, "有变异时横幅增高（%.1f）" % r3.size.y)
+	_eq(r3.size.x, 800.0, "v16: 预告细条固定宽 800")
+	_eq(r3.position, Vector2(176, 60), "v16: 预告细条贴顶栏 (176,60)")
+	var exp_h3: float = 50.0 if (str(pv.get("mutation_label", "")) != "" and str(pv.get("counter_text", "")) != "") else 34.0
+	_eq(r3.size.y, exp_h3, "v16: 第 3 波细条高 %.0f（常规 34 / 变异+应对 50）" % exp_h3)
 	_check(r3.position.x >= 0.0 and r3.end.x <= 1152.0, "横幅在屏幕内")
+	_check(r3.end.y <= 110.0, "v16: 预告细条底边 %.0f <= 110 不压第 2~11 行" % r3.end.y)
 	_check(_ui.ready_banner_visible(), "ready 且无 Boss 警告时横幅可见")
 	await _wait_frames(3)
 
@@ -2315,7 +2319,9 @@ func _test_v4_mutation_banner() -> void:
 	_check(str(pv20["warning_text"]).contains("最终波"), "最终波提示含“最终波”")
 	_check(str(pv20["warning_text"]).contains("首领"), "最终波提示含“首领”")
 	var r20: Rect2 = _ui.ready_banner_rect()
-	_check(r20.size.y > r3.size.y, "最终波横幅比普通变异波更高")
+	var exp_h20: float = 50.0 if (str(pv20.get("mutation_label", "")) != "" and str(pv20.get("counter_text", "")) != "") else 34.0
+	_eq(r20.size.y, exp_h20, "v16: 第 20 波最终波细条高 %.0f（34/50）" % exp_h20)
+	_check(r20.end.y <= 110.0, "v16: 最终波细条底边 %.0f <= 110" % r20.end.y)
 	await _wait_frames(3)
 	# 无尽模式第 20 波不算最终波
 	_mock.mode = "endless"
@@ -4470,7 +4476,8 @@ func _test_v9_evo_and_banner() -> void:
 	_mock.ready_timer = 5.0
 	_ui._boss_warn_t = 0.0
 	var banner_w: float = _ui.ready_banner_rect().size.x
-	_eq(banner_w, 520.0, "v9: 预告横幅宽 520 不变")
+	_eq(banner_w, 800.0, "v16: 预告细条宽 800")
+	_eq(_ui.ready_banner_rect().position, Vector2(176, 60), "v16: 预告细条 y=60 紧贴顶栏")
 	_check(_ui.has_method("banner_enemy_layout"), "v9: 提供 banner_enemy_layout 布局辅助")
 	for wn in [1, 4, 12, 20]:
 		_mock.wave = wn - 1
@@ -4797,18 +4804,11 @@ func _test_v11_declutter() -> void:
 	for wn in [1, 4, 11, 12]:
 		_mock.wave = wn - 1
 		var pv: Dictionary = _ui._next_wave_preview()
-		var expected_h: float = 8.0 + 32.0
-		if str(pv.get("warning_text", "")) != "":
-			expected_h += 28.0
-		if str(pv.get("mutation_label", "")) != "":
-			expected_h += 28.0
-			if str(pv.get("counter_text", "")) != "":
-				expected_h += 20.0
-		expected_h += 30.0 + 8.0
+		var has_counter: bool = str(pv.get("mutation_label", "")) != "" and str(pv.get("counter_text", "")) != ""
+		var expected_h: float = 50.0 if has_counter else 34.0
 		var br: Rect2 = _ui.ready_banner_rect()
-		_eq(br.size.y, expected_h, "v11: 第 %d 波横幅高 %.0f == 3 层公式 %.0f" % [wn, br.size.y, expected_h])
-		_check(br.end.y < 300.0, "v11: 第 %d 波横幅底边 %.0f 不压下方 HUD/战场主区域" % [wn, br.end.y])
-		_check(br.end.y <= Data.FIELD_BOTTOM - 200.0, "v11: 第 %d 波横幅不遮挡战场下半区" % wn)
+		_eq(br, Rect2(176, 60, 800, expected_h), "v16: 第 %d 波预告细条 == (176,60,800,%.0f)" % [wn, expected_h])
+		_check(br.end.y <= 110.0, "v16: 第 %d 波细条底边 %.0f <= 110 不压第 2~11 行" % [wn, br.end.y])
 		await _wait_frames(2)
 	# 能力长句与倒计时不再占用横幅高度（传入 ability_line / ready_timer 不影响高度）
 	_mock.wave = 3
@@ -5027,7 +5027,7 @@ func _test_v14b_boss_variants() -> void:
 		boss_seg["color"] = bdef.get("color", Color(1, 1, 1, 1))
 		var lay: Dictionary = _ui.banner_enemy_layout(segs)
 		_check(float(lay["total_w"]) <= 492.0, "v14b: 第 %d 波变体名构成行总宽 %.1f ≤ 492" % [wn, float(lay["total_w"])])
-		_check(float(lay["total_w"]) + 28.0 <= 520.0, "v14b: 第 %d 波构成行不溢出 520 宽横幅" % wn)
+		_check(float(lay["total_w"]) + 28.0 <= 800.0, "v16: 第 %d 波构成行不溢出 800 宽细条" % wn)
 		_check(int(lay["n_show"]) >= 1 and int(lay["n_show"]) <= segs.size(), "v14b: 第 %d 波展示条目数合法" % wn)
 		# 横幅实际渲染 3 帧无报错
 		await _wait_frames(3)
@@ -5263,3 +5263,248 @@ func _test_v14c_showcase_button() -> void:
 	_ui._press_id = ""
 	_ui._press_t = 0.0
 	await _wait_frames(2)
+
+
+func _test_v16_slim_banner() -> void:
+	print("-- v16：贴顶栏极简波次预告细条 + 选塔自动收起 + 点击穿透 + × 关闭 --")
+	_ui.tutorial_done = true
+	_ui.tutorial_active = false
+	_ui.tutorial_step = 0
+	_ui.fake_mouse = Vector2(-1, -1)
+	_ui.codex_open = false
+	_ui.menu_prep_open = false
+	_ui.selected_tower = {}
+	_ui._boss_warn_t = 0.0
+	_ui._boss_warn_variant = ""
+	_ui._banner_dismissed_wave = -1
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.mode = "normal"
+	_mock.gold = 999
+	_mock.health = Data.MAX_HEALTH
+	_mock.wave = 0
+	_mock.ready_timer = 4.0
+	_mock.towers.clear()
+	_mock.enemies.clear()
+
+	# ── 1. 几何：宽 800 贴顶栏 y=60；默认 34 / 变异+应对 50；底边始终 <= 110 ──
+	_eq(_ui._ready_banner_height({}), 34.0, "v16: 空预告默认单行高 34")
+	_eq(_ui._ready_banner_height({"warning_text": "首领波 · 首领来袭！"}), 34.0, "v16: 仅首领警告仍单行 34")
+	_eq(_ui._ready_banner_height({"mutation_label": "变异 · 甲壳硬化", "counter_text": ""}), 34.0, "v16: 仅变异无应对仍 34")
+	_eq(_ui._ready_banner_height({"mutation_label": "变异 · 甲壳硬化", "counter_text": "应对：用腐蚀池"}), 50.0, "v16: 变异+应对提示 → 50")
+	_eq(_ui._ready_banner_height({"ability_line": "飞行：飞沫", "counter_text": "x"}), 34.0, "v16: ability_line 不占用高度")
+	_check(_ui.has_method("dismiss_ready_banner") and _ui.has_method("ready_banner_close_rect"), "v16: 门面暴露 dismiss_ready_banner / ready_banner_close_rect")
+
+	for wn in [1, 4, 6, 12, 16, 20]:
+		_mock.wave = wn - 1
+		var pv: Dictionary = _ui._next_wave_preview()
+		var has_counter: bool = str(pv.get("mutation_label", "")) != "" and str(pv.get("counter_text", "")) != ""
+		var exp_h: float = 50.0 if has_counter else 34.0
+		var br: Rect2 = _ui.ready_banner_rect()
+		_eq(br, Rect2(176, 60, 800, exp_h), "v16: 第 %d 波细条 == (176,60,800,%.0f)" % [wn, exp_h])
+		_check(br.end.y <= 110.0, "v16: 第 %d 波细条底边 %.0f <= 110（不压第 2~11 行）" % [wn, br.end.y])
+		var close_r: Rect2 = _ui.ready_banner_close_rect()
+		_eq(close_r, Rect2(948, 66, 22, 22), "v16: 第 %d 波 × 按钮 == (948,66,22,22)" % wn)
+		_check(br.encloses(close_r), "v16: 第 %d 波 × 按钮在细条内" % wn)
+		# 主行布局：标题 → 分隔线 → 警示胶囊 → 变异胶囊 → 敌人区 → ×，依次排列零重叠
+		var lay: Dictionary = _ui._overlay_view.banner_row_layout(pv, br)
+		var title_end: float = float(lay["title_x"]) + _ui._text_w(str(lay["title_text"]), 14)
+		_check(title_end <= float(lay["sep_x"]) + 0.01, "v16: 第 %d 波标题与分隔线不重叠" % wn)
+		var left_limit: float = float(lay["sep_x"]) + 6.0
+		var warn_rect: Rect2 = lay["warn_rect"]
+		if warn_rect.size.x > 0.0:
+			_check(warn_rect.position.x >= left_limit - 0.01, "v16: 第 %d 波警示胶囊不压分隔线/标题" % wn)
+			_check(warn_rect.size.y == 20.0, "v16: 第 %d 波警示胶囊高 20" % wn)
+			left_limit = warn_rect.end.x + 8.0
+		var mut_rect: Rect2 = lay["mut_rect"]
+		var mut_dot: Vector2 = lay["mut_dot"]
+		if mut_rect.size.x > 0.0:
+			_check(mut_dot.x - 3.0 >= left_limit - 0.01, "v16: 第 %d 波变异圆点不压左侧胶囊" % wn)
+			_check(mut_rect.position.x >= mut_dot.x + 4.0, "v16: 第 %d 波变异胶囊在圆点右侧" % wn)
+			_check(mut_rect.size.y == 20.0, "v16: 第 %d 波变异胶囊高 20" % wn)
+			left_limit = mut_rect.end.x + 8.0
+		var en_x0: float = float(lay["enemies_x0"])
+		var en_x1: float = float(lay["enemies_x1"])
+		_check(en_x0 >= left_limit - 0.01, "v16: 第 %d 波敌人区不与左侧胶囊重叠" % wn)
+		_check(en_x1 <= close_r.position.x - 10.0 + 0.01, "v16: 第 %d 波敌人区止于 × 左侧 10px" % wn)
+		_check(float(lay["avail_w"]) > 80.0, "v16: 第 %d 波敌人区剩余宽度充足（%.0f）" % [wn, float(lay["avail_w"])])
+		# 敌人构成实际绘制宽度（含省略号）不越界、不与 × 重叠
+		var segs: Array = _banner_test_segs(wn)
+		var raw_bv = pv.get("boss_variant", {})
+		var bv: Dictionary = raw_bv if raw_bv is Dictionary else {}
+		if not bv.is_empty():
+			for sg in segs:
+				if bool(sg.get("boss", false)):
+					var parts: PackedStringArray = str(sg["text"]).split("×")
+					var cnt: String = parts[1] if parts.size() > 1 else "1"
+					sg["text"] = "%s ×%s" % [str(bv.get("name", "")), cnt]
+					sg["color"] = bv.get("color", sg["color"])
+		var avail_w: float = float(lay["avail_w"])
+		var el: Dictionary = _ui.banner_enemy_layout(segs, avail_w)
+		var actual_w: float = _banner_actual_row_width(segs, el)
+		_check(actual_w <= avail_w + 0.5, "v16: 第 %d 波敌人构成实际宽 %.1f ≤ 可用宽 %.1f" % [wn, actual_w, avail_w])
+		_check(en_x0 + actual_w <= close_r.position.x - 10.0 + 0.5, "v16: 第 %d 波敌人构成不越过 × 区域" % wn)
+		_check(int(el["n_show"]) >= 1 and int(el["n_show"]) <= segs.size(), "v16: 第 %d 波展示条目数合法" % wn)
+		# 实际绘制 2 帧无报错
+		await _wait_frames(2)
+
+	# 9 种敌人极端行：不同可用宽度下均不溢出
+	var all_segs: Array = []
+	for kind in Data.ENEMY_ORDER:
+		var ed: Dictionary = Data.ENEMIES.get(kind, {})
+		all_segs.append({"kind": kind, "text": "%s ×99" % str(ed.get("name", kind)), "color": ed.get("color", Color.WHITE), "boss": bool(ed.get("is_boss", false))})
+	for avail in [180.0, 260.0, 340.0, 420.0]:
+		var el2: Dictionary = _ui.banner_enemy_layout(all_segs, avail)
+		var aw2: float = _banner_actual_row_width(all_segs, el2)
+		_check(aw2 <= avail + 0.5, "v16: 9 种敌人极端行实际宽 %.1f ≤ 可用宽 %.0f" % [aw2, avail])
+		_check(float(el2["total_w"]) <= avail + 0.01, "v16: 9 种敌人极端行 total_w ≤ %.0f" % avail)
+		_check(int(el2["n_show"]) >= 1 and int(el2["n_show"]) <= all_segs.size(), "v16: 9 种敌人展示条目数合法")
+	# 缺图回退渲染：敌人头像注入 null 后绘制多波细条
+	for kind in Data.ENEMY_ORDER:
+		UITheme._art_cache[UITheme.art_path("enemy:" + kind)] = null
+	for wn in [4, 12, 20]:
+		_mock.wave = wn - 1
+		await _wait_frames(2)
+		_check(_ui.ready_banner_visible(), "v16: 缺图回退第 %d 波细条仍可见并绘制无报错" % wn)
+	UITheme.clear_art_cache()
+	_mock.wave = 0
+	await _wait_frames(2)
+
+	# ── 2. 选塔自动收起 + 取消选塔恢复 ──
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.wave = 2
+	_ui._banner_dismissed_wave = -1
+	_ui._boss_warn_t = 0.0
+	_ui.selected_tower = {}
+	_mock.towers.clear()
+	await _wait_frames(2)
+	_check(_ui.ready_banner_visible(), "v16: 准备期未选塔时预告细条可见")
+	var tw: Dictionary = _spawn_tower("neutrophil", 1, "")
+	_ui.selected_tower = tw
+	_eq(_ui.ready_banner_visible(), false, "v16: 选中已放塔 → 预告细条自动收起")
+	var close_now: Rect2 = _ui.ready_banner_close_rect()
+	_eq(_ui.hover_at(close_now.get_center()), "", "v16: 选塔收起时 × 不再响应 hover")
+	await _wait_frames(2)
+	_ui.selected_tower = {}
+	_eq(_ui.ready_banner_visible(), true, "v16: 取消选塔且未手动关闭 → 预告细条恢复显示")
+	_mock.towers.clear()
+	await _wait_frames(2)
+
+	# ── 3. 点击穿透：正文区域绝不拦截选塔/放塔 ──
+	var br2: Rect2 = _ui.ready_banner_rect()
+	var body_pts: Array = [
+		Vector2(br2.position.x + 40.0, br2.position.y + 17.0),
+		Vector2(br2.position.x + 120.0, br2.position.y + 17.0),
+		Vector2(576.0, br2.position.y + 17.0),
+		Vector2(820.0, br2.position.y + 17.0),
+		Vector2(br2.position.x + 40.0, br2.position.y + br2.size.y - 8.0),
+	]
+	for bp in body_pts:
+		if _ui.ready_banner_close_rect().has_point(bp):
+			continue
+		_check(br2.has_point(bp), "v16: 测试点 %s 位于细条正文内" % str(bp))
+		_eq(_ui.is_over_ui(bp), false, "v16: 正文点 %s is_over_ui == false（穿透）" % str(bp))
+		_eq(_ui.hover_at(bp), "", "v16: 正文点 %s hover_at == 空" % str(bp))
+		_eq(_ui.handle_click(bp), false, "v16: 正文点 %s handle_click == false（穿透战场）" % str(bp))
+	_eq(_mock.map_index, 0, "v16: 正文点击不触发菜单动作")
+	_eq(_ui.selected_tower, {}, "v16: 正文点击不拦截/不改变选塔")
+
+	# ── 4. × 手动关闭：本波隐藏，波次推进 / 重开 / wave_start 自动恢复 ──
+	_mock.sfx.clear()
+	_ui._press_id = ""
+	_ui._press_t = 0.0
+	var close_pt: Vector2 = _ui.ready_banner_close_rect().get_center()
+	_eq(_ui.is_over_ui(close_pt), true, "v16: × 按钮 is_over_ui == true")
+	_eq(_ui.hover_at(close_pt), "ready_banner_close", "v16: × 按钮 hover_at == ready_banner_close")
+	_check(_ui.handle_click(close_pt), "v16: 点击 × 返回 true（消费点击）")
+	_eq(_ui._banner_dismissed_wave, int(_mock.wave), "v16: 点击 × 记录当前波次")
+	_eq(_ui._press_id, "ready_banner_close", "v16: × 按下反馈")
+	_eq(_mock.sfx, ["select"], "v16: 点击 × 发 select 音效")
+	_eq(_ui.ready_banner_visible(), false, "v16: 本波手动关闭后隐藏")
+	_eq(_ui.is_over_ui(close_pt), false, "v16: 隐藏后原 × 位置不算 UI 命中")
+	_eq(_ui.handle_click(close_pt), false, "v16: 隐藏后原 × 位置点击穿透")
+	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(2)
+	# 波次推进后自动恢复
+	_mock.wave += 1
+	_eq(_ui.ready_banner_visible(), true, "v16: 波次推进到下一准备期后自动恢复显示")
+	# wave_start 事件重置同一波的手动关闭
+	_ui.dismiss_ready_banner()
+	_eq(_ui.ready_banner_visible(), false, "v16: dismiss_ready_banner 后本波隐藏")
+	_ui.on_event("wave_start", {})
+	_eq(_ui._banner_dismissed_wave, -1, "v16: on_event(wave_start) 重置 _banner_dismissed_wave")
+	_eq(_ui.ready_banner_visible(), true, "v16: wave_start 后恢复显示")
+	# request_restart 重置
+	_ui.dismiss_ready_banner()
+	_ui.request_restart()
+	_eq(_ui._banner_dismissed_wave, -1, "v16: request_restart 重置 _banner_dismissed_wave")
+	_eq(_ui.ready_banner_visible(), true, "v16: restart 后预告细条恢复可见")
+	# _back_to_menu 重置
+	_ui.dismiss_ready_banner()
+	_ui._back_to_menu()
+	_eq(_ui._banner_dismissed_wave, -1, "v16: _back_to_menu 重置 _banner_dismissed_wave")
+	# on_event(restart) 重置
+	_mock.state = "ready"
+	_mock.wave = 2
+	_ui._banner_dismissed_wave = 2
+	_ui.on_event("restart", {})
+	_eq(_ui._banner_dismissed_wave, -1, "v16: on_event(restart) 重置 _banner_dismissed_wave")
+	# start_from_prep 重置
+	_mock.state = "menu"
+	_mock.paused = false
+	_ui._banner_dismissed_wave = 2
+	_ui.open_menu_prep()
+	_ui.start_from_prep()
+	_eq(_ui._banner_dismissed_wave, -1, "v16: start_from_prep 重置 _banner_dismissed_wave")
+	_eq(_mock.state, "ready", "v16: 进入战场后 ready")
+
+	# ── 5. 渲染：悬停 × 按钮 / 悬停正文多帧无报错 ──
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.wave = 3  # 下一波 = 第 4 波（4 种敌人混合）
+	_ui.selected_tower = {}
+	_ui._banner_dismissed_wave = -1
+	_ui._boss_warn_t = 0.0
+	var close_hover: Rect2 = _ui.ready_banner_close_rect()
+	_ui.fake_mouse = close_hover.get_center()
+	await _wait_frames(3)
+	_eq(_ui._hover_id, "ready_banner_close", "v16: 悬停 × 按钮显示悬停态")
+	_ui.fake_mouse = Vector2(400.0, 77.0)
+	await _wait_frames(3)
+	_eq(_ui._hover_id, "", "v16: 悬停细条正文不产生 hover")
+	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(2)
+
+	# 恢复初始态
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.wave = 0
+	_mock.towers.clear()
+	_mock.enemies.clear()
+	_ui.selected_tower = {}
+	_ui._banner_dismissed_wave = -1
+	_ui._boss_warn_t = 0.0
+	_ui._boss_warn_variant = ""
+	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(2)
+
+
+## v16 测试辅助：按布局结果复算实际绘制宽度（含末尾省略号）
+func _banner_actual_row_width(segs: Array, lay: Dictionary) -> float:
+	var fs: int = int(lay["fs"])
+	var bfs: int = int(lay["bfs"])
+	var gap: float = float(lay["gap"])
+	var n_show: int = int(lay["n_show"])
+	var total: float = 0.0
+	for i in range(mini(n_show, segs.size())):
+		var sg: Dictionary = segs[i]
+		var boss: bool = bool(sg.get("boss", false))
+		var sfs: int = bfs if boss else fs
+		var icon_d: float = _ui._overlay_view._banner_enemy_icon_size(boss)
+		total += icon_d + 5.0 + _ui._text_w(str(sg.get("text", "")), sfs)
+		if i > 0:
+			total += gap
+	if n_show < segs.size():
+		total += gap + _ui._text_w("…", fs)
+	return total
