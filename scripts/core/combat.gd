@@ -3,6 +3,8 @@ extends RefCounted
 const Data := preload("res://scripts/data.gd")
 
 var g  # 宿主 scripts/game.gd 实例
+# 最近一次构建缓存时的过载激活态（外部直接改 overdrive_timer 时也能自动失效缓存）
+var _ov_active_cache: bool = false
 
 
 func _init(host = null) -> void:
@@ -44,7 +46,8 @@ func _ensure_aura_cache() -> void:
 	var refs: Array = g._aura_refs
 	var sigs: Array = g._aura_sig
 	var towers_ref: Array = g.towers
-	if g._aura_dirty or towers_ref.size() != g._aura_cache_count or refs.size() != sigs.size():
+	var ov_on: bool = float(g.overdrive_timer) > 0.0
+	if g._aura_dirty or towers_ref.size() != g._aura_cache_count or refs.size() != sigs.size() or ov_on != _ov_active_cache:
 		_rebuild_aura_cache()
 		return
 	# 快速命中路径：只校验缓存的极少数光环塔（位置/等级/分支/基础字段被外部篡改则失效）
@@ -63,6 +66,7 @@ func _ensure_aura_cache() -> void:
 
 
 func _rebuild_aura_cache() -> void:
+	_ov_active_cache = float(g.overdrive_timer) > 0.0
 	g._aura_refs.clear()
 	g._aura_indices.clear()
 	g._aura_sig.clear()
@@ -129,9 +133,16 @@ func _cache_effective_for(t: Dictionary, auras: Array) -> void:
 	var tid: int = int(t.get("id", -1))
 	if tid < 0:
 		return
+	var out_dmg: float = base_dmg * dmg_mult
+	var out_cd: float = base_cd * cd_mult
+	# v18 免疫过载：激活期间全塔伤害 ×1.20、冷却 ÷1.45（下限 0.05s）；未激活时零改动
+	if float(g.overdrive_timer) > 0.0:
+		var ov_def: Dictionary = Data.skill_def("overdrive")
+		out_dmg *= float(ov_def.get("damage_mult", 1.2))
+		out_cd = maxf(0.05, out_cd / float(ov_def.get("speed_mult", 1.45)))
 	var eff_stats: Dictionary = {
-		"damage": base_dmg * dmg_mult,
-		"cooldown": base_cd * cd_mult,
+		"damage": out_dmg,
+		"cooldown": out_cd,
 		"range": base_rng * rng_mult,
 		"buffed": dmg_mult != 1.0 or rng_mult != 1.0 or cd_mult != 1.0,
 	}
@@ -171,6 +182,8 @@ func ensure_aura_cache() -> void:
 
 ## v12d：假设调用方已在本帧调用过 ensure_aura_cache()，跳过重复光环扫描；字段被外部篡改时仍安全回退。
 func _tower_effective_stats_unchecked(tower: Dictionary) -> Dictionary:
+	if g._aura_dirty or g.towers.size() != g._aura_cache_count or (float(g.overdrive_timer) > 0.0) != _ov_active_cache:
+		_ensure_aura_cache()
 	var tid: int = int(tower.get("id", -1))
 	if tid >= 0:
 		var cache: Dictionary = g._aura_cache
@@ -215,9 +228,16 @@ func tower_effective_stats(tower: Dictionary) -> Dictionary:
 			break
 		g._aura_dirty = true
 		rebuilt = true
+	# 无缓存回退分支同样应用过载加成（未激活时保持原始值）
+	var fb_dmg: float = float(tower.get("damage", 0.0))
+	var fb_cd: float = float(tower.get("cooldown_max", 0.0))
+	if float(g.overdrive_timer) > 0.0:
+		var ov_fb: Dictionary = Data.skill_def("overdrive")
+		fb_dmg *= float(ov_fb.get("damage_mult", 1.2))
+		fb_cd = maxf(0.05, fb_cd / float(ov_fb.get("speed_mult", 1.45)))
 	return {
-		"damage": float(tower.get("damage", 0.0)),
-		"cooldown": float(tower.get("cooldown_max", 0.0)),
+		"damage": fb_dmg,
+		"cooldown": fb_cd,
 		"range": float(tower.get("range", 0.0)),
 		"buffed": false,
 	}
@@ -316,6 +336,8 @@ func _emit_shot(tower: Dictionary, branch: String, shape: String, targets: Array
 
 
 func _fire_tower(tower: Dictionary, target: Dictionary, eff: Dictionary) -> void:
+	# 开火即失去「未开火新塔」原价撤回资格（含光环/未发射形态也一视同仁）
+	tower["fresh"] = false
 	var def: Dictionary = Data.TOWERS[tower.type]
 	var cfg: Dictionary = Data.tower_config(tower.type, int(tower.level), str(tower.branch))
 	var shape: String = str(cfg.shape)

@@ -19,16 +19,155 @@ func select_build(type_key: String) -> void:
 	u._sfx("select")
 
 
+## v17：顶栏暂停按钮 / P 键 = 纯战术暂停（冻结敌人与倒计时，不弹全屏遮罩）；菜单弹窗开启时则关闭并继续战斗
 func toggle_pause() -> void:
 	if u.game == null:
 		return
 	if u.game.state != "ready" and u.game.state != "fighting":
 		return
-	u.game.paused = not u.game.paused
+	if u.pause_menu_open:
+		u._flash_press("pause")
+		close_pause_menu(true)
+		return
+	u.game.paused = not bool(u.game.paused)
 	if not u.game.paused:
 		u._pause_drag = ""
 	u._flash_press("pause")
 	u._sfx("click")
+
+
+## v17：设置 / 菜单弹窗（与战术暂停解耦）
+func is_pause_menu_open() -> bool:
+	return u.pause_menu_open
+
+
+func open_pause_menu() -> void:
+	if u.game == null:
+		return
+	if u.game.state != "ready" and u.game.state != "fighting":
+		return
+	if u.pause_menu_open:
+		return
+	u._paused_before_menu = bool(u.game.paused)
+	u.pause_menu_open = true
+	u.game.paused = true
+	u.selected_tower = {}
+	u._pause_drag = ""
+	u._panel_anim_t["pause"] = 0.0
+	u._panel_flags["pause"] = true
+	u._sfx("panel_open")
+
+
+## 关闭菜单弹窗：resume_game=true 强制恢复战斗；否则恢复到打开菜单前的暂停状态
+func close_pause_menu(resume_game: bool = false) -> void:
+	if u.game == null:
+		return
+	if not u.pause_menu_open:
+		u._pause_drag = ""
+		return
+	u.pause_menu_open = false
+	u._panel_flags["pause"] = false
+	u._panel_anim_t["pause"] = 0.0
+	u.game.paused = false if resume_game else u._paused_before_menu
+	u._paused_before_menu = false
+	u._pause_drag = ""
+	u._sfx("panel_close")
+
+
+func toggle_pause_menu() -> void:
+	if u.pause_menu_open:
+		close_pause_menu(true)
+	else:
+		open_pause_menu()
+
+
+## v18：读取技能状态（兼容核心 game.skill_state 的 cd/cooldown/active_t/duration 与旧 MockGame 字段）
+func _normalize_skill_state(raw: Dictionary, key: String) -> Dictionary:
+	var def: Dictionary = Data.skill_def(key)
+	var cd: float = 0.0
+	var cd_max: float = float(def.get("cooldown", 1.0))
+	if raw.has("cd"):
+		cd = maxf(0.0, float(raw.get("cd", 0.0)))
+		cd_max = maxf(0.1, float(raw.get("cooldown", raw.get("cooldown_max", cd_max))))
+	else:
+		cd = maxf(0.0, float(raw.get("cooldown", raw.get("cooldown_left", 0.0))))
+		cd_max = maxf(0.1, float(raw.get("cooldown_max", cd_max)))
+	var dur_max: float = maxf(0.1, float(raw.get("duration_max", raw.get("duration", def.get("duration", 1.0)))))
+	var dur_left: float = maxf(0.0, float(raw.get("active_t", raw.get("duration_left", raw.get("active_left", raw.get("remaining_active", 0.0))))))
+	return {
+		"cooldown": cd, "cooldown_max": cd_max,
+		"active": bool(raw.get("active", dur_left > 0.0)),
+		"duration_left": dur_left, "duration_max": dur_max,
+		"can_cast": bool(raw.get("can_cast", raw.get("ready", false))),
+	}
+
+
+func _skill_state(key: String) -> Dictionary:
+	var def: Dictionary = Data.skill_def(key)
+	if u.game == null:
+		return {"cooldown": 0.0, "cooldown_max": float(def.get("cooldown", 1.0)), "active": false, "duration_left": 0.0, "duration_max": float(def.get("duration", 1.0)), "can_cast": false}
+	if u.game.has_method("skill_state"):
+		var raw = u.game.skill_state(key)
+		if raw is Dictionary:
+			var out: Dictionary = _normalize_skill_state(raw, key)
+			out["can_cast"] = bool(out["can_cast"]) and not bool(u.game.paused)
+			return out
+	# 回退：读取 skill_cooldowns / overdrive_timer（无 skill_state 的旧 mock）
+	var cd: float = 0.0
+	var cds = u.game.get("skill_cooldowns")
+	if cds is Dictionary:
+		cd = maxf(0.0, float((cds as Dictionary).get(key, 0.0)))
+	var dur_max: float = float(def.get("duration", 1.0))
+	var od_raw = u.game.get("overdrive_timer")
+	var od_left: float = maxf(0.0, float(od_raw)) if od_raw != null else 0.0
+	var active: bool = key == "overdrive" and od_left > 0.0
+	var dur_left: float = od_left if active else 0.0
+	var can: bool = false
+	if u.game.has_method("can_cast_skill"):
+		can = bool(u.game.can_cast_skill(key))
+	else:
+		can = str(u.game.state) == "fighting" and cd <= 0.0 and not bool(u.game.paused)
+	can = can and not bool(u.game.paused)
+	return {"cooldown": cd, "cooldown_max": float(def.get("cooldown", 1.0)), "active": active, "duration_left": dur_left, "duration_max": dur_max, "can_cast": can}
+
+
+## v18：释放主动技能（main 的 Q/E 与鼠标点击技能槽共用）——成功按下反馈；失败轻抖动 + error + 简短漂浮提示
+func trigger_skill(key: String) -> bool:
+	var idx: int = Data.SKILL_ORDER.find(key)
+	if idx < 0 or u.game == null:
+		return false
+	var btn_id: String = "skill_%d" % idx
+	var state: String = str(u.game.state)
+	if state == "fighting" and not bool(u.game.paused) and u.game.has_method("cast_skill") and bool(u.game.cast_skill(key)):
+		u._flash_press(btn_id)
+		return true
+	# 失败反馈：轻抖动 + error 音 + 上方简短漂浮提示
+	u._shake_id = btn_id
+	u._shake_t = u.SHAKE_DUR
+	u._sfx("error")
+	var st: Dictionary = _skill_state(key)
+	var tip: String = ""
+	if state != "ready" and state != "fighting":
+		tip = "战斗开始后可用"
+	elif bool(u.game.paused):
+		tip = "暂停中"
+	elif float(st.get("cooldown", 0.0)) > 0.0:
+		tip = "冷却中 %ds" % int(ceil(float(st.get("cooldown", 0.0))))
+	elif state == "ready":
+		tip = "战斗开始后可用"
+	elif key == "cryo_pulse" and u.game.has_method("enemy_count_remaining") and int(u.game.enemy_count_remaining()) <= 0:
+		tip = "场上暂无病原体"
+	else:
+		tip = "当前无法释放"
+	var rect: Rect2 = u.skill_rect(idx)
+	var anchor := Vector2(rect.position.x + rect.size.x * 0.5, rect.position.y - 6.0)
+	var half_w: float = (u._text_w(tip, 12) + 24.0) * 0.5
+	anchor.x = clampf(anchor.x, 8.0 + half_w, Data.VIEW_SIZE.x - 8.0 - half_w)
+	anchor.y = clampf(anchor.y, 30.0, Data.VIEW_SIZE.y - 12.0)
+	u._toast_text = tip
+	u._toast_t = u.TOAST_DUR
+	u._toast_pos = anchor
+	return false
 
 
 func cycle_speed() -> void:
@@ -54,12 +193,24 @@ func request_restart() -> void:
 	u.selected_build_type = "neutrophil"
 	u._boss_warn_t = 0.0
 	u._boss_warn_variant = ""
+	u._banner_dismissed_wave = -1
+	u.pause_menu_open = false
+	u._paused_before_menu = false
+	u._panel_flags["pause"] = false
+	u._panel_anim_t["pause"] = 0.0
 	u.menu_prep_open = false
 	u.codex_open = false
 	u.result_tab = "waves"
 	u._pause_drag = ""
 	u._clear_feedback_state()
 	u.game.emit_sfx("click")
+
+
+## v16：手动点 × 收起本准备期的波次预告条（记录当前 wave，下一波准备期自动恢复）
+func dismiss_ready_banner() -> void:
+	if u.game == null:
+		return
+	u._banner_dismissed_wave = int(u.game.wave)
 
 
 ## main 把 game.event 转发到这里：boss_spawn 触发警告横幅（v14b 记录变体 key），restart 清掉残留状态，其余安全忽略。
@@ -75,11 +226,18 @@ func on_event(kind: String, data: Dictionary) -> void:
 	elif kind == "restart":
 		u._boss_warn_t = 0.0
 		u._boss_warn_variant = ""
+		u._banner_dismissed_wave = -1
+		u.pause_menu_open = false
+		u._paused_before_menu = false
+		u._panel_flags["pause"] = false
+		u._panel_anim_t["pause"] = 0.0
 		u.menu_prep_open = false
 		u.codex_open = false
 		u.result_tab = "waves"
 		u._pause_drag = ""
 		u._clear_feedback_state()
+	elif kind == "wave_start":
+		u._banner_dismissed_wave = -1
 
 
 ## v15：备战弹窗点击处理（关闭 / 左右切图 / 圆点直达 / 难度 / 模式 / 进入战场 / 点面板外关闭）
@@ -177,11 +335,11 @@ func handle_click(pos: Vector2) -> bool:
 					break
 		return true
 
-	# 3. 暂停：暂停面板按钮 / 手册入口 / 分轨音量滑条，其余点击全部吞掉
-	if u.game.paused:
+	# 3. 设置/菜单弹窗（v17：仅 pause_menu_open 时弹出并拦截；战术暂停 game.paused 不拦截）
+	if u.pause_menu_open:
 		if u.PAUSE_RESUME_RECT.has_point(pos):
 			u._flash_press("resume")
-			toggle_pause()
+			close_pause_menu(true)
 		elif u.PAUSE_RESTART_RECT.has_point(pos):
 			u._flash_press("pause_restart")
 			request_restart()
@@ -197,10 +355,26 @@ func handle_click(pos: Vector2) -> bool:
 		elif u.pause_sfx_slider_rect().has_point(pos):
 			u._pause_drag = "sfx"
 			u._overlay_view._apply_volume_from_x("sfx", pos.x, true)
+		elif not u.PAUSE_PANEL_RECT.has_point(pos):
+			# 点弹窗外遮罩：关闭并恢复到打开菜单前的暂停状态
+			close_pause_menu()
 		return true
 
 	if state != "ready" and state != "fighting":
 		return false
+
+	# 3b. v16 波次预告细条：仅右侧 × 按钮消费点击，正文完全穿透战场
+	if u._overlay_view.ready_banner_visible() and u.ready_banner_close_rect().has_point(pos):
+		dismiss_ready_banner()
+		u._sfx("select")
+		u._flash_press("ready_banner_close")
+		return true
+
+	# 3c. v18 左下主动技能槽（战术暂停下可点但不释放、不耗冷却；菜单弹窗打开时已在上面拦截）
+	for i in range(Data.SKILL_ORDER.size()):
+		if u.skill_rect(i).has_point(pos):
+			trigger_skill(Data.SKILL_ORDER[i])
+			return true
 
 	# 4. 顶部栏：整条消费
 	if pos.y <= Data.FIELD_TOP:
@@ -218,6 +392,9 @@ func handle_click(pos: Vector2) -> bool:
 			u._flash_press("mute")
 			u.emit_signal("mute_requested")
 			u._sfx("click")
+		elif u.menu_button_rect().has_point(pos):
+			u._flash_press("menu_btn")
+			open_pause_menu()
 		return true
 
 	# 5. 底部建造栏：整条消费
@@ -247,12 +424,19 @@ func is_over_ui(pos: Vector2) -> bool:
 	if u.codex_open:
 		return true
 	var state: String = u.game.state
-	if state == "menu" or state == "won" or state == "lost" or u.game.paused:
+	if state == "menu" or state == "won" or state == "lost" or u.pause_menu_open:
 		return true
 	if state != "ready" and state != "fighting":
 		return false
 	if u._overlay_view._tutorial_visible_for_state() and u.tutorial_skip_rect().has_point(pos):
 		return true
+	# v16：预告细条仅 × 按钮算 UI 命中，正文穿透（不影响建塔预览/选塔）
+	if u._overlay_view.ready_banner_visible() and u.ready_banner_close_rect().has_point(pos):
+		return true
+	# v18：左下技能槽算 UI 命中
+	for i in range(Data.SKILL_ORDER.size()):
+		if u.skill_rect(i).has_point(pos):
+			return true
 	if pos.y <= Data.FIELD_TOP or pos.y >= Data.FIELD_BOTTOM:
 		return true
 	if not u.selected_tower.is_empty() and u.selected_panel_rect().has_point(pos):
@@ -293,6 +477,11 @@ func start_from_prep() -> void:
 	u.selected_build_type = "neutrophil"
 	u._boss_warn_t = 0.0
 	u._boss_warn_variant = ""
+	u._banner_dismissed_wave = -1
+	u.pause_menu_open = false
+	u._paused_before_menu = false
+	u._panel_flags["pause"] = false
+	u._panel_anim_t["pause"] = 0.0
 	u.codex_open = false
 	u.result_tab = "waves"
 	u._pause_drag = ""
@@ -346,7 +535,7 @@ func _input(event: InputEvent) -> void:
 		if (event.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0:
 			u._pause_drag = ""
 			return
-		if u.game == null or not bool(u.game.paused):
+		if u.game == null or not u.pause_menu_open:
 			u._pause_drag = ""
 			return
 		var kind: String = u._pause_drag
@@ -363,6 +552,11 @@ func _back_to_menu() -> void:
 	u.selected_build_type = "neutrophil"
 	u._boss_warn_t = 0.0
 	u._boss_warn_variant = ""
+	u._banner_dismissed_wave = -1
+	u.pause_menu_open = false
+	u._paused_before_menu = false
+	u._panel_flags["pause"] = false
+	u._panel_anim_t["pause"] = 0.0
 	u.menu_prep_open = false
 	u.codex_open = false
 	u.result_tab = "waves"
@@ -404,6 +598,11 @@ func _process(delta: float) -> void:
 		u.selected_tower = {}
 		u._boss_warn_t = 0.0
 		u._boss_warn_variant = ""
+		if u.pause_menu_open:
+			u.pause_menu_open = false
+			u._panel_flags["pause"] = false
+			u._panel_anim_t["pause"] = 0.0
+		u._paused_before_menu = false
 	elif not u.selected_tower.is_empty():
 		# 只认引用身份：被卖掉 / 重开后的旧引用要清掉
 		var alive: bool = false
@@ -417,12 +616,12 @@ func _process(delta: float) -> void:
 	if not u.selected_tower.is_empty():
 		if not is_same(u.selected_tower, u._prev_selected_ref):
 			if state == "ready" or state == "fighting":
-				if not bool(_game_get("paused", false)):
+				if not u.pause_menu_open:
 					u._sfx("select")
 		u._prev_selected_ref = u.selected_tower
 	else:
 		u._prev_selected_ref = null
-	if not bool(u.game.paused):
+	if not u.pause_menu_open:
 		u._pause_drag = ""
 	u._hud_view._update_panel_transitions(delta)
 	u._hud_view._sync_hud_feedback(delta)
@@ -475,7 +674,7 @@ func hover_at(pos: Vector2) -> String:
 			if u.result_tab_rect(i).has_point(pos):
 				return "result_tab_%d" % i
 		return ""
-	if u.game.paused:
+	if u.pause_menu_open:
 		if u.PAUSE_RESUME_RECT.has_point(pos):
 			return "resume"
 		if u.PAUSE_RESTART_RECT.has_point(pos):
@@ -491,6 +690,13 @@ func hover_at(pos: Vector2) -> String:
 		return ""
 	if state != "ready" and state != "fighting":
 		return ""
+	# v16：预告细条仅 × 按钮有悬停，正文区域返回空
+	if u._overlay_view.ready_banner_visible() and u.ready_banner_close_rect().has_point(pos):
+		return "ready_banner_close"
+	# v18：左下技能槽悬停
+	for i in range(Data.SKILL_ORDER.size()):
+		if u.skill_rect(i).has_point(pos):
+			return "skill_%d" % i
 	if pos.y <= Data.FIELD_TOP:
 		if state == "ready" and u.call_wave_rect().has_point(pos):
 			return "call_wave"
@@ -500,6 +706,8 @@ func hover_at(pos: Vector2) -> String:
 			return "pause"
 		if u.mute_rect().has_point(pos):
 			return "mute"
+		if u.menu_button_rect().has_point(pos):
+			return "menu_btn"
 		return ""
 	if pos.y >= Data.FIELD_BOTTOM:
 		for i in range(Data.TOWER_ORDER.size()):
@@ -536,23 +744,30 @@ func _draw() -> void:
 	elif state == "ready" or state == "fighting":
 		u._hud_view._draw_hud(state)
 		u._hud_view._draw_build_bar()
+		u._hud_view._draw_skill_bar()
 		if u._combo_alpha > 0.0 and u._combo_display >= 3 and not u.game.paused:
 			u._hud_view._draw_combo_badge()
-		if not u.game.paused and not u.selected_tower.is_empty():
-			u._panel_view._draw_selected_panel()
+		# v17：Boss 顶部大血条（仅战斗中、无警报、未开菜单/手册时显示；点击穿透）
+		if u._overlay_view.boss_bar_visible():
+			u._overlay_view._draw_boss_bar()
 		if u._overlay_view.ready_banner_visible():
 			u._overlay_view._draw_ready_banner()
-		if u._boss_warn_t > 0.0 and not u.game.paused:
+		if not u.pause_menu_open and not u.selected_tower.is_empty():
+			u._panel_view._draw_selected_panel()
+		if u._boss_warn_t > 0.0 and not u.pause_menu_open:
 			u._overlay_view._draw_boss_warning()
-		if not u.game.paused and u._hover_id.begins_with("card_"):
+		if not u.pause_menu_open and u._hover_id.begins_with("card_"):
 			var idx: int = int(u._hover_id.substr(5))
 			if idx >= 0 and idx < Data.TOWER_ORDER.size():
 				u._hud_view._draw_build_tooltip(idx)
-		if not u.game.paused and (u._hover_id == "speed" or u._hover_id == "pause" or u._hover_id == "mute"):
+		if not u.pause_menu_open and (u._hover_id == "speed" or u._hover_id == "pause" or u._hover_id == "mute" or u._hover_id == "menu_btn"):
 			u._hud_view._draw_top_tooltip()
-		if u._toast_t > 0.0 and not u.game.paused:
+		if u._toast_t > 0.0 and not u.pause_menu_open:
 			u._hud_view._draw_gold_toast()
-		if u.game.paused:
+		# v17：战术暂停轻量提示胶囊（点击穿透）
+		if bool(u.game.paused) and not u.pause_menu_open and not u.codex_open:
+			u._overlay_view._draw_tactical_pause_pill()
+		if u.pause_menu_open:
 			u._overlay_view._draw_pause_overlay()
 	if u._overlay_view._tutorial_visible_for_state():
 		u._overlay_view._draw_tutorial()

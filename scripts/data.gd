@@ -11,6 +11,7 @@ const TowersData := preload("res://scripts/data/towers.gd")
 const EnemiesData := preload("res://scripts/data/enemies.gd")
 const MapsData := preload("res://scripts/data/maps.gd")
 const WavesData := preload("res://scripts/data/waves.gd")
+const SkillsData := preload("res://scripts/data/skills.gd")
 
 # ── 布局（26×11 格网）──────────────────────────────────
 const VIEW_SIZE := Vector2(1152, 648)
@@ -195,6 +196,13 @@ static func combo_tier_label(c: int) -> String:
 
 static func is_combo_milestone(c: int) -> bool:
 	return COMBO_MILESTONES.has(c)
+
+# ── 局内主动技能（Q / E）─────────────────────────────────
+const SKILL_ORDER := SkillsData.SKILL_ORDER
+const SKILLS := SkillsData.SKILLS
+
+static func skill_def(key: String) -> Dictionary:
+	return SkillsData.skill_def(key)
 
 
 # ── v5：设计令牌入口（scripts/ui_theme.gd，方向 A · 显微荧光）──────

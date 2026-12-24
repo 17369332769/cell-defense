@@ -15,8 +15,11 @@ var renderer
 var ui
 var audio
 var showcase
+var _touch_mode: bool = false
+var _pending_touch_cell := Vector2i(-99, -99)
 
 func _ready() -> void:
+	_touch_mode = DisplayServer.is_touchscreen_available()
 	game = GameCoreScript.new()
 	renderer = RendererScript.new()
 	renderer.game = game
@@ -96,6 +99,12 @@ func _codex_open() -> bool:
 func _menu_prep_open() -> bool:
 	return ui != null and ui.has_method("is_menu_prep_open") and bool(ui.is_menu_prep_open())
 
+func _pause_menu_open() -> bool:
+	return ui != null and ui.has_method("is_pause_menu_open") and bool(ui.is_pause_menu_open())
+
+func _field_interactive() -> bool:
+	return _in_game() and not _pause_menu_open() and not _codex_open()
+
 func _process(delta: float) -> void:
 	if _showcase_open():
 		if audio.has_method("set_boss_intensity"):
@@ -107,13 +116,29 @@ func _process(delta: float) -> void:
 	if audio.has_method("set_boss_intensity"):
 		audio.set_boss_intensity(_boss_alive())
 	var mouse := get_global_mouse_position()
-	var in_game: bool = game.state == "ready" or game.state == "fighting"
+	var can_act: bool = _field_interactive()
 	renderer.build_type = ui.selected_build_type
 	renderer.selected_tower = ui.selected_tower
-	renderer.mouse_pos = mouse
-	renderer.hover_enabled = in_game and not game.paused and not _codex_open() and ui.selected_tower.is_empty() and not ui.is_over_ui(mouse)
+	renderer.set("allow_paused_hover", can_act)
+	if _touch_mode and can_act and ui.selected_tower.is_empty() and Data.cell_in_bounds(_pending_touch_cell):
+		renderer.mouse_pos = Data.cell_center(_pending_touch_cell)
+		renderer.hover_enabled = true
+		renderer.set("touch_confirm_active", true)
+	else:
+		if not can_act or not ui.selected_tower.is_empty():
+			_pending_touch_cell = Vector2i(-99, -99)
+		renderer.mouse_pos = mouse
+		renderer.hover_enabled = can_act and ui.selected_tower.is_empty() and not ui.is_over_ui(mouse)
+		renderer.set("touch_confirm_active", false)
 
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventScreenTouch:
+		_touch_mode = true
+		return
+	elif event is InputEventMouseMotion and event.device != InputEvent.DEVICE_ID_EMULATION:
+		if _touch_mode:
+			_touch_mode = false
+			_pending_touch_cell = Vector2i(-99, -99)
 	if _showcase_open():
 		if event is InputEventKey and event.pressed and not event.echo:
 			showcase.handle_key(event.keycode)
@@ -126,28 +151,46 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event.button_index == MOUSE_BUTTON_LEFT:
 			_handle_left_click(get_global_mouse_position())
 		elif event.button_index == MOUSE_BUTTON_RIGHT:
+			_pending_touch_cell = Vector2i(-99, -99)
 			if _codex_open() and ui.has_method("close_codex"):
 				ui.close_codex()
 			elif _menu_prep_open() and ui.has_method("close_menu_prep"):
 				ui.close_menu_prep()
+			elif _pause_menu_open() and ui.has_method("close_pause_menu"):
+				ui.close_pause_menu(false)
 			elif not ui.selected_tower.is_empty():
 				ui.selected_tower = {}
 
 func _handle_left_click(pos: Vector2) -> void:
 	if ui.handle_click(pos):
+		# 点选底部建塔卡时保留触屏预选格，方便切换塔种对比预览；其他 UI 点击清除预选
+		if pos.y < Data.FIELD_BOTTOM:
+			_pending_touch_cell = Vector2i(-99, -99)
 		return
-	if game.paused or _codex_open():
-		return
-	if game.state != "ready" and game.state != "fighting":
+	if not _field_interactive():
 		return
 	if pos.y <= Data.FIELD_TOP or pos.y >= Data.FIELD_BOTTOM:
 		return
 	var tower = game.tower_at(pos)
 	if tower != null:
+		_pending_touch_cell = Vector2i(-99, -99)
 		ui.selected_tower = tower
 		game.emit_sfx("click")
 		return
-	ui.selected_tower = {}
+	# 防误建：已选中防御塔时点空地仅取消选中、不顺手造新塔
+	if not ui.selected_tower.is_empty():
+		_pending_touch_cell = Vector2i(-99, -99)
+		ui.selected_tower = {}
+		game.emit_sfx("click")
+		return
+	# 触屏二段确认：首次轻点空地先预览范围与改道虚线，再次点同一格才真正扣钱放置
+	if _touch_mode:
+		var tap_cell: Vector2i = Data.pos_to_cell(pos)
+		if Data.cell_in_bounds(tap_cell) and tap_cell != _pending_touch_cell:
+			_pending_touch_cell = tap_cell
+			game.emit_sfx("click")
+			return
+		_pending_touch_cell = Vector2i(-99, -99)
 	if not game.try_place_tower(pos, ui.selected_build_type):
 		if game.place_block_reason(pos, ui.selected_build_type) == "gold" and ui.has_method("notify_insufficient_gold"):
 			var cost: int = int(Data.TOWERS.get(ui.selected_build_type, {}).get("cost", 0))
@@ -166,6 +209,15 @@ func _handle_key(keycode: int) -> void:
 	if _menu_prep_open() and ui.has_method("handle_prep_key"):
 		ui.handle_prep_key(keycode)
 		return
+	# 菜单/设置弹窗打开时：Esc 恢复进入前暂停态、P 关闭并继续、H 开关免疫手册
+	if _pause_menu_open():
+		if keycode == KEY_ESCAPE and ui.has_method("close_pause_menu"):
+			ui.close_pause_menu(false)
+		elif keycode == KEY_P and ui.has_method("close_pause_menu"):
+			ui.close_pause_menu(true)
+		elif keycode == KEY_H and ui.has_method("toggle_codex"):
+			ui.toggle_codex()
+		return
 	match keycode:
 		KEY_G:
 			if game.state == "menu":
@@ -175,35 +227,60 @@ func _handle_key(keycode: int) -> void:
 				ui.toggle_codex()
 		KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6:
 			var idx: int = keycode - KEY_1
-			if idx < Data.TOWER_ORDER.size() and _in_game() and not game.paused:
+			if idx < Data.TOWER_ORDER.size() and _field_interactive():
 				ui.select_build(Data.TOWER_ORDER[idx])
 		KEY_SPACE:
 			if game.state == "ready" and not game.paused:
 				game.call_next_wave()
-		KEY_P, KEY_ESCAPE:
+		KEY_P:
+			# 战术暂停：不弹菜单框，冻结战斗并允许自由布阵与升级
 			if _in_game():
 				ui.toggle_pause()
-		KEY_F:
+		KEY_ESCAPE:
+			# 逐层退出：已选塔时先取消选中，未选塔时打开菜单/设置弹窗
 			if _in_game():
+				if not ui.selected_tower.is_empty():
+					ui.selected_tower = {}
+				elif ui.has_method("open_pause_menu"):
+					ui.open_pause_menu()
+		KEY_F:
+			if _field_interactive():
 				ui.cycle_speed()
 		KEY_M:
 			audio.toggle_mute()
 		KEY_U:
 			# v4：选中塔快捷升级（Lv.1→第一条分支，Lv.2→沿当前分支升 Lv.3），由 ui.gd 实现
-			if _in_game() and not game.paused and not ui.selected_tower.is_empty() and ui.has_method("handle_key_upgrade"):
+			if _field_interactive() and not ui.selected_tower.is_empty() and ui.has_method("handle_key_upgrade"):
 				ui.handle_key_upgrade()
 		KEY_I:
 			# v7：选中 Lv.1 塔快捷升级第二条分支（右分支），由 ui.gd 实现
-			if _in_game() and not game.paused and not ui.selected_tower.is_empty() and ui.has_method("handle_key_upgrade_right"):
+			if _field_interactive() and not ui.selected_tower.is_empty() and ui.has_method("handle_key_upgrade_right"):
 				ui.handle_key_upgrade_right()
 		KEY_S:
-			# v4：选中塔快捷出售，由 ui.gd 实现
-			if _in_game() and not game.paused and not ui.selected_tower.is_empty() and ui.has_method("handle_key_sell"):
+			# v4：选中塔快捷出售/撤回，由 ui.gd 实现
+			if _field_interactive() and not ui.selected_tower.is_empty() and ui.has_method("handle_key_sell"):
 				ui.handle_key_sell()
 		KEY_T:
 			# v6：选中非光环塔快捷循环切换索敌优先级，由 ui.gd 实现
-			if _in_game() and not game.paused and not ui.selected_tower.is_empty() and ui.has_method("handle_key_target_mode"):
+			if _field_interactive() and not ui.selected_tower.is_empty() and ui.has_method("handle_key_target_mode"):
 				ui.handle_key_target_mode()
+		KEY_Z:
+			# 快捷撤回最后一座未开火新塔（100% 原价退还）
+			if _field_interactive() and game.has_method("undo_last_fresh_tower"):
+				var undone = game.undo_last_fresh_tower()
+				if undone is Dictionary and not undone.is_empty():
+					if not ui.selected_tower.is_empty() and int(ui.selected_tower.get("id", -1)) == int(undone.get("id", -2)):
+						ui.selected_tower = {}
+		KEY_Q:
+			if _field_interactive() and not game.paused and ui.has_method("trigger_skill"):
+				ui.trigger_skill("cryo_pulse")
+			elif _field_interactive() and not game.paused and game.has_method("cast_skill"):
+				game.cast_skill("cryo_pulse")
+		KEY_E:
+			if _field_interactive() and not game.paused and ui.has_method("trigger_skill"):
+				ui.trigger_skill("overdrive")
+			elif _field_interactive() and not game.paused and game.has_method("cast_skill"):
+				game.cast_skill("overdrive")
 		KEY_R:
 			if game.state == "won" or game.state == "lost":
 				ui.request_restart()

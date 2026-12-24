@@ -110,42 +110,23 @@ func draw_add_layer(ci: CanvasItem) -> void:
 	var q_clouds: Array = []
 	var q_lines: Array = []
 
-	var towers = r.game.get("towers")
-	if towers is Array:
-		for tw in towers:
-			if not (tw is Dictionary):
-				continue
-			var tp = tw.get("pos", null)
-			if not (tp is Vector2):
-				continue
-			var tk: String = str(tw.get("type", "neutrophil"))
-			var td: Dictionary = Data.TOWERS.get(tk, {})
-			var tc = td.get("color", Color(0.4, 0.85, 1.0))
-			if not (tc is Color):
-				tc = Color(0.4, 0.85, 1.0)
-			var lvl: int = clampi(r._as_num_int(tw.get("level", 1), 1), 1, 3)
-			var tid_i: int = r._as_num_int(tw.get("id", 0), 0)
-			var pr: float = 0.5 + 0.5 * sin(tm * 2.2 + float(tid_i) * 0.9)
-			var rad: float = 34.0 + float(lvl - 1) * 7.0 + 2.0 * pr
-			var al: float = 0.14 + 0.05 * float(lvl - 1) + 0.04 * pr
-			if str(td.get("shape", "")) == "aura":
-				al *= 0.7
-			_add_glow_at(ci, glow_tex, tp, rad, Color(tc.r, tc.g, tc.b, al))
 	var map: Dictionary = r._get_map()
 	var entry_c: Vector2 = r._entry_center(map)
 	var exit_c: Vector2 = r._exit_center(map)
 	var pink: Color = UITheme.C.pink
 	var cyan: Color = UITheme.C.cyan
-	_add_glow_at(ci, glow_tex, entry_c, 34.0 + 2.0 * sin(tm * 3.0), Color(pink.r, pink.g, pink.b, 0.16))
-	_add_glow_at(ci, glow_tex, entry_c, 24.0, Color(cyan.r, cyan.g, cyan.b, 0.10))
+	_add_glow_at(ci, glow_tex, entry_c, 26.0 + 1.5 * sin(tm * 3.0), Color(pink.r, pink.g, pink.b, 0.12))
+	_add_glow_at(ci, glow_tex, entry_c, 18.0, Color(cyan.r, cyan.g, cyan.b, 0.075))
 	var health_v = r.game.get("health")
 	var health_ratio: float = clampf(r._as_num_float(health_v, float(Data.MAX_HEALTH)) / float(Data.MAX_HEALTH), 0.0, 1.0)
 	var beat: float = pow(maxf(0.0, sin(tm * lerpf(8.5, 3.4, health_ratio))), 5.0)
 	var org_col: Color = PALETTE.organ.lerp(Color(0.34, 0.10, 0.12), (1.0 - health_ratio) * 0.85)
-	_add_glow_at(ci, glow_tex, exit_c, 38.0 + 5.0 * beat, Color(org_col.r, org_col.g, org_col.b, 0.18 + 0.10 * beat))
+	_add_glow_at(ci, glow_tex, exit_c, 29.0 + 4.0 * beat, Color(org_col.r, org_col.g, org_col.b, 0.135 + 0.075 * beat))
 
 	var zs = r.game.get("zones")
 	if zs is Array:
+		# 区域密度衰减：多个腐蚀池/毒雾同屏时保持清透贴地
+		var zone_dim: float = clampf(3.0 / maxf(float(zs.size()), 3.0), 0.45, 1.0)
 		for z in zs:
 			if not (z is Dictionary):
 				continue
@@ -168,10 +149,12 @@ func draw_add_layer(ci: CanvasItem) -> void:
 					zc = zraw
 			var zpulse: float = 0.5 + 0.5 * sin(tm * 2.0 + float(zpos.x) * 0.03)
 			var csz: float = zr * (1.18 + 0.06 * zpulse)
-			_add_glow_at(ci, glow_tex, zpos, zr * 0.9, Color(zc.r, zc.g, zc.b, 0.10 * zfade))
-			q_clouds.append([zpos, csz, csz * 0.92, Color(zc.r, zc.g, zc.b, (0.20 + 0.07 * zpulse) * zfade), 0.0])
+			_add_glow_at(ci, glow_tex, zpos, zr * 0.72, Color(zc.r, zc.g, zc.b, 0.045 * zfade * zone_dim))
+			q_clouds.append([zpos, csz, csz * 0.92, Color(zc.r, zc.g, zc.b, (0.085 + 0.03 * zpulse) * zfade * zone_dim), 0.0])
 
 	var dense_add: bool = r._beams.size() > 36
+	# 光束密度衰减：开火越多，单发光球/光芯越收敛
+	var beam_dim: float = clampf(10.0 / maxf(float(r._beams.size()), 10.0), 0.25, 1.0)
 	for bm in r._beams:
 		if not (bm is Dictionary):
 			continue
@@ -209,19 +192,19 @@ func draw_add_layer(ci: CanvasItem) -> void:
 						var sperp := Vector2(-sdir.y, sdir.x)
 						var sside: float = (0.0 - float(sburst - 1) * 0.5) * 4.6
 						shead += sperp * (sside + sin(head_k * PI) * sside * 0.55)
-					_add_glow_at(ci, glow_tex, shead, 15.0 + 8.0 * ba, Color(core_col.r, core_col.g, core_col.b, 0.42 * ba))
-					q_rings.append([tp_v, 16.0 + 18.0 * bk, Color(core_col.r, core_col.g, core_col.b, 0.38 * ba)])
-					q_lines.append([smuzzle, shead, 3.0, Color(core_col.r, core_col.g, core_col.b, 0.42 * ba)])
+					_add_glow_at(ci, glow_tex, shead, 10.0 + 4.0 * ba, Color(core_col.r, core_col.g, core_col.b, 0.19 * ba * beam_dim))
+					q_rings.append([tp_v, 12.0 + 12.0 * bk, Color(core_col.r, core_col.g, core_col.b, 0.16 * ba * beam_dim)])
+					q_lines.append([smuzzle, shead, 2.2, Color(core_col.r, core_col.g, core_col.b, 0.20 * ba * beam_dim)])
 			"laser", "rail", "sniper":
 				var tp0 = tgs[0]
 				if tp0 is Vector2:
 					var tp_v: Vector2 = tp0
-					_add_glow_at(ci, glow_tex, tp_v, 16.0 + 10.0 * ba, Color(core_col.r, core_col.g, core_col.b, 0.36 * ba))
-					_add_glow_at(ci, glow_tex, from_v, 16.0, Color(core_col.r, core_col.g, core_col.b, 0.30 * ba))
+					_add_glow_at(ci, glow_tex, tp_v, 11.0 + 6.0 * ba, Color(core_col.r, core_col.g, core_col.b, 0.18 * ba * beam_dim))
+					_add_glow_at(ci, glow_tex, from_v, 10.0, Color(core_col.r, core_col.g, core_col.b, 0.14 * ba * beam_dim))
 					if (bshape == "rail" or bshape == "sniper") and not dense_add:
-						_add_glow_at(ci, glow_tex, from_v.lerp(tp_v, 0.5), 14.0, Color(core_col.r, core_col.g, core_col.b, 0.22 * ba))
-					q_rings.append([tp_v, 16.0 + 18.0 * bk, Color(core_col.r, core_col.g, core_col.b, 0.42 * ba)])
-					q_lines.append([from_v, tp_v, 3.0, Color(core_col.r, core_col.g, core_col.b, 0.42 * ba)])
+						_add_glow_at(ci, glow_tex, from_v.lerp(tp_v, 0.5), 10.0, Color(core_col.r, core_col.g, core_col.b, 0.10 * ba * beam_dim))
+					q_rings.append([tp_v, 16.0 + 18.0 * bk, Color(core_col.r, core_col.g, core_col.b, 0.18 * ba * beam_dim)])
+					q_lines.append([from_v, tp_v, 2.2, Color(core_col.r, core_col.g, core_col.b, 0.20 * ba * beam_dim)])
 			"chain":
 				var prev: Vector2 = from_v
 				var first_ch = tgs[0]
@@ -230,13 +213,13 @@ func draw_add_layer(ci: CanvasItem) -> void:
 					var dlch: float = dch.length()
 					if dlch > 4.0:
 						prev = from_v + dch / dlch * minf(16.0, dlch * 0.35)
-				var ch_col := Color(1.0, 0.92, 1.0, 0.32 * ba)
-				var gl_col := Color(bcol.r, bcol.g, bcol.b, 0.42 * ba)
+				var ch_col := Color(1.0, 0.92, 1.0, 0.18 * ba * beam_dim)
+				var gl_col := Color(bcol.r, bcol.g, bcol.b, 0.18 * ba * beam_dim)
 				for tv in tgs:
 					if tv is Vector2:
 						var tvv: Vector2 = tv
-						_add_glow_at(ci, glow_tex, tvv, 14.0, gl_col)
-						q_lines.append([prev, tvv, 2.6, ch_col])
+						_add_glow_at(ci, glow_tex, tvv, 9.5, gl_col)
+						q_lines.append([prev, tvv, 2.0, ch_col])
 						prev = tvv
 			"cone":
 				var tp1 = tgs[0]
@@ -250,7 +233,7 @@ func draw_add_layer(ci: CanvasItem) -> void:
 							ccol = Color(1.0, 0.58, 0.24)
 						elif cbr == "frost":
 							ccol = Color(0.66, 0.92, 1.0)
-						q_clouds.append([from_v + cdir * 0.52, clen_c * 0.48, minf(clen_c * 0.48, 40.0), Color(ccol.r, ccol.g, ccol.b, 0.30 * (1.0 - bk * 0.55)), cdir.angle()])
+						q_clouds.append([from_v + cdir * 0.52, clen_c * 0.48, minf(clen_c * 0.48, 40.0), Color(ccol.r, ccol.g, ccol.b, 0.12 * (1.0 - bk * 0.55) * beam_dim), cdir.angle()])
 			"splash":
 				var tp2 = tgs[0]
 				if tp2 is Vector2:
@@ -261,8 +244,10 @@ func draw_add_layer(ci: CanvasItem) -> void:
 					var src_s: Vector2 = from_v + dir_s * m_off_s
 					var arc_h_s: float = minf(46.0, ds * 0.28)
 					var cur_s: Vector2 = src_s.lerp(p0_v, bk) + Vector2(0.0, -sin(bk * PI) * arc_h_s)
-					_add_glow_at(ci, glow_tex, cur_s, 20.0 + 6.0 * ba, Color(bcol.r, bcol.g, bcol.b, 0.34 * ba))
+					_add_glow_at(ci, glow_tex, cur_s, 13.0 + 4.0 * ba, Color(bcol.r, bcol.g, bcol.b, 0.16 * ba * beam_dim))
 
+	# 波纹密度衰减：多环同屏时收紧地面受光与 ring_soft 强度
+	var ring_dim: float = clampf(8.0 / maxf(float(r._rings.size()), 8.0), 0.28, 1.0)
 	for rg in r._rings:
 		if not (rg is Dictionary):
 			continue
@@ -284,11 +269,11 @@ func draw_add_layer(ci: CanvasItem) -> void:
 		var rrad: float = lerpf(r0, r1, re)
 		var ra: float = (1.0 - rk) * (1.0 - rk)
 		var rpos_v: Vector2 = rpos
-		_add_glow_at(ci, glow_tex, rpos_v, minf(rrad * 1.25 + 8.0, 120.0), Color(rc.r, rc.g, rc.b, 0.16 * ra))
+		_add_glow_at(ci, glow_tex, rpos_v, minf(rrad * 1.25 + 8.0, 56.0), Color(rc.r, rc.g, rc.b, 0.065 * ra * ring_dim))
 		if rkind == "pulse":
-			q_rings.append([rpos_v, minf(rrad * 1.12, 560.0), Color(rc.r, rc.g, rc.b, 0.26 * ra)])
+			q_rings.append([rpos_v, minf(rrad * 1.12, 560.0), Color(rc.r, rc.g, rc.b, 0.13 * ra * ring_dim)])
 		elif rkind == "combo" or rkind == "ring" or rkind == "shield":
-			q_rings.append([rpos_v, rrad * 1.2 + 4.0, Color(rc.r, rc.g, rc.b, 0.20 * ra)])
+			q_rings.append([rpos_v, rrad * 1.2 + 4.0, Color(rc.r, rc.g, rc.b, 0.10 * ra * ring_dim)])
 
 	for qr in q_rings:
 		_add_ring_tex_at(ci, ring_tex, qr[0], float(qr[1]), qr[2])
@@ -418,6 +403,13 @@ func draw_overlays(state: String) -> void:
 		draw_border_glow(Color(1.0, 0.85, 0.40), 0.48 * wp2 * clampf(r._won_t / 1.5, 0.0, 1.0))
 	elif state == "lost":
 		draw_border_glow(Color(0.90, 0.12, 0.18), 0.52)
+
+	# 免疫过载期间：屏幕四周极克制柔和的暖金呼吸微边光（strength <= 0.14，不遮挡战场）
+	if r.game != null:
+		var ov_t: float = r._as_num_float(r.game.get("overdrive_timer"), 0.0)
+		if ov_t > 0.0:
+			var ov_pulse: float = 0.5 + 0.5 * sin(r._time * 3.2)
+			draw_border_glow(Color(1.0, 0.78, 0.26), 0.08 + 0.06 * ov_pulse)
 
 	var fade_a: float = fade_alpha()
 	if fade_a > 0.001:

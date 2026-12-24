@@ -13,6 +13,7 @@ extends SceneTree
 ## v12：无损性能优化验收（80 塔 + 10 光环 + 悬停空地：每塔仅 1 次 stats、稳态寻路 0 次/帧、批处理不削画质）。
 ## v14：攻击特效与打击感升级验收（后坐力/炮口星芒/12 分支光束特效/破盾棱片/合批护航/64 光束高并发）。
 ## v14b：20 波 4 档 Boss 差异化视觉（aegis/brood/sky_lord/apex）与 shield_pulse/death_burst 技能专项。
+## VP：收敛过曝后的密集场景回归（80 塔 + 12 区域 + 64 满载光束：flush 零回退、Additive 仍活跃、0 报错）。
 
 const Data := preload("res://scripts/data.gd")
 const RendererScript := preload("res://scripts/renderer.gd")
@@ -38,6 +39,7 @@ class MockGame extends RefCounted:
 	var route_gold_bonus: float = 0.0
 	var wave_mutation: String = ""
 	var wave_mutation_info: Dictionary = {}
+	var overdrive_timer: float = 0.0
 	var _next_id: int = 1
 	var enemy_route_idx: Dictionary = {}
 
@@ -350,7 +352,7 @@ class DirtyTowerStub extends RefCounted:
 	var towers: Array = []
 
 
-enum Phase { PETRI_MENU, PETRI_PLAY, VESSEL_MENU, VESSEL_PLAY, MARROW_MENU, MARROW_PLAY, LYMPH_MENU, LYMPH_PLAY, DIRTY, ENDED, V4_PLAY, V5_PLAY, V6_PLAY, V7_PLAY, V8_PLAY, V9_PLAY, V12_PLAY, V14_PLAY, V14B_PLAY }
+enum Phase { PETRI_MENU, PETRI_PLAY, VESSEL_MENU, VESSEL_PLAY, MARROW_MENU, MARROW_PLAY, LYMPH_MENU, LYMPH_PLAY, DIRTY, ENDED, V4_PLAY, V5_PLAY, V6_PLAY, V7_PLAY, V8_PLAY, V9_PLAY, V12_PLAY, V14_PLAY, V14B_PLAY, VP_PLAY }
 
 const V4_START_FRAME := 86
 const V4_END_FRAME := 106
@@ -365,6 +367,8 @@ const V14_START_FRAME := 216
 const V14_END_FRAME := 238
 const V14B_START_FRAME := 238
 const V14B_END_FRAME := 256
+const VP_START_FRAME := 256
+const VP_END_FRAME := 270
 
 var renderer
 var mock
@@ -387,6 +391,9 @@ var _v14_dense_flush: int = 0
 var _v14_dense_quads: int = 0
 var _v14_dense_beams: int = 0
 var _v14_normal_flush: int = 0
+var _vp_flush: int = 0
+var _vp_quads: int = 0
+var _vp_add_draws: int = 0
 var _v12_tower_count: int = 0
 var _v12_aura_count: int = 0
 var _v12_free_cell: Vector2i = Vector2i(0, 0)
@@ -716,6 +723,8 @@ func _process(delta: float) -> bool:
 			_v14_frame()
 		Phase.V14B_PLAY:
 			_v14b_frame()
+		Phase.VP_PLAY:
+			_vp_frame()
 
 	if phase == Phase.V4_PLAY and frames >= V4_END_FRAME:
 		_v4_checks()
@@ -759,13 +768,19 @@ func _process(delta: float) -> bool:
 
 	if phase == Phase.V14B_PLAY and frames >= V14B_END_FRAME:
 		_v14b_checks()
-		var avg_ms3: float = _perf_sum_ms / float(maxi(_perf_n, 1))
-		print("[test] perf avg_ms=%.2f max_ms=%.2f samples=%d" % [avg_ms3, _perf_max_ms, _perf_n])
-		var v12_avg3: float = _v12_ms_sum / float(maxi(_v12_ms_n, 1))
-		print("[test] v12 80-tower perf avg_ms=%.2f samples=%d towers=%d auras=%d" % [v12_avg3, _v12_ms_n, _v12_tower_count, _v12_aura_count])
+		_start_vp()
+		phase = Phase.VP_PLAY
+
+	if phase == Phase.VP_PLAY and frames >= VP_END_FRAME:
+		_vp_checks()
+		var avg_ms4: float = _perf_sum_ms / float(maxi(_perf_n, 1))
+		print("[test] perf avg_ms=%.2f max_ms=%.2f samples=%d" % [avg_ms4, _perf_max_ms, _perf_n])
+		var v12_avg4: float = _v12_ms_sum / float(maxi(_v12_ms_n, 1))
+		print("[test] v12 80-tower perf avg_ms=%.2f samples=%d towers=%d auras=%d" % [v12_avg4, _v12_ms_n, _v12_tower_count, _v12_aura_count])
 		print("[test] v12b batch flush=%d quads=%d meshes=%d" % [renderer._batch_flush_count, renderer._batch_quad_count, renderer._batch_meshes.size()])
 		print("[test] v14 64-beam dense flush=%d quads=%d beams=%d normal_flush=%d" % [_v14_dense_flush, _v14_dense_quads, _v14_dense_beams, _v14_normal_flush])
 		print("[test] v14b bosses=5 flush=%d quads=%d" % [renderer._batch_flush_count, renderer._batch_quad_count])
+		print("[test] visual 80-tower+64-beam flush=%d quads=%d add_draws=%d" % [_vp_flush, _vp_quads, _vp_add_draws])
 		print("[test] PASS frames=", frames, " fails=", fails)
 		quit(0 if fails == 0 else 1)
 		return true
@@ -2960,3 +2975,212 @@ func _v14b_checks() -> void:
 	r._batch.quad_cs(100.0, 100.0, -23.0, 23.0, 1.0, 0.0, Rect2(0.0, 0.0, 1.0, 1.0), Color.WHITE)
 	_check(r._batch.quad_count == q_before + 2, "batch quad/quad_cs accept negative extents for flipped sprites")
 	r._batch.begin()
+
+
+# ══════════════════════════════════════════════════════════
+# VP 密集场景回归：80 塔 + 12 区域 + 64 满载光束（收敛过曝后 flush 零回退、Additive 活跃）
+# ══════════════════════════════════════════════════════════
+
+func _start_vp() -> void:
+	var r = renderer
+	mock.towers.clear()
+	mock.enemies.clear()
+	mock.zones.clear()
+	mock.set_map(0)
+	mock.state = "fighting"
+	mock.gold = 99999
+	mock.health = 20
+	mock.wave = 30
+	mock.wave_mutation = ""
+	mock.wave_mutation_info = {}
+	mock.route_gold_bonus = 0.0
+	var want: Array = []
+	var ab: Array = ["empower", "haste"]
+	var tks: Array = ["neutrophil", "macrophage", "plasma", "killer_t", "nk"]
+	var ai: int = 0
+	for i in range(80):
+		if i % 8 == 0:
+			want.append(["dendritic", str(ab[ai % 2]), 2 + (ai % 2)])
+			ai += 1
+		else:
+			var tk: String = str(tks[i % 5])
+			var bdefs: Array = Data.TOWERS[tk].get("branches", [])
+			var bkey: String = ""
+			if bdefs.size() > 0:
+				bkey = str(bdefs[(i / 5) % bdefs.size()].get("key", ""))
+			want.append([tk, bkey, 2 + (i % 2)])
+	mock.auto_towers(want)
+	# 12 个密集区域（腐蚀池/毒雾交替）模拟中后期 AoE 覆盖
+	if mock.route.size() > 12:
+		for i in range(12):
+			var rc: Vector2i = mock.route[clampi(2 + i * 2, 0, mock.route.size() - 1)]
+			mock.zones.append({
+				"pos": Data.cell_center(rc) + Vector2(float((i % 3) - 1) * 8.0, float((i % 2) - 1) * 6.0),
+				"radius": 50.0, "ttl": 2.2, "ttl_max": 2.6,
+				"kind": "pool" if i % 2 == 0 else "toxin",
+				"color": Color(0.62, 0.95, 0.30) if i % 2 == 0 else Color(0.80, 0.98, 0.40),
+				"dps": 14.0,
+			})
+	r.hover_enabled = false
+	r.selected_tower = {}
+	r.build_type = "nk"
+	r.mouse_pos = Vector2(420, 250)
+	r._art_force_fallback = false
+	r.on_event("restart", {})
+	for i in range(8):
+		r._process(0.05)
+	_check(r._fade_alpha() == 0.0, "vp fade drained at start")
+	_check(mock.towers.size() >= 70, "vp 80-tower layout ready: " + str(mock.towers.size()))
+	_check(mock.zones.size() == 12, "vp 12 dense zones ready: " + str(mock.zones.size()))
+
+
+func _vp_frame() -> void:
+	var r = renderer
+	var f: int = frames - V14B_END_FRAME
+	match f:
+		1:
+			# 活细胞体量成长梯度：Lv.1 0.96 < Lv.2 1.12 < Lv.3 1.28
+			var i1: Dictionary = _v14_synth_info("killer_t", "rail", 0.0, 0.0)
+			i1["t"]["level"] = 1
+			var i2: Dictionary = _v14_synth_info("killer_t", "rail", 0.0, 0.0)
+			i2["t"]["level"] = 2
+			var i3: Dictionary = _v14_synth_info("killer_t", "rail", 0.0, 0.0)
+			i3["t"]["level"] = 3
+			r._tower_derive(i1)
+			r._tower_derive(i2)
+			r._tower_derive(i3)
+			_check(is_equal_approx(float(i1["_lv_scale"]), 0.96) and is_equal_approx(float(i2["_lv_scale"]), 1.12) and is_equal_approx(float(i3["_lv_scale"]), 1.28), "vp lv_scale 0.96/1.12/1.28")
+			_check(float(i3["_lv_scale"]) > float(i2["_lv_scale"]) and float(i2["_lv_scale"]) > float(i1["_lv_scale"]), "vp lv3 > lv2 > lv1")
+			# 80 塔 + 12 区域 + 64 满载光束同时渲染
+			_v14_fire_dense(r, 64)
+		2:
+			_check(r._beams.size() == 64, "vp dense beams 64 active: " + str(r._beams.size()))
+			_vp_flush = r._batch_flush_count
+			_vp_quads = r._batch_quad_count
+			_vp_add_draws = r._add_layer_draws
+			_check(_vp_flush >= 1 and _vp_flush <= 10, "vp 80-tower+64-beam flush bounded: " + str(_vp_flush))
+			_check(_vp_quads >= 800, "vp 80-tower+64-beam quads rendered: " + str(_vp_quads))
+			_check(_vp_add_draws >= 20, "vp additive layer active under dense glow: " + str(_vp_add_draws))
+			_check(r._add_layer != null and r._add_layer.z_index == 0, "vp additive z_index 0 preserved")
+			_check(r._add_layer.material is CanvasItemMaterial and r._add_layer.material.blend_mode == CanvasItemMaterial.BLEND_MODE_ADD, "vp additive blend preserved")
+			_check(r.MAX_BEAMS == 64 and r.MAX_RINGS == 64 and r.MAX_PARTICLES == 700 and r.MAX_FLOATERS == 64, "vp quality caps unchanged")
+		3:
+			_check(r._beams.size() >= 60, "vp dense beams persist: " + str(r._beams.size()))
+			_check(r._batch_flush_count >= 1 and r._batch_flush_count <= 10, "vp steady dense flush bounded: " + str(r._batch_flush_count))
+			_check(r._add_layer_draws >= 20, "vp steady additive active: " + str(r._add_layer_draws))
+			# 追加一轮处决/连击/破盾/boss 技能，确认高密场景叠加大特效仍不越界
+			r.on_event("hit", {"pos": Vector2(520, 300), "amount": 260.0, "color": Data.TOWERS["killer_t"].color, "heavy": true, "execute": true})
+			r.on_event("combo_milestone", {"combo": 20, "mult": 1.5, "pos": Vector2(540, 300)})
+			r.on_event("shield_break", {"pos": Vector2(500, 280)})
+			r.on_event("boss_skill", {"skill": "enrage", "pos": Vector2(600, 320), "variant": "apex"})
+		4:
+			_check(r._batch_flush_count <= 12, "vp dense + heavy fx flush bounded: " + str(r._batch_flush_count))
+			_check(r._add_layer_draws >= 20, "vp dense + heavy fx additive active: " + str(r._add_layer_draws))
+		5:
+			# 回退贴图模式（无缓存环境）密集场景也不报错
+			r._art_force_fallback = true
+			r._beams.clear()
+			_v14_fire_dense(r, 48)
+		6:
+			_check(r._art_force_fallback, "vp fallback mode active")
+			_check(r._batch_flush_count <= 12, "vp fallback dense flush bounded: " + str(r._batch_flush_count))
+		7:
+			r._art_force_fallback = false
+			r._beams.clear()
+			r._particles.clear()
+			r._rings.clear()
+			r._floaters.clear()
+			mock.zones.clear()
+		8:
+			# 纯 80 塔无攻击/无区域：Additive 只剩入口(2)+器官(1) 固定贡献，塔常驻光球已彻底移除
+			_check(r._add_layer_draws >= 2, "vp tower-only additive base >= 2 (entry+organ): " + str(r._add_layer_draws))
+			_check(r._add_layer_draws <= 4, "vp tower-only additive no per-tower glow: " + str(r._add_layer_draws))
+			_check(r._add_layer_draws < mock.towers.size(), "vp no additive glow per tower")
+			# 追加 1 个区域 + 1 道光束：Additive 重新活跃（> 5）
+			mock.zones.append({"pos": Vector2(520, 300), "radius": 48.0, "ttl": 2.0, "ttl_max": 2.6, "kind": "toxin", "color": Color(0.80, 0.98, 0.40), "dps": 10.0})
+			r.on_event("shot", {"type": "neutrophil", "branch": "", "shape": "single", "from": Vector2(400, 300), "targets": [Vector2(600, 300)], "color": Color(0.6, 0.9, 1.0), "burst": 1})
+		9:
+			_check(r._add_layer_draws > 5, "vp zone+shot additive active > 5: " + str(r._add_layer_draws))
+			# 等长预览文案/配色契约
+			_check(r._format_preview_stats({"valid": true, "delta_length": 0.0, "delta_bonus": 0.0}) == "路线不变", "vp equal-length unchanged text preserved")
+			_check(r._format_preview_stats({"valid": true, "delta_length": 0.0, "delta_bonus": 0.0, "path_changed": true}) == "路线改道 · 等长", "vp equal-length reroute text")
+			_check(r._preview_stats_color({"valid": true, "delta_length": 0.0, "delta_bonus": 0.0}) == Color(0.55, 0.88, 0.98), "vp equal-length unchanged color preserved")
+			var pc_rr: Color = r._preview_stats_color({"valid": true, "delta_length": 0.0, "delta_bonus": 0.0, "path_changed": true})
+			_check(pc_rr.is_equal_approx(Color(0.45, 0.86, 1.0)), "vp equal-length reroute color " + str(pc_rr))
+			# skill_cast: cryo_pulse 低温脉冲
+			r._rings.clear()
+			r._floaters.clear()
+			_drain_shake(r)
+			var p_before_sk: int = r._particles.size()
+			r.on_event("skill_cast", {"key": "cryo_pulse"})
+			_check(is_equal_approx(r._shake_amp, 3.5) and is_equal_approx(r._shake_dur, 0.18), "vp cryo_pulse shake 3.5/0.18")
+			_check(is_equal_approx(r._pulse_t, 0.38) and r._pulse_col.is_equal_approx(Color(0.32, 0.88, 1.0)), "vp cryo_pulse border flash params")
+			_check(_has_floater_text(r, "低温脉冲 · 全场破盾减速"), "vp cryo_pulse floater")
+			var pulse_n_sk: int = 0
+			var pulse_ice_ok := false
+			for rg in r._rings:
+				if str(rg.get("kind", "")) == "pulse":
+					pulse_n_sk += 1
+					if float(rg.get("r1", 0.0)) >= 579.0:
+						var pc0: Color = rg.get("col", Color.BLACK)
+						if pc0.is_equal_approx(Color(0.35, 0.90, 1.0)):
+							pulse_ice_ok = true
+			_check(pulse_n_sk >= 2 and pulse_ice_ok, "vp cryo_pulse dual ice pulse rings to 580")
+			_check(r._particles.size() >= p_before_sk + 24, "vp cryo_pulse 24 ice shards: " + str(r._particles.size() - p_before_sk))
+			mock.gold = 0
+		10:
+			# 金币不足：不绘制可升级小徽记（0 报错、0 额外 flush）
+			_check(r._tower_layer.upgrade_hints_drawn == 0, "vp no upgrade hint when gold insufficient: " + str(r._tower_layer.upgrade_hints_drawn))
+			_check(r._batch_flush_count <= 10, "vp gold-short flush bounded: " + str(r._batch_flush_count))
+			# skill_cast: overdrive 免疫过载
+			r._rings.clear()
+			r._floaters.clear()
+			_drain_shake(r)
+			r.on_event("skill_cast", {"key": "overdrive"})
+			_check(is_equal_approx(r._shake_amp, 3.0) and is_equal_approx(r._shake_dur, 0.16), "vp overdrive shake 3.0/0.16")
+			_check(is_equal_approx(r._pulse_t, 0.42) and r._pulse_col.is_equal_approx(Color(1.0, 0.78, 0.26)), "vp overdrive border flash params")
+			_check(_has_floater_text(r, "免疫过载 · 5秒全塔爆发"), "vp overdrive floater")
+			var pulse_gold_ok := false
+			for rg in r._rings:
+				if str(rg.get("kind", "")) == "pulse" and float(rg.get("r1", 0.0)) >= 579.0:
+					var pc1: Color = rg.get("col", Color.BLACK)
+					if pc1.is_equal_approx(Color(1.0, 0.80, 0.28)):
+						pulse_gold_ok = true
+			_check(pulse_gold_ok, "vp overdrive gold pulse ring to 580")
+			mock.overdrive_timer = 5.0
+			mock.gold = 99999
+		11:
+			# 金币足够：可升级小徽记出现且不增加 flush；免疫过载暖金微边光/本体提亮渲染无错
+			_check(r._tower_layer.upgrade_hints_drawn > 0, "vp upgrade hints drawn when gold enough: " + str(r._tower_layer.upgrade_hints_drawn))
+			_check(r._batch_flush_count >= 1 and r._batch_flush_count <= 10, "vp upgrade hint adds no flush: " + str(r._batch_flush_count))
+			_check(r._tower_layer._tower_min_upgrade_cost({"type": "neutrophil", "level": 1, "branch": ""}) > 0, "vp min upgrade cost lv1 > 0")
+			_check(r._tower_layer._tower_min_upgrade_cost({"type": "neutrophil", "level": 2, "branch": "burst"}) > 0, "vp min upgrade cost lv2 > 0")
+			_check(r._tower_layer._tower_min_upgrade_cost({"type": "neutrophil", "level": 3, "branch": "burst"}) == -1, "vp min upgrade cost lv3 == -1")
+			# 等长改道自动补齐 path_changed：当前路线与假设拆塔后新路线比对（仅当等长时触发）
+			mock.overdrive_timer = 0.0
+		12:
+			_check(r._batch_flush_count <= 10, "vp post-overdrive flush bounded: " + str(r._batch_flush_count))
+			r.on_event("restart", {})
+			for i in range(8):
+				r._process(0.05)
+		13:
+			_check(r._fade_alpha() == 0.0, "vp fade drained after final restart")
+
+
+func _vp_checks() -> void:
+	var r = renderer
+	_check(r._fade_alpha() == 0.0, "vp fade drained at end")
+	_check_builtin_font(r, "vp builtin font compat at end")
+	_check(r.MAX_BEAMS == 64 and r.MAX_RINGS == 64 and r.MAX_PARTICLES == 700 and r.MAX_FLOATERS == 64, "vp quality caps intact")
+	_check(r._add_layer != null and is_instance_valid(r._add_layer) and r._add_layer.z_index == 0, "vp additive z_index 0 at end")
+	_check(r._art_force_fallback == false, "vp fallback restored")
+	_check(_vp_flush >= 1 and _vp_flush <= 10, "vp dense flush no regression: " + str(_vp_flush))
+	_check(_vp_add_draws >= 20, "vp additive draws recorded: " + str(_vp_add_draws))
+	_check(_v14_dense_beams == 64 and _v14_dense_flush >= 1 and _v14_dense_flush <= 9, "vp 64-beam flush no regression: " + str(_v14_dense_flush))
+	_check(_v12_ms_n >= 16, "vp 80-tower perf samples present: " + str(_v12_ms_n))
+	_check(r._rings.size() <= r.MAX_RINGS and r._particles.size() <= r.MAX_PARTICLES and r._floaters.size() <= r.MAX_FLOATERS, "vp fx pools bounded at end")
+	var avg_chk: float = _perf_sum_ms / float(maxi(_perf_n, 1))
+	var assets_ok_vp: bool = Data.UI_THEME.tower_sheet_art("neutrophil") != null
+	var avg_lim_vp: float = 9.5 if assets_ok_vp else 18.0
+	_check(avg_chk <= avg_lim_vp, "vp overall avg frame ms <= %.1f: %s" % [avg_lim_vp, str(avg_chk)])
+	_check(r._format_preview_stats({"valid": true, "delta_length": 3.2, "delta_bonus": 0.08}) == "路线 +3.2 格 · 击杀金币 +8%", "vp preview format preserved")

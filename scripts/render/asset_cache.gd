@@ -30,6 +30,25 @@ func enemy_sheet_tex(kind: String, force_fallback: bool) -> Texture2D:
 	return tex
 
 
+func boss_variant_sheet_tex(variant_key: String, force_fallback: bool) -> Texture2D:
+	if force_fallback:
+		return null
+	if variant_key != "":
+		var vtex: Texture2D = UITheme.art_tex("enemy_sheet:boss_" + variant_key)
+		if vtex != null:
+			return vtex
+		var vstill: Texture2D = UITheme.art_tex("enemy:boss_" + variant_key)
+		if vstill != null:
+			return vstill
+	return enemy_sheet_tex("boss", false)
+
+
+func has_boss_variant_tex(variant_key: String, force_fallback: bool) -> bool:
+	if force_fallback or variant_key == "":
+		return false
+	return UITheme.art_tex("enemy_sheet:boss_" + variant_key) != null or UITheme.art_tex("enemy:boss_" + variant_key) != null
+
+
 func prop_sheet_tex(key: String, force_fallback: bool) -> Texture2D:
 	if force_fallback:
 		return null

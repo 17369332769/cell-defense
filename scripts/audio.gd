@@ -26,6 +26,9 @@ extends Node
 ##      1.0 时偏移 0 dB（与原响度一致）；<= 0.001 时 -80 dB 静音；与 muted / ducking 正交。
 ##   2. Boss 高压音乐变体 music_boss.wav：与常规音乐双轨同相起播，
 ##      boss_intensity 驱动 _boss_mix 平滑交叉淡化（进入 0.8s / 退出 1.2s），等功率曲线。
+##
+## v8 改动：新增两个主动技能音效 skill_cryo（Q 低温细胞因子脉冲）/ skill_overdrive（E 免疫过载爆发），
+##   合计 37 个音效；trim 分别 +1.5 / +2.5 dB（最终播放音量 -4.5 / -3.5 dB），并轻压低 BGM。
 
 const Data := preload("res://scripts/data.gd")
 const AUDIO_DIR := "res://audio/"
@@ -36,7 +39,7 @@ const SILENCE_DB := -80.0
 const BOSS_MIX_IN_SEC := 0.8       # _boss_mix 0 -> 1 所需时间
 const BOSS_MIX_OUT_SEC := 1.2      # _boss_mix 1 -> 0 所需时间
 
-## 音效名全集（与 audio/<name>.wav 一一对应，共 35 个：v5 的 33 个 + v6 的 combo / execute）
+## 音效名全集（与 audio/<name>.wav 一一对应，共 37 个：v5 的 33 个 + v6 的 combo/execute + v8 的主动技能）
 const SFX_NAMES: Array[String] = [
 	"shoot_neutrophil", "shoot_macrophage", "shoot_plasma", "shoot_killer",
 	"shoot_laser", "shoot_toxin", "shoot_weaken", "shoot_rail",
@@ -47,6 +50,7 @@ const SFX_NAMES: Array[String] = [
 	"mutation",
 	"hover", "select", "panel_open", "panel_close",
 	"combo", "execute",
+	"skill_cryo", "skill_overdrive",
 ]
 
 const POOL_SIZE := 12              # 同时可叠加的音效播放器数量
@@ -56,13 +60,16 @@ const MUSIC_DB := -17.0            # 背景音乐音量（明显低于音效）
 
 ## 个体音量微调（dB）。wav 本身已按感知响度统一（见 tests/gen_audio.py 的 TARGET_RMS_DB）：
 ##   塔射击 -16 / 击杀·战斗·UI·select -15 / panel_open·close -16 / 波次·全局·变异·combo -14 /
-##   execute -13 / Boss 三件套 -12.5 / hit -19 / click -20 / hover -23（明显轻于 click）。
-## 这里给 Boss 家族 +2~+3 dB、给 execute +1.5 dB 强化重击层次；其余音效（含 v5 UI 音效）trim 均为 0。
+##   execute·skill_overdrive -13 / skill_cryo -13.5 / Boss 三件套 -12.5 / hit -19 / click -20 / hover -23。
+## 这里给 Boss 家族 +2~+3 dB、给 execute +1.5 dB 强化重击层次；主动技能适中音量：
+##   skill_cryo +1.5 dB（最终 -4.5 dB）/ skill_overdrive +2.5 dB（最终 -3.5 dB）；其余音效 trim 均为 0。
 const SFX_VOLUME_TRIM := {
 	"boss": 2.0,
 	"boss_kill": 3.0,
 	"boss_skill": 2.0,
 	"execute": 1.5,
+	"skill_cryo": 1.5,
+	"skill_overdrive": 2.5,
 }
 
 ## 高频重复音效的确定性音高轮换（避免机械重复）；未列出的音效 pitch_scale 恒为 1.0。
@@ -78,7 +85,7 @@ const DUCK_UP_SEC := 0.45          # 从压低平滑恢复到 MUSIC_DB 所需时
 const DUCK_TRIGGER_NAMES: Array[String] = ["boss", "boss_kill"]
 const LIGHT_DUCK_DB := -3.5        # 节奏节点轻压低幅度
 const LIGHT_DUCK_HOLD_SEC := 0.55  # 轻压低保持时长
-const LIGHT_DUCK_TRIGGER_NAMES: Array[String] = ["wave_start", "wave_clear", "won", "lost"]
+const LIGHT_DUCK_TRIGGER_NAMES: Array[String] = ["wave_start", "wave_clear", "won", "lost", "skill_cryo", "skill_overdrive"]
 
 var muted: bool = false
 var music_volume: float = Data.DEFAULT_MUSIC_VOLUME

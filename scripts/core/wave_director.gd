@@ -389,6 +389,10 @@ func call_next_wave() -> bool:
 		g.stats.gold_earned += bonus
 		g.event.emit("early_bonus", {"amount": bonus})
 	g.wave += 1
+	# 新一波开波：场上所有塔失去「未开火新塔」原价撤回资格（防跨波白嫖）
+	for t in g.towers:
+		if t is Dictionary:
+			t["fresh"] = false
 	var wave_def: Dictionary = Data.wave_def(g.wave)
 	g.wave_mutation = str(wave_def.get("mutation", ""))
 	var minfo = wave_def.get("mutation_info", {})
@@ -432,4 +436,62 @@ func has_boss_alive() -> bool:
 		if str(e.get("kind", "")) == "boss" and float(e.get("hp", 0.0)) > 0.0:
 			return true
 	return false
+
+
+## 主 Boss 顶部血条数据：最靠前的存活 Boss（remaining 最小 → progress 最大 → id 最小）及其变体信息。
+## 无存活 Boss 返回 {}；summon_thresholds 取变体/默认召唤阈值（过滤 0..1）。
+func get_primary_boss() -> Dictionary:
+	var boss_count: int = 0
+	var best: Dictionary = {}
+	var best_remaining: float = INF
+	var best_progress: float = -INF
+	var best_id: int = 0x7fffffff
+	for e in g.enemies:
+		if str(e.get("kind", "")) != "boss" or float(e.get("hp", 0.0)) <= 0.0:
+			continue
+		boss_count += 1
+		var erem: float = float(e.get("remaining", INF))
+		var eprog: float = float(e.get("progress", 0.0))
+		var eid: int = int(e.get("id", 0))
+		var better: bool = false
+		if best.is_empty():
+			better = true
+		elif erem != best_remaining:
+			better = erem < best_remaining
+		elif eprog != best_progress:
+			better = eprog > best_progress
+		else:
+			better = eid < best_id
+		if better:
+			best = e
+			best_remaining = erem
+			best_progress = eprog
+			best_id = eid
+	if best.is_empty():
+		return {}
+	var def: Dictionary = Data.ENEMIES.get("boss", {})
+	var bv: Dictionary = _boss_variant_of(best)
+	var summon_thresholds: Array = []
+	var summons: Array = bv.get("summon", def.get("summon", []))
+	for s in summons:
+		if s is Dictionary:
+			var hr: float = float(s.get("hp_ratio", s.get("threshold", 0.0)))
+			if hr > 0.0 and hr < 1.0:
+				summon_thresholds.append(hr)
+	var enrage_threshold: float = float(bv.get("enrage_ratio", bv.get("enrage_threshold", def.get("enrage_ratio", def.get("enrage_threshold", 0.30)))))
+	return {
+		"id": int(best.get("id", -1)),
+		"count": boss_count,
+		"variant": str(best.get("boss_variant", "")),
+		"name": str(bv.get("name", def.get("name", "超级细菌"))),
+		"hp": float(best.get("hp", 0.0)),
+		"max_hp": maxf(1.0, float(best.get("max_hp", 1.0))),
+		"shield": float(best.get("shield", 0.0)),
+		"max_shield": float(best.get("max_shield", best.get("shield_max", 0.0))),
+		"enraged": bool(best.get("enraged", false)),
+		"summon_thresholds": summon_thresholds,
+		"enrage_threshold": enrage_threshold,
+		"color": bv.get("color", def.get("color", Color(1.0, 0.25, 0.35))),
+		"accent": bv.get("accent", def.get("accent", Color(1.0, 0.60, 0.65))),
+	}
 

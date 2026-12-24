@@ -57,9 +57,11 @@ func top_icon_tooltip_text(btn_id: String) -> String:
 		"speed":
 			return "倍速 ×%d [F]" % int(round(float(u.game.speed)))
 		"pause":
-			return "继续 [P]" if bool(u.game.paused) else "暂停 [P]"
+			return "继续战斗 [P]" if bool(u.game.paused) else "战术暂停 [P]（可自由布阵）"
 		"mute":
 			return "取消静音 [M]" if u.muted else "静音 [M]"
+		"menu_btn":
+			return "菜单 / 设置 [Esc]"
 		_:
 			return ""
 
@@ -77,6 +79,8 @@ func top_icon_tooltip_rect(btn_id: String) -> Rect2:
 			btn = u.pause_rect()
 		"mute":
 			btn = u.mute_rect()
+		"menu_btn":
+			btn = u.menu_button_rect()
 		_:
 			return Rect2()
 	var fs: int = 11
@@ -109,9 +113,17 @@ func _ui_needs_redraw(delta: float, state: String) -> bool:
 	var sel_lvl: int = int(u.selected_tower.get("level", 0)) if sel_id >= 0 else 0
 	var sel_dmg: int = int(u.selected_tower.get("damage_dealt", 0.0)) if sel_id >= 0 else 0
 	var rem: int = u.game.enemy_count_remaining() if u.game.has_method("enemy_count_remaining") else u.game.enemies.size()
-	var sig: String = "%s|%d|%d|%d|%d|%d|%s|%d|%d|%d|%s|%.1f|%s" % [
+	# v18：技能冷却 / 激活期间持续重绘，保证倒计时与进度条丝滑更新
+	var skill_sig: String = ""
+	for skey in Data.SKILL_ORDER:
+		var sst: Dictionary = u._menu_view._skill_state(str(skey))
+		if float(sst.get("cooldown", 0.0)) > 0.0 or bool(sst.get("active", false)):
+			_ui_dirty_sig = ""
+			return true
+		skill_sig += "%s:%s," % [str(skey), "1" if bool(sst.get("can_cast", false)) else "0"]
+	var sig: String = "%s|%d|%d|%d|%d|%d|%s|%d|%d|%d|%s|%.1f|%s|%s" % [
 		state, int(u.game.gold), int(u.game.health), int(u.game.wave), int(u.game.score), rem,
-		u.selected_build_type, sel_id, sel_lvl, sel_dmg, u._hover_id, float(u.game.speed), str(u.muted)
+		u.selected_build_type, sel_id, sel_lvl, sel_dmg, u._hover_id, float(u.game.speed), str(u.muted), skill_sig
 	]
 	if sig != _ui_dirty_sig:
 		_ui_dirty_sig = sig
@@ -157,8 +169,8 @@ func _panel_active_flags() -> Dictionary:
 	var state: String = str(u._menu_view._game_get("state", ""))
 	var paused: bool = bool(u._menu_view._game_get("paused", false))
 	return {
-		"selected": (state == "ready" or state == "fighting") and not paused and not u.selected_tower.is_empty(),
-		"pause": paused,
+		"selected": (state == "ready" or state == "fighting") and not u.pause_menu_open and not u.selected_tower.is_empty(),
+		"pause": u.pause_menu_open,
 		"result": state == "won" or state == "lost",
 		"tutorial": u._overlay_view._tutorial_visible_for_state(),
 		"prep": u.menu_prep_open and state == "menu",
@@ -453,6 +465,7 @@ func _draw_hud(state: String) -> void:
 	_draw_icon_button_v5(u.speed_rect(), "speed", "speed", speed_lv > 1, c.gold, "×%d" % speed_lv)
 	_draw_icon_button_v5(u.pause_rect(), "pause", "play" if bool(u.game.paused) else "pause", bool(u.game.paused), c.cyan, "")
 	_draw_icon_button_v5(u.mute_rect(), "mute", "mute" if u.muted else "sound", u.muted, c.red, "")
+	_draw_icon_button_v5(u.menu_button_rect(), "menu_btn", "settings", u.pause_menu_open, c.cyan, "")
 	_draw_status_strip()
 
 
@@ -565,6 +578,9 @@ func _draw_top_tooltip() -> void:
 		"mute":
 			accent = UI.C.red
 			btn = u.mute_rect()
+		"menu_btn":
+			accent = UI.C.cyan
+			btn = u.menu_button_rect()
 	u.draw_style_box(u._make_sb(Color(0, 0, 0, 0), Color(0, 0, 0, 0), 8, 0, u._a(accent, 0.25), 8, Vector2(0, 1)), rect)
 	u.draw_style_box(u._make_sb(Color(0.030, 0.052, 0.100, 0.97 * u._cur_alpha), u._a(accent, 0.82), 8, 1, Color(0, 0, 0, 0.35 * u._cur_alpha), 5, Vector2(0, 2)), rect)
 	# 指向按钮的小三角
@@ -787,7 +803,7 @@ func _draw_call_button() -> void:
 
 func _draw_fighting_capsule() -> void:
 	var c: Dictionary = UI.C
-	var rect := Rect2(788, 12, 198, 32)
+	var rect := Rect2(772, 12, 184, 32)
 	var pulse: float = 0.5 + 0.5 * sin(u._time * 4.0)
 	var minfo_pre: Dictionary = u._overlay_view._current_mutation_info()
 	var has_m: bool = u._overlay_view.current_mutation_short_text() != ""
@@ -1016,3 +1032,148 @@ func _draw_particles() -> void:
 		var r: float = 1.0 + float(i % 3) * 0.35
 		var a: float = 0.04 + 0.05 * (0.5 + 0.5 * sin(u._time * 0.8 + float(i) * 1.7))
 		u.draw_circle(Vector2(x, y), r, u._a(pal.accent, a))
+
+
+# ── v18：左下主动技能槽（Q 低温脉冲 / E 免疫过载）────────────
+
+func _draw_skill_bar() -> void:
+	if u.game == null:
+		return
+	var state: String = str(u.game.state)
+	if state != "ready" and state != "fighting":
+		return
+	if u.pause_menu_open or u.codex_open:
+		return
+	for i in range(Data.SKILL_ORDER.size()):
+		_draw_skill_slot(i, str(Data.SKILL_ORDER[i]))
+	if u._hover_id == "skill_0" or u._hover_id == "skill_1":
+		var hi: int = int(u._hover_id.substr(6))
+		if hi >= 0 and hi < Data.SKILL_ORDER.size():
+			_draw_skill_tooltip(hi, str(Data.SKILL_ORDER[hi]))
+
+
+func _draw_skill_icon(center: Vector2, key: String, col: Color, acc: Color, alpha: float) -> void:
+	if key == "cryo_pulse":
+		# 冰晶六芒星：三条过心轴 + 端点小分叉
+		for k in range(3):
+			var ang: float = float(k) * PI / 3.0
+			var dir := Vector2(cos(ang), sin(ang)) * 6.0
+			u.draw_line(center - dir, center + dir, Color(acc.r, acc.g, acc.b, 0.95 * alpha), 1.6, true)
+			for sgn in [-1.0, 1.0]:
+				var tip: Vector2 = center + dir * float(sgn)
+				var bdir := Vector2(cos(ang + 2.35 * float(sgn)), sin(ang + 2.35 * float(sgn))) * 2.3
+				u.draw_line(tip, tip + bdir, Color(acc.r, acc.g, acc.b, 0.85 * alpha), 1.1, true)
+		u.draw_circle(center, 1.8, Color(1.0, 1.0, 1.0, 0.85 * alpha))
+	else:
+		# 免疫过载：闪电加速标
+		u.draw_colored_polygon(PackedVector2Array([
+			center + Vector2(1.6, -6.2), center + Vector2(-3.6, 0.6), center + Vector2(-0.3, 0.6),
+			center + Vector2(-1.8, 6.2), center + Vector2(3.8, -0.8), center + Vector2(0.4, -0.8),
+		]), Color(acc.r, acc.g, acc.b, 0.95 * alpha))
+
+
+
+func _draw_skill_slot(index: int, key: String) -> void:
+	var rect: Rect2 = u.skill_rect(index)
+	var btn_id: String = "skill_%d" % index
+	var def: Dictionary = Data.skill_def(key)
+	var st: Dictionary = u._menu_view._skill_state(key)
+	var col: Color = def.get("color", UI.C.cyan)
+	var acc: Color = def.get("accent", col)
+	var hovered: bool = u._hover_id == btn_id
+	var state: String = u._btn_state(btn_id, hovered)
+	var paused_now: bool = bool(u.game.paused)
+	var cd: float = float(st.get("cooldown", 0.0))
+	var cd_max: float = maxf(0.1, float(st.get("cooldown_max", def.get("cooldown", 1.0))))
+	var active: bool = bool(st.get("active", false))
+	var dur_left: float = float(st.get("duration_left", 0.0))
+	var dur_max: float = maxf(0.1, float(st.get("duration_max", def.get("duration", 1.0))))
+	var can: bool = bool(st.get("can_cast", false)) and not paused_now
+
+	# 抖动偏移（缺冷却/未就绪点击失败反馈）
+	var sh: float = _shake_offset(btn_id)
+	var vr := Rect2(rect.position.x + sh, rect.position.y, rect.size.x, rect.size.y)
+	if state == "pressed":
+		vr.position.y += UI.PRESS_SINK
+	elif hovered:
+		vr.position.y -= 1.0
+
+	# ── 四态底框 ──
+	var main_col: Color = Color(0.95, 0.99, 1.0, 0.98)
+	var sub_col: Color = Color(0.80, 0.90, 1.0, 0.92)
+	var hot_col: Color = Color(acc.r, acc.g, acc.b, 0.95)
+	var icon_alpha: float = 1.0
+	var sub_txt: String = ""
+	if active:
+		# 1) 激活持续中：主题色呼吸边框 + 底部发光剩余时间条
+		var pulse: float = 0.5 + 0.5 * sin(u._time * 6.0)
+		u.draw_style_box(u._make_sb(Color(col.r * 0.28 + 0.03, col.g * 0.28 + 0.04, col.b * 0.28 + 0.08, 0.92), Color(acc.r, acc.g, acc.b, 0.72 + 0.28 * pulse), 10, 2, Color(col.r, col.g, col.b, 0.26 + 0.18 * pulse), 10, Vector2(0, 1)), vr)
+		var rr: float = clampf(dur_left / dur_max, 0.0, 1.0)
+		var track := Rect2(vr.position.x + 8.0, vr.end.y - 7.0, vr.size.x - 16.0, 4.0)
+		u.draw_style_box(u._make_sb(Color(0.03, 0.05, 0.12, 0.86), Color(0, 0, 0, 0), 2, 0), track)
+		u.draw_style_box(u._make_sb(Color(acc.r, acc.g, acc.b, 0.95), Color(0, 0, 0, 0), 2, 0, Color(col.r, col.g, col.b, 0.45), 5, Vector2.ZERO), Rect2(track.position.x, track.position.y, maxf(3.0, track.size.x * rr), track.size.y))
+		sub_txt = "激活 %.1fs" % maxf(0.0, dur_left)
+		sub_col = Color(acc.r, acc.g, acc.b, 0.98)
+	elif cd > 0.0:
+		# 3) 冷却中：暗蓝压暗底 + 底部冷却恢复进度条 + 清晰倒计时
+		u.draw_style_box(u._make_sb(Color(0.045, 0.062, 0.115, 0.88), Color(col.r * 0.55, col.g * 0.55, col.b * 0.55, 0.45), 10, 1), vr)
+		var rr2: float = clampf(cd / cd_max, 0.0, 1.0)
+		var track2 := Rect2(vr.position.x + 8.0, vr.end.y - 7.0, vr.size.x - 16.0, 4.0)
+		u.draw_style_box(u._make_sb(Color(0.03, 0.05, 0.12, 0.86), Color(0, 0, 0, 0), 2, 0), track2)
+		var recovered: float = 1.0 - rr2
+		if recovered > 0.001:
+			u.draw_style_box(u._make_sb(Color(col.r * 0.75, col.g * 0.75, col.b * 0.75, 0.85), Color(0, 0, 0, 0), 2, 0), Rect2(track2.position.x, track2.position.y, maxf(2.0, track2.size.x * recovered), track2.size.y))
+		main_col = Color(0.70, 0.77, 0.88, 0.80)
+		sub_col = Color(1.0, 0.86, 0.62, 0.96)
+		hot_col = Color(acc.r, acc.g, acc.b, 0.55)
+		icon_alpha = 0.45
+		sub_txt = "%ds" % int(ceil(cd))
+	elif can:
+		# 2) 就绪可放：深蓝玻璃底 + 主题色细亮边框
+		u.draw_style_box(u._make_sb(Color(0.040, 0.060, 0.130, 0.92), Color(col.r, col.g, col.b, 0.88 if hovered else 0.62), 10, 1, Color(col.r, col.g, col.b, 0.24 if hovered else 0.0), 8 if hovered else 0, Vector2(0, 1)), vr)
+		u.draw_line(Vector2(vr.position.x + 9.0, vr.position.y + 1.3), Vector2(vr.end.x - 9.0, vr.position.y + 1.3), Color(1, 1, 1, 0.18), 1.0, true)
+		sub_col = Color(acc.r, acc.g, acc.b, 0.96)
+		sub_txt = "就绪"
+	else:
+		# 4) 待战/暂不可用：柔和低对比半透态
+		u.draw_style_box(u._make_sb(Color(0.045, 0.062, 0.115, 0.60), Color(col.r * 0.65, col.g * 0.65, col.b * 0.65, 0.30), 10, 1), vr)
+		main_col = Color(0.78, 0.85, 0.95, 0.62)
+		sub_col = Color(0.66, 0.74, 0.86, 0.72)
+		hot_col = Color(acc.r, acc.g, acc.b, 0.45)
+		icon_alpha = 0.40
+		sub_txt = "暂停中" if paused_now else "战斗中可用"
+
+	# 图标圆底 + 矢量图标
+	var ic := Vector2(vr.position.x + 19.0, vr.position.y + 21.0)
+	u.draw_circle(ic, 11.5, Color(col.r * 0.28 + 0.03, col.g * 0.28 + 0.03, col.b * 0.28 + 0.07, 0.80 * icon_alpha))
+	u.draw_arc(ic, 11.0, 0.0, TAU, 24, Color(col.r, col.g, col.b, 0.68 * icon_alpha), 1.3, true)
+	_draw_skill_icon(ic, key, col, acc, icon_alpha)
+
+	# 文案：技能名 + 副行 + 右上快捷键角标
+	var tx: float = vr.position.x + 35.0
+	var hk: String = "[%s]" % str(def.get("hotkey", "Q" if index == 0 else "E"))
+	var hkw: float = u._text_w(hk, 8)
+	u._draw_text_fit(Vector2(tx, vr.position.y + 17.0), str(def.get("name", key)), 11, main_col, maxf(30.0, vr.end.x - tx - hkw - 8.0), true)
+	u._text_right(vr.end.x - 6.0, vr.position.y + 15.0, hk, 8, hot_col, true)
+	u._draw_text_fit(Vector2(tx, vr.position.y + 32.0), sub_txt, 9, sub_col, maxf(30.0, vr.end.x - tx - 6.0), true)
+
+	# 失败抖动红边高光
+	if _is_shaking(btn_id):
+		_draw_shake_highlight(vr, 10)
+
+
+func _draw_skill_tooltip(index: int, key: String) -> void:
+	var rect: Rect2 = u.skill_rect(index)
+	var def: Dictionary = Data.skill_def(key)
+	var hk: String = str(def.get("hotkey", "Q" if index == 0 else "E"))
+	var cd_max: float = float(def.get("cooldown", 0.0))
+	var txt: String = "%s [%s] · %s（冷却 %ds）" % [str(def.get("name", key)), hk, str(def.get("short_desc", "")), int(round(cd_max))]
+	var col: Color = def.get("color", UI.C.cyan)
+	var fs: int = 10
+	var w: float = minf(u._text_w(txt, fs) + 22.0, 560.0)
+	var h: float = 24.0
+	var x: float = clampf(rect.position.x + rect.size.x * 0.5 - w * 0.5, 8.0, Data.VIEW_SIZE.x - 8.0 - w)
+	var y: float = rect.position.y - 34.0
+	var tr := Rect2(x, y, w, h)
+	u.draw_style_box(u._make_sb(Color(0.030, 0.052, 0.100, 0.97), Color(col.r, col.g, col.b, 0.82), 8, 1, Color(0, 0, 0, 0.30), 5, Vector2(0, 2)), tr)
+	u._draw_text_fit_center(tr.position.x + w * 0.5, tr.position.y + h * 0.5 + fs * 0.35, txt, fs, Color(0.95, 0.98, 1.0, 0.98), w - 14.0, true)

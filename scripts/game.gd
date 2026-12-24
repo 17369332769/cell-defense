@@ -10,6 +10,7 @@ const PathfindingScript := preload("res://scripts/core/pathfinding.gd")
 const CombatScript := preload("res://scripts/core/combat.gd")
 const WaveDirectorScript := preload("res://scripts/core/wave_director.gd")
 const SaveStoreScript := preload("res://scripts/core/save_store.gd")
+const SkillsScript := preload("res://scripts/core/skills.gd")
 
 signal sfx(sound_name: String)
 signal event(kind: String, data: Dictionary)
@@ -53,6 +54,9 @@ var wave_mutation: String = ""
 var wave_mutation_info: Dictionary = {}
 var elapsed_time: float = 0.0
 var combo: int = 0
+# v18：局内主动技能（Q 低温细胞因子 / E 免疫过载）
+var skill_cooldowns: Dictionary = {"cryo_pulse": 0.0, "overdrive": 0.0}
+var overdrive_timer: float = 0.0
 var stats: Dictionary = {
 	"kills": 0,
 	"gold_earned": 0,
@@ -97,6 +101,7 @@ var _path
 var _combat
 var _wave
 var _save
+var _skills
 
 
 func _init() -> void:
@@ -104,6 +109,7 @@ func _init() -> void:
 	_combat = CombatScript.new(self)
 	_wave = WaveDirectorScript.new(self)
 	_save = SaveStoreScript.new(self)
+	_skills = SkillsScript.new(self)
 	state = "menu"
 	paused = false
 	speed = 1.0
@@ -248,6 +254,13 @@ func _reset_runtime() -> void:
 	_wave_snap_kills = 0
 	_wave_snap_leaks = 0
 	_wave_snap_mutation = ""
+	# v18：重置主动技能冷却与过载计时
+	if skill_cooldowns == null or not (skill_cooldowns is Dictionary):
+		skill_cooldowns = {}
+	skill_cooldowns.clear()
+	for sk in Data.SKILL_ORDER:
+		skill_cooldowns[sk] = 0.0
+	overdrive_timer = 0.0
 	# v12：重置布局版本与光环缓存
 	layout_version += 1
 	_aura_dirty = true
@@ -322,6 +335,9 @@ func update(delta: float) -> void:
 
 	if state != "fighting":
 		return
+
+	# 主动技能计时（冷却 / 过载持续时间；仅 fighting 且未暂停时推进）
+	_skills.tick(dt)
 
 	# ① 刷怪
 	if not spawn_queue.is_empty():
@@ -485,6 +501,7 @@ func try_place_tower(pos: Vector2, type_key: String) -> bool:
 		"fire_flash": 0.0,
 		"target_mode": "first",
 		"damage_dealt": 0.0,
+		"fresh": true,
 	}
 	towers.append(tower)
 	_tower_by_id[id] = tower
@@ -579,6 +596,7 @@ func upgrade_tower(tower: Dictionary, branch_key: String = "") -> bool:
 		tower.cooldown_max = float(cfg.cooldown)
 		tower.range = float(cfg.range)
 		tower.cooldown = minf(tower.cooldown, tower.cooldown_max)
+		tower["fresh"] = false
 		layout_version += 1
 		_aura_dirty = true
 		event.emit("upgrade", {"pos": tower.pos, "type": type_key, "level": 2, "branch": branch_key})
@@ -600,6 +618,7 @@ func upgrade_tower(tower: Dictionary, branch_key: String = "") -> bool:
 		tower.cooldown_max = float(cfg2.cooldown)
 		tower.range = float(cfg2.range)
 		tower.cooldown = minf(tower.cooldown, tower.cooldown_max)
+		tower["fresh"] = false
 		layout_version += 1
 		_aura_dirty = true
 		event.emit("upgrade", {"pos": tower.pos, "type": type_key, "level": 3, "branch": br})
@@ -611,7 +630,10 @@ func upgrade_tower(tower: Dictionary, branch_key: String = "") -> bool:
 func tower_sell_value(tower: Dictionary) -> int:
 	if tower.is_empty() or not tower.has("spent"):
 		return 0
-	return int(round(float(tower.spent) * Data.SELL_REFUND_RATIO))
+	# 未开火/未升级的新塔：100% 原价撤回；其余走常规 65% 返还
+	if bool(tower.get("fresh", false)):
+		return int(tower.get("spent", 0))
+	return int(round(float(tower.get("spent", 0)) * Data.SELL_REFUND_RATIO))
 
 
 func sell_tower(tower: Dictionary) -> bool:
@@ -621,6 +643,7 @@ func sell_tower(tower: Dictionary) -> bool:
 	if idx < 0:
 		return false
 	var refund: int = tower_sell_value(tower)
+	var full_refund: bool = bool(tower.get("fresh", false))
 	_sold_tower_records.append({
 		"id": int(tower.get("id", 0)),
 		"type": str(tower.get("type", "")),
@@ -635,9 +658,20 @@ func sell_tower(tower: Dictionary) -> bool:
 	layout_version += 1
 	_aura_dirty = true
 	_path._rebuild_flow()
-	event.emit("sell", {"pos": tower.pos, "type": tower.type, "refund": refund})
+	event.emit("sell", {"pos": tower.pos, "type": tower.type, "refund": refund, "full_refund": full_refund})
 	sfx.emit("sell")
 	return true
+
+
+## 撤回最近一座「未开火/未升级」的新塔（原价返还）；没有可撤回的塔返回 {}。
+func undo_last_fresh_tower() -> Dictionary:
+	for i in range(towers.size() - 1, -1, -1):
+		var t = towers[i]
+		if t is Dictionary and bool(t.get("fresh", false)):
+			if sell_tower(t):
+				return t
+			return {}
+	return {}
 
 # ── Phase 3a：核心子模块薄转发（保持全部既有内部/公共调用契约与测试兼容）──
 # 寻路（scripts/core/pathfinding.gd）
@@ -694,6 +728,10 @@ func call_next_wave() -> bool: return _wave.call_next_wave()
 func get_wave_preview(wave_index: int) -> Dictionary: return _wave.get_wave_preview(wave_index)
 func enemy_count_remaining() -> int: return _wave.enemy_count_remaining()
 func has_boss_alive() -> bool: return _wave.has_boss_alive()
+func get_primary_boss() -> Dictionary: return _wave.get_primary_boss()
+func can_cast_skill(key: String) -> bool: return _skills.can_cast_skill(key)
+func cast_skill(key: String) -> bool: return _skills.cast_skill(key)
+func skill_state(key: String) -> Dictionary: return _skills.skill_state(key)
 # 存档（scripts/core/save_store.gd）
 func _load_highscores() -> void: return _save._load_highscores()
 func _save_highscores() -> void: return _save._save_highscores()

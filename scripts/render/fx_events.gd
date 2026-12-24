@@ -219,7 +219,7 @@ func on_event(kind: String, data: Dictionary) -> void:
 			r._pulse_col = Color(0.35, 0.85, 0.95)
 		"early_bonus":
 			var amount: int = int(data.get("amount", 0))
-			add_floater(Vector2(576.0, 96.0), "+%d 金" % amount, PALETTE.gold, 20, 1.0, -26.0, 0.0)
+			add_floater(Vector2(576.0, _next_banner_floater_y(96.0)), "+%d 金" % amount, PALETTE.gold, 20, 1.0, -26.0, 0.0)
 		"boss_spawn":
 			var map: Dictionary = r._get_map()
 			var ec: Vector2 = r._entry_center(map)
@@ -272,6 +272,8 @@ func on_event(kind: String, data: Dictionary) -> void:
 			add_ring(op, 8.0, 64.0, Color(1.0, 0.6, 0.6), 0.5, 3.5, "ring")
 			spawn_burst(op, Color(1.0, 0.28, 0.34), 34, 60.0, 260.0, 2.0, 5.5, 0.4, 1.0, true, 60.0, 1.8)
 			spawn_burst(op, Color(0.25, 0.05, 0.08), 14, 30.0, 140.0, 2.0, 4.5, 0.4, 0.9, false, 50.0, 1.6)
+		"skill_cast":
+			_event_skill_cast(data)
 		"restart":
 			r._reset_fx()
 		_:
@@ -643,6 +645,46 @@ func _event_boss_skill(data: Dictionary) -> void:
 			add_floater(pos + Vector2(0.0, -34.0), "母体裂解!", dg_a, 20, 0.95, -34.0, 0.0)
 		_:
 			pass
+
+
+func _event_skill_cast(data: Dictionary) -> void:
+	var key: String = str(data.get("key", data.get("skill", "")))
+	var center := Vector2(576.0, 308.0)
+	match key:
+		"cryo_pulse":
+			# 低温细胞因子：清透冰青双波纹 + 24 冰晶闪粒 + 克制冰青边光
+			var ice := Color(0.35, 0.90, 1.0)
+			add_ring(center, 24.0, 580.0, ice, 0.85, 6.0, "pulse")
+			add_ring(center, 16.0, 460.0, Color(0.72, 0.97, 1.0), 0.66, 4.0, "pulse")
+			spawn_ring_particles(center, Color(0.62, 0.94, 1.0), 24, 36.0, 90.0, 240.0, 2.0, 3.6, 0.35, 0.7, "shard")
+			add_shake(3.5, 0.18)
+			add_floater(Vector2(576.0, _next_banner_floater_y(96.0)), "低温脉冲 · 全场破盾减速", Color(0.62, 0.95, 1.0), 20, 1.35, -22.0, 0.0)
+			r._pulse_t = 0.38
+			r._pulse_col = Color(0.32, 0.88, 1.0)
+		"overdrive":
+			# 免疫过载：暖金扩散波纹 + 克制暖金边光
+			add_ring(center, 24.0, 580.0, Color(1.0, 0.80, 0.28), 0.78, 5.5, "pulse")
+			add_shake(3.0, 0.16)
+			add_floater(Vector2(576.0, _next_banner_floater_y(96.0)), "免疫过载 · 5秒全塔爆发", Color(1.0, 0.88, 0.48), 20, 1.35, -22.0, 0.0)
+			r._pulse_t = 0.42
+			r._pulse_col = Color(1.0, 0.78, 0.26)
+		_:
+			pass
+
+
+func _next_banner_floater_y(base_y: float) -> float:
+	var y: float = base_y
+	for _step in range(4):
+		var clash: bool = false
+		for f in r._floaters:
+			var fp: Vector2 = f.get("pos", Vector2.ZERO)
+			if absf(fp.x - 576.0) < 40.0 and absf(fp.y - y) < 24.0:
+				clash = true
+				break
+		if not clash:
+			break
+		y += 28.0
+	return y
 
 
 func add_shake(amp: float, dur: float) -> void:

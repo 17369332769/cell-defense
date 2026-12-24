@@ -23,6 +23,8 @@ var build_type: String = "neutrophil"
 var selected_tower: Dictionary = {}
 var mouse_pos: Vector2 = Vector2.ZERO
 var hover_enabled: bool = false
+var allow_paused_hover: bool = false
+var touch_confirm_active: bool = false
 
 # ── 共享常量 ──────────────────────────────────────────────
 const VIEW_W := 1152.0
@@ -484,6 +486,14 @@ func _tower_evo_tex(type_key: String, branch_key: String, level: int) -> Texture
 
 func _enemy_sheet_tex(kind: String) -> Texture2D:
 	return _assets.enemy_sheet_tex(kind, _art_force_fallback)
+
+
+func _boss_variant_sheet_tex(variant_key: String) -> Texture2D:
+	return _assets.boss_variant_sheet_tex(variant_key, _art_force_fallback)
+
+
+func _has_boss_variant_tex(variant_key: String) -> bool:
+	return _assets.has_boss_variant_tex(variant_key, _art_force_fallback)
 
 
 func _prop_sheet_tex(key: String) -> Texture2D:

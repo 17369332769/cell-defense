@@ -595,6 +595,10 @@ const ART_FILES := {
 	"enemy:aerosol": "enemies/aerosol.png",
 	"enemy:phage": "enemies/phage.png",
 	"enemy:boss": "enemies/boss.png",
+	"enemy:boss_aegis": "enemies/boss_aegis.png",
+	"enemy:boss_brood": "enemies/boss_brood.png",
+	"enemy:boss_sky_lord": "enemies/boss_sky_lord.png",
+	"enemy:boss_apex": "enemies/boss_apex.png",
 	# v8：Blender 3D 预渲染多帧动画序列（横向 6 帧透明 PNG）
 	"tower_sheet:neutrophil": "towers/neutrophil_sheet.png",
 	"tower_sheet:macrophage": "towers/macrophage_sheet.png",
@@ -611,6 +615,10 @@ const ART_FILES := {
 	"enemy_sheet:aerosol": "enemies/aerosol_sheet.png",
 	"enemy_sheet:phage": "enemies/phage_sheet.png",
 	"enemy_sheet:boss": "enemies/boss_sheet.png",
+	"enemy_sheet:boss_aegis": "enemies/boss_aegis_sheet.png",
+	"enemy_sheet:boss_brood": "enemies/boss_brood_sheet.png",
+	"enemy_sheet:boss_sky_lord": "enemies/boss_sky_lord_sheet.png",
+	"enemy_sheet:boss_apex": "enemies/boss_apex_sheet.png",
 	# v8：场景立体障碍物与入口/器官
 	"prop:obstacle_petri": "props/obstacle_petri.png",
 	"prop:obstacle_vessel": "props/obstacle_vessel.png",
@@ -681,6 +689,27 @@ static func enemy_art(kind: String) -> Texture2D:
 
 static func enemy_sheet_art(kind: String) -> Texture2D:
 	return art_tex("enemy_sheet:" + kind)
+
+
+## v10：按 Boss 变体 key（aegis / brood / sky_lord / apex）加载独立 3D 静图/序列帧；
+## 变体为空或素材缺失时平滑回退至默认 boss 贴图。
+static func boss_variant_art(variant_key: String) -> Texture2D:
+	if variant_key != "":
+		var vtex: Texture2D = art_tex("enemy:boss_" + variant_key)
+		if vtex != null:
+			return vtex
+	return enemy_art("boss")
+
+
+static func boss_variant_sheet_art(variant_key: String) -> Texture2D:
+	if variant_key != "":
+		var vtex: Texture2D = art_tex("enemy_sheet:boss_" + variant_key)
+		if vtex != null:
+			return vtex
+		var vstill: Texture2D = art_tex("enemy:boss_" + variant_key)
+		if vstill != null:
+			return vstill
+	return enemy_sheet_art("boss")
 
 
 static func prop_art(key: String) -> Texture2D:

@@ -18,6 +18,8 @@ func draw_rings() -> void:
 	if r._rings.is_empty():
 		return
 	var now: float = r._time
+	# 多环同屏时大面积实心圆盘降透（保留清晰锐利边缘细环）
+	var ring_dim: float = clampf(8.0 / maxf(float(r._rings.size()), 8.0), 0.28, 1.0)
 	b.begin()
 	for rg in r._rings:
 		var dur: float = maxf(float(rg["dur"]), 0.01)
@@ -32,13 +34,13 @@ func draw_rings() -> void:
 		var seg_sub: int = clampi(int(rad * 0.35), 12, 28)
 		match str(rg["kind"]):
 			"splash":
-				b.disc(pos, rad, Color(c.r, c.g, c.b, a * 0.16))
+				b.disc(pos, rad, Color(c.r, c.g, c.b, a * 0.08 * ring_dim))
 				b.ring_ribbon(pos, rad, 0.0, TAU, seg_main, maxf(1.2, w * (1.0 - 0.65 * k)), Color(c.r, c.g, c.b, a * 0.9))
 				b.ring_ribbon(pos, rad * 0.72, 0.0, TAU, seg_sub, maxf(1.0, w * 0.5 * (1.0 - k)), Color(1.0, 0.95, 0.85, a * 0.5))
 			"toxin":
 				var cl: Color = c.lightened(0.3)
-				b.disc(pos, rad, Color(c.r, c.g, c.b, a * 0.14))
-				b.disc(pos, rad * 0.66, Color(c.r, c.g, c.b, a * 0.12))
+				b.disc(pos, rad, Color(c.r, c.g, c.b, a * 0.065 * ring_dim))
+				b.disc(pos, rad * 0.66, Color(c.r, c.g, c.b, a * 0.05 * ring_dim))
 				b.ring_ribbon(pos, rad, 0.0, TAU, seg_sub, maxf(1.2, w * 0.5 * (1.0 - 0.5 * k)), Color(c.r, c.g, c.b, a * 0.55))
 				b.ring_ribbon(pos, rad * 0.6, now * 1.5, now * 1.5 + PI * 1.2, 10, maxf(1.0, w * 0.35), Color(cl.r, cl.g, cl.b, a * 0.45))
 			"shield":
@@ -50,22 +52,22 @@ func draw_rings() -> void:
 					var sa: float = float(i) * TAU / 6.0 + k * 1.2
 					b.disc(pos + Vector2(cos(sa), sin(sa)) * rad, srad, scol)
 			"split":
-				b.disc(pos, rad, Color(c.r, c.g, c.b, a * 0.14))
+				b.disc(pos, rad, Color(c.r, c.g, c.b, a * 0.07 * ring_dim))
 				b.ring_ribbon(pos, rad, 0.0, TAU, seg_sub, maxf(1.2, w * (1.0 - 0.5 * k)), Color(c.r, c.g, c.b, a * 0.85))
 				b.ring_ribbon(pos, rad * 0.7, 0.0, TAU, 14, maxf(1.0, w * 0.5), Color(1.0, 1.0, 0.9, a * 0.5))
 			"fill":
-				b.disc(pos, rad, Color(c.r, c.g, c.b, a * 0.30))
+				b.disc(pos, rad, Color(c.r, c.g, c.b, a * 0.14 * ring_dim))
 			"warp":
 				var wob: float = sin(k * PI)
 				b.ring_ribbon(pos, rad, 0.0, TAU, seg_main, maxf(1.2, w * (1.0 - 0.5 * k)), Color(c.r, c.g, c.b, a * 0.42))
 				b.ring_ribbon(pos + Vector2(3.0 * wob, -2.0 * wob), rad * 0.92, 0.0, TAU, seg_sub, maxf(1.0, w * 0.8), Color(c.r, c.g, c.b, a * 0.30))
 				b.ring_ribbon(pos - Vector2(3.0 * wob, -2.0 * wob), rad * 1.06, 0.0, TAU, seg_sub, maxf(1.0, w * 0.7), Color(1.0, 0.82, 0.62, a * 0.26))
 			"pulse":
-				b.disc(pos, rad, Color(c.r, c.g, c.b, a * 0.045))
+				b.disc(pos, rad, Color(c.r, c.g, c.b, a * 0.03 * ring_dim))
 				b.ring_ribbon(pos, rad, 0.0, TAU, 44, maxf(1.6, w * (1.0 - 0.55 * k)), Color(c.r, c.g, c.b, a * 0.42))
 				b.ring_ribbon(pos, rad * 0.90, 0.0, TAU, 36, maxf(1.0, w * 0.5 * (1.0 - 0.4 * k)), Color(c.r, c.g, c.b, a * 0.22))
 			"combo":
-				b.disc(pos, rad, Color(c.r, c.g, c.b, a * 0.10))
+				b.disc(pos, rad, Color(c.r, c.g, c.b, a * 0.06 * ring_dim))
 				b.ring_ribbon(pos, rad, 0.0, TAU, seg_main, maxf(1.4, w * (1.0 - 0.5 * k)), Color(c.r, c.g, c.b, a * 0.85))
 				b.ring_ribbon(pos, rad * 0.78, 0.0, TAU, seg_sub, maxf(1.0, w * 0.4 * (1.0 - 0.5 * k)), Color(1.0, 1.0, 1.0, a * 0.35))
 			_:
@@ -75,6 +77,8 @@ func draw_rings() -> void:
 
 func draw_beams() -> void:
 	var dense_beams: bool = r._beams.size() > 36
+	# 高密衰减：光束越多，外晕/宽拖尾越收敛（高光芯与清晰弹道保持锐利）
+	var b_dim: float = clampf(18.0 / maxf(float(r._beams.size()), 18.0), 0.45, 1.0)
 	var now: float = r._time
 	b.begin()
 	for bm in r._beams:
@@ -98,7 +102,7 @@ func draw_beams() -> void:
 				var dir: Vector2 = diff / dist
 				var perp := Vector2(-dir.y, dir.x)
 				var muzzle: Vector2 = from + dir * minf(16.0, dist * 0.35) if dist > 4.0 else from
-				b.line(muzzle, p, 14.0, Color(0.45, 0.90, 1.0, 0.20 * a))
+				b.line(muzzle, p, 14.0, Color(0.45, 0.90, 1.0, 0.10 * a * b_dim))
 				b.line(muzzle, p, 7.0, Color(0.62, 0.96, 1.0, 0.85 * a))
 				b.line(muzzle, p, 2.6, Color(1.0, 1.0, 1.0, 0.95 * a))
 				b.disc(muzzle, 7.0 + 4.0 * a, Color(0.62, 0.96, 1.0, 0.50 * a))
@@ -162,12 +166,12 @@ func draw_beams() -> void:
 						b.line(cp - perp * rq, cp - dir * eq, 2.2, cq)
 						b.disc(cp + perp * rq, 2.0, Color(0.86, 1.0, 0.94, 0.75 * a))
 						b.disc(cp - perp * rq, 2.0, Color(0.86, 1.0, 0.94, 0.75 * a))
-				b.line(muzzle, p, 24.0 * (0.5 + 0.5 * a), Color(0.45, 1.0, 0.75, 0.16 * a))
+				b.line(muzzle, p, 24.0 * (0.5 + 0.5 * a), Color(0.45, 1.0, 0.75, 0.09 * a * b_dim))
 				b.line(muzzle + perp * 4.2, p + perp * 4.2, 3.6, _with_a(rc, 0.82 * a))
 				b.line(muzzle - perp * 4.2, p - perp * 4.2, 3.6, _with_a(rc, 0.82 * a))
 				b.line(muzzle, muzzle.lerp(p, 0.4), 5.0, _with_a(rc.lightened(0.25), 0.42 * a))
 				b.line(muzzle, p, 2.4, Color(1.0, 1.0, 1.0, 0.95 * a))
-				b.line(muzzle, muzzle.lerp(p, 0.35), 12.0, _with_a(rc, 0.35 * a))
+				b.line(muzzle, muzzle.lerp(p, 0.35), 12.0, _with_a(rc, 0.24 * a * b_dim))
 				b.disc(muzzle, 3.0 + 10.0 * a, _with_a(rc, 0.60 * a))
 				b.disc(p, 11.0 + 10.0 * k, _with_a(rc.lightened(0.3), 0.75 * a))
 				b.ring(p, 16.0 + 22.0 * k, _with_a(rc, 0.62 * a), true)
@@ -191,7 +195,7 @@ func draw_beams() -> void:
 				if branch == "execute":
 					sc = col.lerp(Color(1.0, 0.34, 0.38), 0.55)
 				var muzzle: Vector2 = from + dir * minf(16.0, dist * 0.35) if dist > 4.0 else from
-				b.line(muzzle, p, 16.0 * (0.4 + 0.6 * a), _with_a(sc, 0.16 * a))
+				b.line(muzzle, p, 16.0 * (0.4 + 0.6 * a), _with_a(sc, 0.09 * a * b_dim))
 				b.line(muzzle, p, 4.2, _with_a(sc.lightened(0.25), 0.90 * a))
 				b.line(muzzle, p, 1.7, Color(1.0, 1.0, 1.0, 0.95 * a))
 				b.line(muzzle + perp * 5.0, p + perp * 5.0, 1.2, _with_a(sc, 0.35 * a))
@@ -260,7 +264,7 @@ func draw_beams() -> void:
 							pts.append(prev + seg * f + sp * jitter)
 					pts.append(tv)
 					prev = tv
-				b.polyline(pts, 10.0 * wm, _with_a(cc, 0.22 * a))
+				b.polyline(pts, 10.0 * wm, _with_a(cc, 0.14 * a * b_dim))
 				b.polyline(pts, 4.0 * wm, _with_a(cc.lightened(0.2), 0.85 * a))
 				b.polyline(pts, 1.6 * wm, Color(1.0, 0.95, 1.0, 0.90 * a))
 				if not dense_beams:
@@ -346,7 +350,7 @@ func draw_beams() -> void:
 				elif branch == "pool":
 					b.ring(cur + Vector2(-3.0, 2.0), 3.2 + 2.0 * sin(now * 18.0), Color(0.86, 1.0, 0.52, 0.55 * a), true)
 					b.disc(cur + Vector2(-2.0, 1.0), 2.0, Color(0.90, 1.0, 0.60, 0.70 * a))
-				b.line(prev, cur, 9.0, _with_a(bc, 0.35 * a))
+				b.line(prev, cur, 9.0, _with_a(bc, 0.22 * a * b_dim))
 				b.line(prev, cur, 4.5, _with_a(bc.lightened(0.25), 0.85 * a))
 				b.disc(cur, 9.0, _with_a(bc, 0.30 * a))
 				b.disc(cur, 5.5, _with_a(bc.lightened(0.2), a))
@@ -368,7 +372,7 @@ func draw_beams() -> void:
 				var clen: float = diff.length()
 				if clen < 1.0:
 					continue
-				_batch_cone_fx(from, diff.angle(), deg_to_rad(float(bm.get("cone_deg", 60.0)) * 0.5), clen, branch, k, int(bm["seed"]), dense_beams, now)
+				_batch_cone_fx(from, diff.angle(), deg_to_rad(float(bm.get("cone_deg", 60.0)) * 0.5), clen, branch, k, int(bm["seed"]), dense_beams, now, b_dim)
 			"single":
 				var p: Vector2 = targets[0]
 				var diff: Vector2 = p - from
@@ -392,7 +396,7 @@ func draw_beams() -> void:
 						var side_off: float = (float(i) - float(burst - 1) * 0.5) * 4.6
 						var head: Vector2 = muzzle + dir * (flen * head_k) + perp * (side_off + sin(head_k * PI) * side_off * 0.55)
 						var tail: Vector2 = muzzle + dir * (flen * tail_k) + perp * (side_off + sin(tail_k * PI) * side_off * 0.55)
-						b.line(tail, head, 7.0, _with_a(col, 0.26 * ai))
+						b.line(tail, head, 7.0, _with_a(col, 0.18 * ai * b_dim))
 						b.line(tail, head, 2.6, _with_a(col.lightened(0.35), 0.85 * ai))
 						b.line(tail.lerp(head, 0.4), head, 1.2, Color(1.0, 1.0, 1.0, 0.80 * ai))
 						b.diamond(head, dir, 7.5, 3.0, _with_a(col.lightened(0.25), 0.95 * ai))
@@ -412,7 +416,7 @@ func draw_beams() -> void:
 						var tail_k: float = maxf(0.0, head_k - 0.42)
 						var head: Vector2 = muzzle + dir * (flen * head_k)
 						var tail: Vector2 = muzzle + dir * (flen * tail_k)
-						b.line(tail, head, 7.0, _with_a(col, 0.26 * ai_s))
+						b.line(tail, head, 7.0, _with_a(col, 0.18 * ai_s * b_dim))
 						b.line(tail, head, 2.6, _with_a(col.lightened(0.35), 0.85 * ai_s))
 						b.line(tail.lerp(head, 0.4), head, 1.2, Color(1.0, 1.0, 1.0, 0.80 * ai_s))
 						b.diamond(head, dir, 7.5, 3.0, _with_a(col.lightened(0.25), 0.95 * ai_s))
@@ -441,8 +445,10 @@ static func _sector_pts(center: Vector2, ang: float, half: float, radius: float,
 	return out
 
 
-func _batch_cone_fx(from: Vector2, ang: float, half: float, length: float, branch: String, k: float, seed_i: int, dense: bool, now: float) -> void:
+func _batch_cone_fx(from: Vector2, ang: float, half: float, length: float, branch: String, k: float, seed_i: int, dense: bool, now: float, dim: float = 1.0) -> void:
 	var a: float = (1.0 - k) * (1.0 - 0.35 * k)
+	# 扇面实心填充透明度降约 30% 并随光束密度收敛，避免中后期糊住敌人
+	var fill_k: float = 0.70 * dim
 	var grow: float = 1.0 - pow(1.0 - minf(k * 2.2, 1.0), 3.0)
 	var rad: float = length * (0.42 + 0.58 * grow)
 	var fwd := Vector2(cos(ang), sin(ang))
@@ -451,9 +457,9 @@ func _batch_cone_fx(from: Vector2, ang: float, half: float, length: float, branc
 			var c_out := Color(1.0, 0.30, 0.10)
 			var c_mid := Color(1.0, 0.58, 0.20)
 			var c_in := Color(1.0, 0.88, 0.46)
-			b.poly(_sector_pts(from, ang, half, rad, 12), Color(c_out.r, c_out.g, c_out.b, 0.20 * a))
-			b.poly(_sector_pts(from, ang, half * 0.86, rad * 0.84, 10), Color(c_mid.r, c_mid.g, c_mid.b, 0.24 * a))
-			b.poly(_sector_pts(from, ang, half * 0.66, rad * 0.60, 8), Color(c_in.r, c_in.g, c_in.b, 0.30 * a))
+			b.poly(_sector_pts(from, ang, half, rad, 12), Color(c_out.r, c_out.g, c_out.b, 0.20 * a * fill_k))
+			b.poly(_sector_pts(from, ang, half * 0.86, rad * 0.84, 10), Color(c_mid.r, c_mid.g, c_mid.b, 0.24 * a * fill_k))
+			b.poly(_sector_pts(from, ang, half * 0.66, rad * 0.60, 8), Color(c_in.r, c_in.g, c_in.b, 0.30 * a * fill_k))
 			b.ring_ribbon(from, rad * 0.96, ang - half, ang + half, 14, 3.0, Color(c_out.r, c_out.g, c_out.b, 0.55 * a))
 			b.ring_ribbon(from, rad * 0.99, ang - half * 0.96, ang + half * 0.96, 14, 1.8, Color(1.0, 0.86, 0.55, 0.55 * a))
 			var flame_n: int = 5 if dense else 7
@@ -475,9 +481,9 @@ func _batch_cone_fx(from: Vector2, ang: float, half: float, length: float, branc
 			var f_out := Color(0.48, 0.82, 1.0)
 			var f_mid := Color(0.74, 0.93, 1.0)
 			var f_in := Color(0.95, 1.0, 1.0)
-			b.poly(_sector_pts(from, ang, half, rad, 12), Color(f_out.r, f_out.g, f_out.b, 0.17 * a))
-			b.poly(_sector_pts(from, ang, half * 0.86, rad * 0.84, 10), Color(f_mid.r, f_mid.g, f_mid.b, 0.21 * a))
-			b.poly(_sector_pts(from, ang, half * 0.64, rad * 0.58, 8), Color(f_in.r, f_in.g, f_in.b, 0.26 * a))
+			b.poly(_sector_pts(from, ang, half, rad, 12), Color(f_out.r, f_out.g, f_out.b, 0.17 * a * fill_k))
+			b.poly(_sector_pts(from, ang, half * 0.86, rad * 0.84, 10), Color(f_mid.r, f_mid.g, f_mid.b, 0.21 * a * fill_k))
+			b.poly(_sector_pts(from, ang, half * 0.64, rad * 0.58, 8), Color(f_in.r, f_in.g, f_in.b, 0.26 * a * fill_k))
 			b.ring_ribbon(from, rad * 0.96, ang - half, ang + half, 14, 2.6, Color(f_out.r, f_out.g, f_out.b, 0.62 * a))
 			b.ring_ribbon(from, rad * 0.99, ang - half * 0.94, ang + half * 0.94, 14, 1.6, Color(0.94, 0.99, 1.0, 0.48 * a))
 			var fl_n: int = 4 if dense else 7
@@ -509,8 +515,8 @@ func _batch_cone_fx(from: Vector2, ang: float, half: float, length: float, branc
 		_:
 			var n_col := Color(1.0, 0.52, 0.62)
 			var n_acc := Color(1.0, 0.86, 0.90)
-			b.poly(_sector_pts(from, ang, half, rad, 12), Color(n_col.r, n_col.g, n_col.b, 0.15 * a))
-			b.poly(_sector_pts(from, ang, half * 0.82, rad * 0.78, 10), Color(n_acc.r, n_acc.g, n_acc.b, 0.16 * a))
+			b.poly(_sector_pts(from, ang, half, rad, 12), Color(n_col.r, n_col.g, n_col.b, 0.15 * a * fill_k))
+			b.poly(_sector_pts(from, ang, half * 0.82, rad * 0.78, 10), Color(n_acc.r, n_acc.g, n_acc.b, 0.16 * a * fill_k))
 			b.ring_ribbon(from, rad * 0.96, ang - half, ang + half, 12, 2.2, Color(n_col.r, n_col.g, n_col.b, 0.45 * a))
 			b.ring_ribbon(from, rad * 0.99, ang - half * 0.92, ang + half * 0.92, 12, 1.6, Color(1.0, 0.88, 0.92, 0.50 * a))
 			var n_sp: int = 5 if dense else 8

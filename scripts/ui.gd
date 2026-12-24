@@ -92,6 +92,7 @@ var _hover_id: String = ""
 var _cursor_pointing: bool = false
 var _boss_warn_t: float = 0.0                    # Boss 警告横幅剩余显示时间（秒）
 var _boss_warn_variant: String = ""              # v14b：当前警告横幅的 Boss 变体 key（"" = 旧版默认超级细菌）
+var _banner_dismissed_wave: int = -1             # v16：本准备期手动点 × 收起预告条的波次（-1 = 未收起）
 var _cur_alpha: float = 1.0                      # 面板入场淡入用的当前绘制透明度
 var _panel_flags: Dictionary = {"selected": false, "pause": false, "result": false, "tutorial": false, "prep": false}
 var _panel_anim_t: Dictionary = {"selected": 0.0, "pause": 0.0, "result": 0.0, "tutorial": 0.0, "prep": 0.0}
@@ -117,6 +118,8 @@ var muted: bool = false
 
 # ── v7：免疫手册 / 结算页标签 / 分轨音量 ─────────────────
 var menu_prep_open: bool = false                 # v15：标题页「作战配置」备战弹窗是否打开
+var pause_menu_open: bool = false                # v17：设置/菜单弹窗是否打开（与战术暂停解耦）
+var _paused_before_menu: bool = false            # v17：打开菜单弹窗前的战术暂停状态（点遮罩关闭时恢复）
 var codex_open: bool = false                     # 免疫手册弹窗是否打开
 var codex_tab: String = "towers"                 # 当前标签：towers / enemies / mutations
 var result_tab: String = "waves"                 # 结算页标签：waves（每波成绩） / damage（伤害构成）
@@ -175,21 +178,33 @@ func _clear_feedback_state() -> void:
 	_combo_display = 0
 
 
+## v17：顶栏右侧 4 图标布局重排 —— 召唤按钮 772..956（留 10px 间距），倍速/暂停/静音/菜单依次 8px 间距
 func call_wave_rect() -> Rect2:
-	return Rect2(788, 6, 198, 44)
+	return Rect2(772.0, 6.0, 184.0, 44.0)
 
 
-## v10：倍速按钮放宽为 48×36，给「图标 + ×N」留出左右呼吸留白
+## v10/v17：倍速按钮 48×36（966..1014）
 func speed_rect() -> Rect2:
-	return Rect2(1004.0, 10.0, 48.0, UI.ICON_BUTTON_SIZE)
+	return Rect2(966.0, 10.0, 48.0, UI.ICON_BUTTON_SIZE)
 
 
 func pause_rect() -> Rect2:
-	return Rect2(1060.0, 10.0, UI.ICON_BUTTON_SIZE, UI.ICON_BUTTON_SIZE)
+	return Rect2(1020.0, 10.0, UI.ICON_BUTTON_SIZE, UI.ICON_BUTTON_SIZE)
 
 
 func mute_rect() -> Rect2:
+	return Rect2(1062.0, 10.0, UI.ICON_BUTTON_SIZE, UI.ICON_BUTTON_SIZE)
+
+
+## v17：顶栏最右侧「菜单 / 设置」按钮（Esc）
+func menu_button_rect() -> Rect2:
 	return Rect2(1104.0, 10.0, UI.ICON_BUTTON_SIZE, UI.ICON_BUTTON_SIZE)
+
+
+## v18：左下主动技能槽（Q 低温脉冲 / E 免疫过载；位于建造栏左上方 y=512..554，不遮建造栏/选塔面板/战术暂停胶囊）
+func skill_rect(index: int) -> Rect2:
+	var i: int = clampi(index, 0, maxi(0, Data.SKILL_ORDER.size() - 1))
+	return Rect2(12.0 + float(i) * 124.0, 512.0, 116.0, 42.0)
 
 
 ## v10：倍速按钮内「图标 + ×N」整体宽度（测试用；须严格小于 speed_rect().size.x - 6）
@@ -809,8 +824,8 @@ func _upgrade_cost_for(t: Dictionary, key: String, branch_key: String, tier: int
 func _wave_log_window(log_arr: Array, max_n: int = 12) -> Array:
 	return _overlay_view._wave_log_window(log_arr, max_n)
 
-func banner_enemy_layout(segs: Array) -> Dictionary:
-	return _overlay_view.banner_enemy_layout(segs)
+func banner_enemy_layout(segs: Array, max_w: float = 492.0) -> Dictionary:
+	return _overlay_view.banner_enemy_layout(segs, max_w)
 
 func branch_badge_text(index: int) -> String:
 	return _panel_view.branch_badge_text(index)
@@ -884,6 +899,18 @@ func ready_banner_rect() -> Rect2:
 func ready_banner_visible() -> bool:
 	return _overlay_view.ready_banner_visible()
 
+func ready_banner_close_rect() -> Rect2:
+	return _overlay_view.ready_banner_close_rect()
+
+func boss_bar_rect() -> Rect2:
+	return _overlay_view.boss_bar_rect()
+
+func boss_bar_visible() -> bool:
+	return _overlay_view.boss_bar_visible()
+
+func dismiss_ready_banner() -> void:
+	_menu_view.dismiss_ready_banner()
+
 func request_restart() -> void:
 	_menu_view.request_restart()
 
@@ -905,8 +932,8 @@ func route_chip_visible() -> bool:
 func select_build(type_key: String) -> void:
 	_menu_view.select_build(type_key)
 
-func sell_button_label(refund: int) -> String:
-	return _panel_view.sell_button_label(refund)
+func sell_button_label(refund: int, is_fresh: bool = false) -> String:
+	return _panel_view.sell_button_label(refund, is_fresh)
 
 func sell_hotkey_text() -> String:
 	return _panel_view.sell_hotkey_text()
@@ -919,6 +946,21 @@ func start_from_prep() -> void:
 
 func toggle_pause() -> void:
 	_menu_view.toggle_pause()
+
+func is_pause_menu_open() -> bool:
+	return _menu_view.is_pause_menu_open()
+
+func open_pause_menu() -> void:
+	_menu_view.open_pause_menu()
+
+func close_pause_menu(resume_game: bool = false) -> void:
+	_menu_view.close_pause_menu(resume_game)
+
+func toggle_pause_menu() -> void:
+	_menu_view.toggle_pause_menu()
+
+func trigger_skill(key: String) -> bool:
+	return _menu_view.trigger_skill(key)
 
 func top_icon_tooltip_rect(btn_id: String) -> Rect2:
 	return _hud_view.top_icon_tooltip_rect(btn_id)
