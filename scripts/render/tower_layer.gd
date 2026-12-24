@@ -27,6 +27,7 @@ var static_key: String = ""
 var aura_links_cache: Dictionary = {}
 var aura_links_key: String = ""
 var bcol_cache: Dictionary = {}
+var upgrade_hints_drawn: int = 0   # 本帧绘制的可升级小徽记数量（测试/调试）
 
 
 func setup(host) -> void:
@@ -275,6 +276,7 @@ func draw_towers(state: String) -> void:
 	r._mvp_tower_id = -1
 	r._mvp_crown_drawn = false
 	r._v12_eff_calls = 0
+	upgrade_hints_drawn = 0
 	var mvp_t: Dictionary = find_mvp_tower()
 	var towers = r.game.get("towers")
 	if not (towers is Array):
@@ -400,7 +402,7 @@ func draw_towers(state: String) -> void:
 		r.draw_mesh(static_top_mesh, b.shape_atlas)
 	b.begin()
 	for info in infos:
-		draw_tower_top(info, true)
+		draw_tower_top(info, true, state)
 	b.flush(r)
 	for info in infos:
 		draw_tower_badge(info)
@@ -427,6 +429,7 @@ func draw_towers(state: String) -> void:
 
 
 func draw_one_tower(info: Dictionary) -> void:
+	upgrade_hints_drawn = 0
 	tower_derive(info)
 	b.begin()
 	draw_tower_base(info)
@@ -551,14 +554,20 @@ func draw_tower_sprite_tex(info: Dictionary, ttex: Texture2D, fn: int, fw: float
 	var fidx: int = int(floor(r._time * V8_TOWER_FPS + float(tid) * 1.37))
 	var bright: float = 1.0 + 0.55 * fire
 	var mod_col := Color(bright, bright, bright, 1.0)
+	var now: float = r._time
+	var ov_t: float = r._as_num_float(r.game.get("overdrive_timer"), 0.0) if r.game != null else 0.0
+	var ov_on: bool = ov_t > 0.0
 	if buffed:
 		# 增益时仅温和提亮细胞本体（不再在细胞外叠光环）
 		mod_col = mod_col.lerp(Color(1.22, 1.12, 0.90, 1.0), 0.16 + 0.10 * breath)
+	if ov_on:
+		# 免疫过载：全塔本体温和高频暖金生命力微提亮（不画大光圈）
+		mod_col = mod_col.lerp(Color(1.26, 1.12, 0.78, 1.0), 0.16 + 0.08 * sin(now * 10.0))
 	if uk > 0.0:
 		var white_k: float = pow(uk, 1.6) * 0.62
 		mod_col = mod_col.lerp(Color(1.9, 1.82, 1.55, 1.0), white_k)
-	# 活体细胞有机呼吸形变（Squash & Stretch）：轻微非均匀膜蠕动 + 开火瞬间弹性挤压/膨胀
-	var sinp: float = sin(phase)
+	# 活体细胞有机呼吸形变（Squash & Stretch）：轻微非均匀膜蠕动 + 开火瞬间弹性挤压/膨胀（过载时节奏略快）
+	var sinp: float = sin(phase + (now * 2.1 if ov_on else 0.0))
 	var sx: float = sc * (1.0 + 0.030 * sinp)
 	var sy: float = sc * (1.0 - 0.024 * sinp)
 	if fire > 0.0:
@@ -596,7 +605,51 @@ func draw_tower_sprite(info: Dictionary) -> void:
 		r._reset_local()
 
 
-func draw_tower_top(info: Dictionary, skip_static: bool = false) -> void:
+func _tower_min_upgrade_cost(t: Dictionary) -> int:
+	if t.is_empty():
+		return -1
+	var type_key: String = str(t.get("type", ""))
+	if not Data.TOWERS.has(type_key):
+		return -1
+	var lvl: int = int(t.get("level", 1))
+	if lvl >= Data.MAX_TOWER_LEVEL:
+		return -1
+	if lvl == 1:
+		var branches: Array = Data.TOWERS[type_key].get("branches", [])
+		var best: int = -1
+		for br in branches:
+			if not (br is Dictionary):
+				continue
+			var bkey: String = str(br.get("key", ""))
+			var c: int = -1
+			if r.game != null and r.game.has_method("tower_upgrade_cost"):
+				var v = r.game.tower_upgrade_cost(t, bkey)
+				if v is int or v is float:
+					c = int(v)
+			if c <= 0:
+				var uc = br.get("upgrade_cost", [])
+				if uc is Array and uc.size() > 0:
+					c = int(uc[0])
+			if c > 0 and (best < 0 or c < best):
+				best = c
+		return best
+	if lvl == 2:
+		var c2: int = -1
+		if r.game != null and r.game.has_method("tower_upgrade_cost"):
+			var v2 = r.game.tower_upgrade_cost(t)
+			if v2 is int or v2 is float:
+				c2 = int(v2)
+		if c2 <= 0:
+			var bdef: Dictionary = Data.tower_branch(type_key, str(t.get("branch", "")))
+			if not bdef.is_empty():
+				var uc2 = bdef.get("upgrade_cost", [])
+				if uc2 is Array and uc2.size() > 1:
+					c2 = int(uc2[1])
+		return c2 if c2 > 0 else -1
+	return -1
+
+
+func draw_tower_top(info: Dictionary, skip_static: bool = false, state: String = "") -> void:
 	var pos: Vector2 = info["pos"]
 	var td: Dictionary = info["td"]
 	var accent: Color = info["_accent"]
@@ -648,6 +701,17 @@ func draw_tower_top(info: Dictionary, skip_static: bool = false) -> void:
 		# 简洁细致的单环选中圈（去掉绕行科幻圆点）
 		var pr: float = 31.0 + 1.2 * sin(now * 4.5)
 		b.ring(pos, pr, _with_a(accent, 0.72), false)
+	# 可升级塔克制小提示：仅在 ready/fighting、未满级且金币足够时，于塔身左下角画一枚精致上升徽记（同批 0 额外 DC）
+	if (state == "ready" or state == "fighting") and level < Data.MAX_TOWER_LEVEL and r.game != null:
+		var min_cost: int = _tower_min_upgrade_cost(info["t"])
+		if min_cost > 0 and r._as_num_int(r.game.get("gold"), 0) >= min_cost:
+			var tid_h: int = int(info["_tid"])
+			var up_p: Vector2 = pos + Vector2(-13.5, 11.5 + sin(now * 3.6 + float(tid_h) * 0.8) * 0.9)
+			var ring_c: Color = Color(0.28, 0.94, 0.72, 0.85) if level <= 1 else Color(1.0, 0.84, 0.36, 0.90)
+			b.disc(up_p, 5.2, Color(0.02, 0.06, 0.12, 0.82))
+			b.ring(up_p, 5.2, ring_c, true)
+			b.tri(up_p + Vector2(0.0, -2.1), up_p + Vector2(-2.6, 2.1), up_p + Vector2(2.6, 2.1), ring_c)
+			upgrade_hints_drawn += 1
 
 
 func draw_tower_badge(info: Dictionary) -> void:

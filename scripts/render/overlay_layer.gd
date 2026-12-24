@@ -404,6 +404,13 @@ func draw_overlays(state: String) -> void:
 	elif state == "lost":
 		draw_border_glow(Color(0.90, 0.12, 0.18), 0.52)
 
+	# 免疫过载期间：屏幕四周极克制柔和的暖金呼吸微边光（strength <= 0.14，不遮挡战场）
+	if r.game != null:
+		var ov_t: float = r._as_num_float(r.game.get("overdrive_timer"), 0.0)
+		if ov_t > 0.0:
+			var ov_pulse: float = 0.5 + 0.5 * sin(r._time * 3.2)
+			draw_border_glow(Color(1.0, 0.78, 0.26), 0.08 + 0.06 * ov_pulse)
+
 	var fade_a: float = fade_alpha()
 	if fade_a > 0.001:
 		var deep: Color = UITheme.C.bg_deep

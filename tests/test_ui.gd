@@ -42,6 +42,10 @@ class MockGame extends RefCounted:
 	var route_gold_bonus: float = 0.0
 	var elapsed_time: float = 0.0
 	var combo: int = 0
+	# v18 主动技能
+	var skill_cooldowns: Dictionary = {}
+	var overdrive_timer: float = 0.0
+	var cryo_timer: float = 0.0
 
 	# 记录调用
 	var sfx: Array = []
@@ -101,6 +105,9 @@ class MockGame extends RefCounted:
 		wave_mutation_info = {}
 		elapsed_time = 0.0
 		combo = 0
+		skill_cooldowns = {}
+		overdrive_timer = 0.0
+		cryo_timer = 0.0
 		stats = {"kills": 0, "gold_earned": 0, "towers_built": 0, "damage_dealt": 0.0, "leaks": 0}
 
 	func _start_gold() -> int:
@@ -255,6 +262,36 @@ class MockGame extends RefCounted:
 		if highscores.has(key):
 			return highscores[key]
 		return {"score": 0, "wave": 0, "stars": 0}
+
+	func can_cast_skill(key: String) -> bool:
+		if state != "fighting" or paused:
+			return false
+		if float(skill_cooldowns.get(key, 0.0)) > 0.0:
+			return false
+		if key == "cryo_pulse" and enemies.is_empty():
+			return false
+		return true
+
+	func cast_skill(key: String) -> bool:
+		calls.append("cast_skill:%s" % key)
+		if not can_cast_skill(key):
+			return false
+		var def: Dictionary = Data.skill_def(key)
+		if def.is_empty():
+			return false
+		skill_cooldowns[key] = float(def.get("cooldown", 0.0))
+		if key == "overdrive":
+			overdrive_timer = float(def.get("duration", 0.0))
+		else:
+			cryo_timer = float(def.get("duration", 0.0))
+		return true
+
+	func skill_state(key: String) -> Dictionary:
+		var def: Dictionary = Data.skill_def(key)
+		var cd: float = float(skill_cooldowns.get(key, 0.0))
+		var active: bool = (key == "overdrive" and overdrive_timer > 0.0) or (key == "cryo_pulse" and cryo_timer > 0.0)
+		var dur_left: float = overdrive_timer if key == "overdrive" else (cryo_timer if key == "cryo_pulse" else 0.0)
+		return {"cooldown": cd, "cooldown_max": float(def.get("cooldown", 0.0)), "active": active, "duration_left": dur_left, "duration_max": float(def.get("duration", 0.0)), "can_cast": can_cast_skill(key)}
 
 	func enemy_count_remaining() -> int:
 		return enemies.size()
@@ -426,8 +463,9 @@ func _run() -> void:
 	await _test_v14c_showcase_button()
 	await _test_v16_slim_banner()
 	await _test_v17_tactical_pause_and_boss_bar()
+	await _test_v18_skill_bar()
 
-	print("=== test_ui v17 结束：PASS=%d FAIL=%d ===" % [_pass_count, _fail_count])
+	print("=== test_ui v18 结束：PASS=%d FAIL=%d ===" % [_pass_count, _fail_count])
 	root.remove_child(_ui)
 	_ui.queue_free()
 	if FileAccess.file_exists(tut_path):
@@ -5882,4 +5920,242 @@ func _test_v17_tactical_pause_and_boss_bar() -> void:
 	_ui._boss_warn_variant = ""
 	_ui._banner_dismissed_wave = -1
 	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(2)
+
+
+func _test_v18_skill_bar() -> void:
+	print("-- v18：左下 Q/E 主动技能槽 + 冷却进度 + 悬停说明 + 点击/按键释放 --")
+	_ui.tutorial_done = true
+	_ui.tutorial_active = false
+	_ui.tutorial_step = 0
+	_ui.fake_mouse = Vector2(-1, -1)
+	_ui.codex_open = false
+	_ui.menu_prep_open = false
+	_ui.pause_menu_open = false
+	_ui._paused_before_menu = false
+	_ui._boss_warn_t = 0.0
+	_ui._banner_dismissed_wave = -1
+	_ui.selected_tower = {}
+	_ui.selected_build_type = "neutrophil"
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.mode = "normal"
+	_mock.gold = 999
+	_mock.wave = 0
+	_mock.towers.clear()
+	_mock.enemies.clear()
+	_mock.skill_cooldowns.clear()
+	_mock.overdrive_timer = 0.0
+	_mock.cryo_timer = 0.0
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_ui._clear_feedback_state()
+	_eq(Data.SKILL_ORDER, ["cryo_pulse", "overdrive"], "v18: Data.SKILL_ORDER == [cryo_pulse, overdrive]")
+	_check(_ui.has_method("skill_rect") and _ui.has_method("trigger_skill"), "v18: 门面暴露 skill_rect / trigger_skill")
+
+	# ── 1. 技能槽几何：在屏幕内、互不重叠、不遮建塔卡/战术暂停胶囊/选塔面板 ──
+	var r0: Rect2 = _ui.skill_rect(0)
+	var r1: Rect2 = _ui.skill_rect(1)
+	_eq(r0, Rect2(12, 512, 116, 42), "v18: skill_rect(0) == (12,512,116,42)")
+	_eq(r1, Rect2(136, 512, 116, 42), "v18: skill_rect(1) == (136,512,116,42)")
+	_check(not r0.intersects(r1), "v18: 两枚技能槽互不重叠")
+	_eq(r1.position.x - r0.end.x, 8.0, "v18: 两技能槽间距 8")
+	for rc in [r0, r1]:
+		_check(rc.position.x >= 0.0 and rc.end.x <= 1152.0 and rc.position.y >= Data.FIELD_TOP and rc.end.y <= Data.FIELD_BOTTOM, "v18: 技能槽 %s 在战场可视区内" % str(rc))
+		_check(rc.end.y <= 554.0 and rc.end.y < Data.FIELD_BOTTOM, "v18: 技能槽底边 %0.0f 在建造栏(560)上方" % rc.end.y)
+		for i in range(Data.TOWER_ORDER.size()):
+			_check(not rc.intersects(_ui.card_rect(i)), "v18: 技能槽不遮挡建造卡 %d" % i)
+		_check(not rc.intersects(_ui.selected_panel_rect()), "v18: 技能槽不遮挡右侧选塔面板")
+		_check(not rc.intersects(Rect2(380.0, 530.0, 392.0, 24.0)), "v18: 技能槽不与底部中央战术暂停提示胶囊重叠")
+	_check(r1.end.x <= 252.0, "v18: 技能槽最右 252 不侵入画面中部")
+
+	# ── 2. ready 状态：悬停/命中/点击消费但不释放、有反馈；渲染待战态与 Tooltip ──
+	_eq(_ui.hover_at(r0.get_center()), "skill_0", "v18 ready: hover_at(skill 0) == skill_0")
+	_eq(_ui.hover_at(r1.get_center()), "skill_1", "v18 ready: hover_at(skill 1) == skill_1")
+	_eq(_ui.is_over_ui(r0.get_center()), true, "v18 ready: skill 0 is_over_ui == true")
+	_eq(_ui.is_over_ui(r1.get_center()), true, "v18 ready: skill 1 is_over_ui == true")
+	_mock.sfx.clear()
+	_mock.calls.clear()
+	_check(_ui.handle_click(r0.get_center()), "v18 ready: 点技能槽 0 返回 true")
+	_eq(_count_call("cast_skill"), 0, "v18 ready: 准备期不调用 cast_skill")
+	_eq(_ui._shake_id, "skill_0", "v18 ready: 点击失败触发 skill_0 抖动")
+	_check(_ui._shake_t > 0.0, "v18 ready: 抖动计时激活")
+	_eq(_mock.sfx, ["error"], "v18 ready: 失败播放 error 音效")
+	_eq(_ui._toast_text, "战斗开始后可用", "v18 ready: 漂浮提示『战斗开始后可用』")
+	_check(_ui._toast_t > 0.0, "v18 ready: 漂浮提示计时激活")
+	_check(_ui._toast_pos.x >= 0.0 and _ui._toast_pos.x <= 1152.0, "v18 ready: 漂浮提示在屏幕内")
+	_ui.fake_mouse = r0.get_center()
+	await _wait_frames(3)
+	_eq(_ui._hover_id, "skill_0", "v18 ready: 悬停 skill_0 识别")
+	_ui.fake_mouse = r1.get_center()
+	await _wait_frames(3)
+	_eq(_ui._hover_id, "skill_1", "v18 ready: 悬停 skill_1 识别")
+	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(2)
+
+	# ── 3. fighting：释放成功进入冷却/激活；再次点击被拦截并抖动 ──
+	_mock.state = "fighting"
+	_mock.paused = false
+	_mock.enemies.append({"kind": "virus", "hp": 10.0, "pos": Vector2(300, 300)})
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_ui._clear_feedback_state()
+	_check(_ui.handle_click(r0.get_center()), "v18 fighting: 点技能槽 0 返回 true")
+	_check(_mock.calls.has("cast_skill:cryo_pulse"), "v18 fighting: 点击技能槽 0 调用 cast_skill(cryo_pulse)")
+	_eq(_ui._press_id, "skill_0", "v18 fighting: 释放成功触发按下反馈 skill_0")
+	_check(float(_mock.skill_cooldowns.get("cryo_pulse", 0.0)) > 0.0, "v18 fighting: 低温脉冲进入冷却")
+	var st0: Dictionary = _ui._menu_view._skill_state("cryo_pulse")
+	_eq(bool(st0.get("active", false)), true, "v18 fighting: 低温脉冲进入激活态")
+	_check(float(st0.get("duration_left", 0.0)) > 0.0, "v18 fighting: 低温脉冲激活剩余时间 > 0")
+	_eq(bool(st0.get("can_cast", true)), false, "v18 fighting: 冷却中 can_cast == false")
+	await _wait_frames(3)
+	# 冷却中再次点击：被拦截 + 抖动 + 冷却倒计时提示
+	_mock.sfx.clear()
+	_mock.calls.clear()
+	_ui._clear_feedback_state()
+	_check(_ui.handle_click(r0.get_center()), "v18: 冷却中再次点技能槽 0 仍消费点击")
+	_eq(_count_call("cast_skill"), 1, "v18: 冷却中仍尝试 cast_skill 但被拒绝")
+	_eq(_ui._shake_id, "skill_0", "v18: 冷却中点击触发 skill_0 抖动")
+	_eq(_mock.sfx, ["error"], "v18: 冷却中点击播放 error")
+	_check(_ui._toast_text.begins_with("冷却中 ") and _ui._toast_text.ends_with("s"), "v18: 冷却中提示文案『%s』" % _ui._toast_text)
+	await _wait_frames(3)
+	# 直接调用 trigger_skill("overdrive") 成功并激活
+	_mock.calls.clear()
+	_ui._clear_feedback_state()
+	_check(_ui.trigger_skill("overdrive"), "v18: trigger_skill(overdrive) 成功返回 true")
+	_check(_mock.calls.has("cast_skill:overdrive"), "v18: trigger_skill 调用 cast_skill(overdrive)")
+	_eq(_ui._press_id, "skill_1", "v18: overdrive 成功按下反馈 skill_1")
+	_check(_mock.overdrive_timer > 0.0, "v18: overdrive_timer 激活")
+	var st1: Dictionary = _ui._menu_view._skill_state("overdrive")
+	_eq(bool(st1.get("active", false)), true, "v18: 过载进入激活态")
+	_check(absf(float(st1.get("duration_left", 0.0)) - _mock.overdrive_timer) < 0.001, "v18: 过载激活剩余时间读取正确")
+	# 过载冷却中再次触发失败
+	_mock.sfx.clear()
+	_ui._clear_feedback_state()
+	_eq(_ui.trigger_skill("overdrive"), false, "v18: 过载冷却中 trigger_skill 返回 false")
+	_eq(_ui._shake_id, "skill_1", "v18: 过载冷却失败抖动 skill_1")
+	_eq(_mock.sfx, ["error"], "v18: 过载冷却失败播放 error")
+	_eq(_ui.trigger_skill("not_a_skill"), false, "v18: 未知技能 key 返回 false")
+	await _wait_frames(3)
+
+	# ── 4. 战术暂停下：技能槽仍可见/可点但不释放、不耗冷却，提示「暂停中」 ──
+	_mock.skill_cooldowns.clear()
+	_mock.overdrive_timer = 0.0
+	_mock.cryo_timer = 0.0
+	_mock.paused = true
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_ui._clear_feedback_state()
+	_eq(_ui.hover_at(r0.get_center()), "skill_0", "v18 战术暂停: skill_0 仍可悬停")
+	_eq(_ui.is_over_ui(r0.get_center()), true, "v18 战术暂停: skill_0 仍算 UI")
+	_check(_ui.handle_click(r0.get_center()), "v18 战术暂停: 点技能槽返回 true")
+	_eq(_count_call("cast_skill"), 0, "v18 战术暂停: 不调用 cast_skill（不消耗冷却）")
+	_eq(float(_mock.skill_cooldowns.get("cryo_pulse", 0.0)), 0.0, "v18 战术暂停: 冷却未被消耗")
+	_eq(_ui._toast_text, "暂停中", "v18 战术暂停: 漂浮提示『暂停中』")
+	_eq(_mock.sfx, ["error"], "v18 战术暂停: 播放 error")
+	_eq(_ui._shake_id, "skill_0", "v18 战术暂停: 抖动反馈")
+	await _wait_frames(3)
+	_mock.paused = false
+
+	# ── 5. 低温脉冲无怪提示 ──
+	_mock.enemies.clear()
+	_mock.calls.clear()
+	_mock.sfx.clear()
+	_ui._clear_feedback_state()
+	_eq(_ui.trigger_skill("cryo_pulse"), false, "v18 无怪: trigger_skill(cryo_pulse) 返回 false")
+	_eq(_ui._toast_text, "场上暂无病原体", "v18 无怪: 漂浮提示『场上暂无病原体』")
+	_eq(_mock.sfx, ["error"], "v18 无怪: 播放 error")
+	_eq(_ui._shake_id, "skill_0", "v18 无怪: 抖动 skill_0")
+	# 战斗进行中 hover / Tooltip / 就绪与冷却渲染多帧
+	_mock.enemies.append({"kind": "virus", "hp": 10.0, "pos": Vector2(300, 300)})
+	_mock.skill_cooldowns.clear()
+	_mock.overdrive_timer = 0.0
+	_mock.cryo_timer = 0.0
+	_ui._clear_feedback_state()
+	_ui.fake_mouse = r0.get_center()
+	await _wait_frames(3)
+	_eq(_ui._hover_id, "skill_0", "v18 fighting: 悬停 skill_0（就绪 + Tooltip 渲染）")
+	_ui.fake_mouse = r1.get_center()
+	await _wait_frames(3)
+	_eq(_ui._hover_id, "skill_1", "v18 fighting: 悬停 skill_1（就绪 + Tooltip 渲染）")
+	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(1)
+	# 冷却中渲染 + 激活态渲染
+	_mock.skill_cooldowns["cryo_pulse"] = 28.0
+	_mock.skill_cooldowns["overdrive"] = 12.0
+	_mock.cryo_timer = 2.0
+	_mock.overdrive_timer = 0.0
+	await _wait_frames(3)
+	_mock.overdrive_timer = 3.5
+	_mock.cryo_timer = 0.0
+	await _wait_frames(3)
+	# 准备期渲染（就绪/待战 + 悬停）
+	_mock.state = "ready"
+	_mock.skill_cooldowns.clear()
+	_mock.overdrive_timer = 0.0
+	_ui.fake_mouse = r0.get_center()
+	await _wait_frames(3)
+	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(2)
+	# 菜单弹窗 / 手册打开时技能槽隐藏且不可点
+	_mock.state = "fighting"
+	_mock.enemies.append({"kind": "virus", "hp": 10.0, "pos": Vector2(300, 300)})
+	_ui.open_pause_menu()
+	await _wait_frames(2)
+	_eq(_ui.hover_at(r0.get_center()), "", "v18 菜单弹窗打开时技能槽不可悬停")
+	_check(_ui.is_over_ui(r0.get_center()), "v18 菜单弹窗打开时整屏拦截")
+	_ui.close_pause_menu(true)
+	_ui.open_codex()
+	await _wait_frames(2)
+	_eq(_ui.hover_at(r0.get_center()), "", "v18 手册打开时技能槽位置 hover 为空（不穿透）")
+	_ui.close_codex()
+	# 旧式 mock 兼容：技能状态走 skill_cooldowns / overdrive_timer 回退
+	_mock.skill_cooldowns.clear()
+	_mock.overdrive_timer = 2.5
+	_ui._clear_feedback_state()
+	# 直接清空 skill_state 方法不可行，但校验回退函数对缺省字段的容错
+	var norm: Dictionary = _ui._menu_view._normalize_skill_state({"cooldown": 5.0, "active": true, "duration_left": 2.0, "can_cast": false}, "overdrive")
+	_eq(float(norm.get("cooldown", 0.0)), 5.0, "v18: skill_state 归一化 cooldown")
+	_eq(bool(norm.get("active", false)), true, "v18: skill_state 归一化 active")
+	_eq(bool(norm.get("can_cast", true)), false, "v18: skill_state 归一化 can_cast")
+	# 核心 game.skill_state 真实契约格式（cd=剩余冷却, cooldown=上限, active_t=激活剩余, duration=激活上限）
+	var norm_core_ready: Dictionary = _ui._menu_view._normalize_skill_state({"key": "cryo_pulse", "ready": true, "cd": 0.0, "cooldown": 28.0, "active": false, "active_t": 0.0, "duration": 4.0, "can_cast": true}, "cryo_pulse")
+	_eq(float(norm_core_ready.get("cooldown", -1.0)), 0.0, "v18: 核心契约就绪态 cd=0 映射为 cooldown=0")
+	_eq(float(norm_core_ready.get("cooldown_max", 0.0)), 28.0, "v18: 核心契约 cooldown=28 映射为 cooldown_max=28")
+	_eq(bool(norm_core_ready.get("can_cast", false)), true, "v18: 核心契约 can_cast=true")
+	var norm_core_active: Dictionary = _ui._menu_view._normalize_skill_state({"key": "overdrive", "ready": false, "cd": 30.0, "cooldown": 32.0, "active": true, "active_t": 3.0, "duration": 5.0, "can_cast": false}, "overdrive")
+	_eq(float(norm_core_active.get("cooldown", -1.0)), 30.0, "v18: 核心契约激活态 cd=30")
+	_eq(float(norm_core_active.get("cooldown_max", 0.0)), 32.0, "v18: 核心契约激活态 cooldown_max=32")
+	_eq(float(norm_core_active.get("duration_left", -1.0)), 3.0, "v18: 核心契约 active_t=3 映射为 duration_left=3")
+	_eq(float(norm_core_active.get("duration_max", 0.0)), 5.0, "v18: 核心契约 duration=5 映射为 duration_max=5")
+	# 冷却/激活期间 HUD 持续重绘
+	_mock.state = "fighting"
+	_mock.paused = false
+	_mock.skill_cooldowns["cryo_pulse"] = 10.0
+	_ui._hud_view._ui_dirty_sig = "x"
+	_eq(_ui._hud_view._ui_needs_redraw(0.0, "fighting"), true, "v18: 技能冷却期间 _ui_needs_redraw 返回 true")
+	_mock.skill_cooldowns.clear()
+	_mock.overdrive_timer = 0.0
+	_mock.cryo_timer = 0.0
+	_ui._shake_t = 0.0
+	_ui._shake_id = ""
+	_ui._toast_t = 0.0
+	await _wait_frames(2)
+
+	# 恢复初始态
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.wave = 0
+	_mock.gold = 150
+	_mock.towers.clear()
+	_mock.enemies.clear()
+	_mock.skill_cooldowns.clear()
+	_mock.overdrive_timer = 0.0
+	_mock.cryo_timer = 0.0
+	_ui.selected_tower = {}
+	_ui.selected_build_type = "neutrophil"
+	_ui.pause_menu_open = false
+	_ui.codex_open = false
+	_ui.fake_mouse = Vector2(-1, -1)
+	_ui._clear_feedback_state()
 	await _wait_frames(2)

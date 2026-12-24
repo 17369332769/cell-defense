@@ -10,6 +10,7 @@ const PathfindingScript := preload("res://scripts/core/pathfinding.gd")
 const CombatScript := preload("res://scripts/core/combat.gd")
 const WaveDirectorScript := preload("res://scripts/core/wave_director.gd")
 const SaveStoreScript := preload("res://scripts/core/save_store.gd")
+const SkillsScript := preload("res://scripts/core/skills.gd")
 
 signal sfx(sound_name: String)
 signal event(kind: String, data: Dictionary)
@@ -53,6 +54,9 @@ var wave_mutation: String = ""
 var wave_mutation_info: Dictionary = {}
 var elapsed_time: float = 0.0
 var combo: int = 0
+# v18：局内主动技能（Q 低温细胞因子 / E 免疫过载）
+var skill_cooldowns: Dictionary = {"cryo_pulse": 0.0, "overdrive": 0.0}
+var overdrive_timer: float = 0.0
 var stats: Dictionary = {
 	"kills": 0,
 	"gold_earned": 0,
@@ -97,6 +101,7 @@ var _path
 var _combat
 var _wave
 var _save
+var _skills
 
 
 func _init() -> void:
@@ -104,6 +109,7 @@ func _init() -> void:
 	_combat = CombatScript.new(self)
 	_wave = WaveDirectorScript.new(self)
 	_save = SaveStoreScript.new(self)
+	_skills = SkillsScript.new(self)
 	state = "menu"
 	paused = false
 	speed = 1.0
@@ -248,6 +254,13 @@ func _reset_runtime() -> void:
 	_wave_snap_kills = 0
 	_wave_snap_leaks = 0
 	_wave_snap_mutation = ""
+	# v18：重置主动技能冷却与过载计时
+	if skill_cooldowns == null or not (skill_cooldowns is Dictionary):
+		skill_cooldowns = {}
+	skill_cooldowns.clear()
+	for sk in Data.SKILL_ORDER:
+		skill_cooldowns[sk] = 0.0
+	overdrive_timer = 0.0
 	# v12：重置布局版本与光环缓存
 	layout_version += 1
 	_aura_dirty = true
@@ -322,6 +335,9 @@ func update(delta: float) -> void:
 
 	if state != "fighting":
 		return
+
+	# 主动技能计时（冷却 / 过载持续时间；仅 fighting 且未暂停时推进）
+	_skills.tick(dt)
 
 	# ① 刷怪
 	if not spawn_queue.is_empty():
@@ -713,6 +729,9 @@ func get_wave_preview(wave_index: int) -> Dictionary: return _wave.get_wave_prev
 func enemy_count_remaining() -> int: return _wave.enemy_count_remaining()
 func has_boss_alive() -> bool: return _wave.has_boss_alive()
 func get_primary_boss() -> Dictionary: return _wave.get_primary_boss()
+func can_cast_skill(key: String) -> bool: return _skills.can_cast_skill(key)
+func cast_skill(key: String) -> bool: return _skills.cast_skill(key)
+func skill_state(key: String) -> Dictionary: return _skills.skill_state(key)
 # 存档（scripts/core/save_store.gd）
 func _load_highscores() -> void: return _save._load_highscores()
 func _save_highscores() -> void: return _save._save_highscores()

@@ -39,6 +39,7 @@ class MockGame extends RefCounted:
 	var route_gold_bonus: float = 0.0
 	var wave_mutation: String = ""
 	var wave_mutation_info: Dictionary = {}
+	var overdrive_timer: float = 0.0
 	var _next_id: int = 1
 	var enemy_route_idx: Dictionary = {}
 
@@ -3100,14 +3101,70 @@ func _vp_frame() -> void:
 			r.on_event("shot", {"type": "neutrophil", "branch": "", "shape": "single", "from": Vector2(400, 300), "targets": [Vector2(600, 300)], "color": Color(0.6, 0.9, 1.0), "burst": 1})
 		9:
 			_check(r._add_layer_draws > 5, "vp zone+shot additive active > 5: " + str(r._add_layer_draws))
+			# 等长预览文案/配色契约
+			_check(r._format_preview_stats({"valid": true, "delta_length": 0.0, "delta_bonus": 0.0}) == "路线不变", "vp equal-length unchanged text preserved")
+			_check(r._format_preview_stats({"valid": true, "delta_length": 0.0, "delta_bonus": 0.0, "path_changed": true}) == "路线改道 · 等长", "vp equal-length reroute text")
+			_check(r._preview_stats_color({"valid": true, "delta_length": 0.0, "delta_bonus": 0.0}) == Color(0.55, 0.88, 0.98), "vp equal-length unchanged color preserved")
+			var pc_rr: Color = r._preview_stats_color({"valid": true, "delta_length": 0.0, "delta_bonus": 0.0, "path_changed": true})
+			_check(pc_rr.is_equal_approx(Color(0.45, 0.86, 1.0)), "vp equal-length reroute color " + str(pc_rr))
+			# skill_cast: cryo_pulse 低温脉冲
+			r._rings.clear()
+			r._floaters.clear()
+			_drain_shake(r)
+			var p_before_sk: int = r._particles.size()
+			r.on_event("skill_cast", {"key": "cryo_pulse"})
+			_check(is_equal_approx(r._shake_amp, 3.5) and is_equal_approx(r._shake_dur, 0.18), "vp cryo_pulse shake 3.5/0.18")
+			_check(is_equal_approx(r._pulse_t, 0.38) and r._pulse_col.is_equal_approx(Color(0.32, 0.88, 1.0)), "vp cryo_pulse border flash params")
+			_check(_has_floater_text(r, "低温脉冲 · 全场破盾减速"), "vp cryo_pulse floater")
+			var pulse_n_sk: int = 0
+			var pulse_ice_ok := false
+			for rg in r._rings:
+				if str(rg.get("kind", "")) == "pulse":
+					pulse_n_sk += 1
+					if float(rg.get("r1", 0.0)) >= 579.0:
+						var pc0: Color = rg.get("col", Color.BLACK)
+						if pc0.is_equal_approx(Color(0.35, 0.90, 1.0)):
+							pulse_ice_ok = true
+			_check(pulse_n_sk >= 2 and pulse_ice_ok, "vp cryo_pulse dual ice pulse rings to 580")
+			_check(r._particles.size() >= p_before_sk + 24, "vp cryo_pulse 24 ice shards: " + str(r._particles.size() - p_before_sk))
+			mock.gold = 0
 		10:
-			pass
+			# 金币不足：不绘制可升级小徽记（0 报错、0 额外 flush）
+			_check(r._tower_layer.upgrade_hints_drawn == 0, "vp no upgrade hint when gold insufficient: " + str(r._tower_layer.upgrade_hints_drawn))
+			_check(r._batch_flush_count <= 10, "vp gold-short flush bounded: " + str(r._batch_flush_count))
+			# skill_cast: overdrive 免疫过载
+			r._rings.clear()
+			r._floaters.clear()
+			_drain_shake(r)
+			r.on_event("skill_cast", {"key": "overdrive"})
+			_check(is_equal_approx(r._shake_amp, 3.0) and is_equal_approx(r._shake_dur, 0.16), "vp overdrive shake 3.0/0.16")
+			_check(is_equal_approx(r._pulse_t, 0.42) and r._pulse_col.is_equal_approx(Color(1.0, 0.78, 0.26)), "vp overdrive border flash params")
+			_check(_has_floater_text(r, "免疫过载 · 5秒全塔爆发"), "vp overdrive floater")
+			var pulse_gold_ok := false
+			for rg in r._rings:
+				if str(rg.get("kind", "")) == "pulse" and float(rg.get("r1", 0.0)) >= 579.0:
+					var pc1: Color = rg.get("col", Color.BLACK)
+					if pc1.is_equal_approx(Color(1.0, 0.80, 0.28)):
+						pulse_gold_ok = true
+			_check(pulse_gold_ok, "vp overdrive gold pulse ring to 580")
+			mock.overdrive_timer = 5.0
+			mock.gold = 99999
 		11:
-			pass
+			# 金币足够：可升级小徽记出现且不增加 flush；免疫过载暖金微边光/本体提亮渲染无错
+			_check(r._tower_layer.upgrade_hints_drawn > 0, "vp upgrade hints drawn when gold enough: " + str(r._tower_layer.upgrade_hints_drawn))
+			_check(r._batch_flush_count >= 1 and r._batch_flush_count <= 10, "vp upgrade hint adds no flush: " + str(r._batch_flush_count))
+			_check(r._tower_layer._tower_min_upgrade_cost({"type": "neutrophil", "level": 1, "branch": ""}) > 0, "vp min upgrade cost lv1 > 0")
+			_check(r._tower_layer._tower_min_upgrade_cost({"type": "neutrophil", "level": 2, "branch": "burst"}) > 0, "vp min upgrade cost lv2 > 0")
+			_check(r._tower_layer._tower_min_upgrade_cost({"type": "neutrophil", "level": 3, "branch": "burst"}) == -1, "vp min upgrade cost lv3 == -1")
+			# 等长改道自动补齐 path_changed：当前路线与假设拆塔后新路线比对（仅当等长时触发）
+			mock.overdrive_timer = 0.0
 		12:
-			pass
+			_check(r._batch_flush_count <= 10, "vp post-overdrive flush bounded: " + str(r._batch_flush_count))
+			r.on_event("restart", {})
+			for i in range(8):
+				r._process(0.05)
 		13:
-			pass
+			_check(r._fade_alpha() == 0.0, "vp fade drained after final restart")
 
 
 func _vp_checks() -> void:

@@ -6,8 +6,8 @@
     python3 tests/gen_audio.py
 
 输出：
-    项目根目录 audio/ 下的 37 个 wav：
-    35 个音效 + music.wav（常规 20 秒无缝循环背景音乐）+ music_boss.wav（v7 Boss 高压循环变体）。
+    项目根目录 audio/ 下的 39 个 wav：
+    37 个音效 + music.wav（常规 20 秒无缝循环背景音乐）+ music_boss.wav（v7 Boss 高压循环变体）。
     格式：22050 Hz / 16-bit PCM / 单声道。
 
 v4 响度统一：每个 wav 不再按固定峰值归一化，而是按 TARGET_RMS_DB 表统一 RMS（感知响度近似）：
@@ -204,6 +204,9 @@ TARGET_RMS_DB = {
     # v6 战斗反馈：连击里程碑提示音 / 杀伤T 处决重击（audio.gd 再给 execute +1.5 dB）
     "combo": -14.0,
     "execute": -13.0,
+    # v8 主动技能：低温细胞因子脉冲 / 免疫过载爆发（audio.gd 分别 +1.5 / +2.5 dB → -4.5 / -3.5 dB）
+    "skill_cryo": -13.5,
+    "skill_overdrive": -13.0,
     # 背景音乐单独定目标，保持与 v3 相同听感
     "music": -17.3,
     # v7 Boss 高压变体：与 music 同响度（交叉淡化时无电平跳变）
@@ -987,6 +990,63 @@ def make_music_boss():
     finish("music_boss", buf, fade_in=0.0, fade_out=0.0)
 
 
+# ── v8 新增音效（Q/E 主动技能：低温细胞因子脉冲 / 免疫过载爆发）────────
+
+def make_skill_cryo():
+    # Q 低温细胞因子脉冲（0.68s）：清脆透亮的冰晶扩散上扫 + 高频晶格泛音颤动 + 柔和低频脉冲底托
+    # 全程使用平滑包络与适中的高频幅度，避免刺耳爆音
+    dur = 0.68
+    buf = new_buf(dur)
+    # 冰晶扩散扫频：中频向高频展开（约 0.9k -> 3.5k），叠八度泛音与半频柔垫
+    sw = sweep(920.0, 3520.0, 0.40, 0.75)
+    add_tone(buf, 0.0, 0.40, sw, "sine", amp=0.42, attack=0.006, release=0.16, decay=4.5, vib_rate=9.0, vib_depth=0.006)
+    add_tone(buf, 0.0, 0.40, lambda t: sw(t) * 2.0, "sine", amp=0.15, attack=0.010, release=0.15, decay=6.0)
+    add_tone(buf, 0.0, 0.40, lambda t: sw(t) * 0.5, "triangle", amp=0.20, attack=0.012, release=0.14, decay=5.5, lp=0.45)
+    # 高频晶格泛音颤动：非谐泛音叠慢起调幅闪烁
+    add_tone(buf, 0.06, 0.58, 2637.0, "sine", amp=0.15, attack=0.08, release=0.20, decay=3.2, am_rate=22.0, am_depth=0.65)
+    add_tone(buf, 0.10, 0.54, 3520.0, "sine", amp=0.10, attack=0.10, release=0.20, decay=3.8, am_rate=27.0, am_depth=0.70)
+    add_tone(buf, 0.14, 0.48, 4186.0, "sine", amp=0.055, attack=0.12, release=0.18, decay=4.5, am_rate=17.0, am_depth=0.60)
+    add_tone(buf, 0.30, 0.34, 2093.0, "sine", amp=0.09, attack=0.04, release=0.18, decay=6.0)
+    # 轻柔玻璃颗粒点缀
+    for t0, f, a in [(0.16, 3136.0, 0.065), (0.27, 3951.0, 0.050), (0.40, 4699.0, 0.036)]:
+        add_tone(buf, t0, 0.12, f, "sine", amp=a, attack=0.002, release=0.05, decay=26.0)
+    # 柔和低频脉冲底托（两下轻脉冲）
+    add_tone(buf, 0.0, 0.30, sweep(120.0, 62.0, 0.30, 0.8), "sine", amp=0.34, attack=0.018, release=0.14, decay=6.0)
+    add_tone(buf, 0.22, 0.34, sweep(96.0, 52.0, 0.34, 0.8), "sine", amp=0.22, attack=0.030, release=0.16, decay=5.0)
+    # 极柔和冷气噪声铺层
+    add_noise(buf, 0.0, 0.50, amp=0.16, attack=0.06, release=0.22, decay=3.0, lp=0.55)
+    finish("skill_cryo", buf, fade_in=0.004, fade_out=0.05)
+
+
+def make_skill_overdrive():
+    # E 免疫过载爆发（0.66s）：0~0.26s 充能上扬蓄力 → 0.26s 暖亮大调和弦爆发 → 0.40s 节奏二次重音
+    dur = 0.66
+    buf = new_buf(dur)
+    t_hit = 0.26
+    # 充能上扬：频率与音量同步爬升（约 180 -> 1320Hz），暖色正弦 + 低通锯齿
+    charge = sweep(180.0, 1320.0, t_hit, 1.35)
+    add_tone(buf, 0.0, t_hit, charge, "sine", amp=0.36, attack=0.20, release=0.02, decay=0.0, vib_rate=14.0, vib_depth=0.014)
+    add_tone(buf, 0.0, t_hit, lambda t: charge(t) * 0.5, "saw", amp=0.20, attack=0.21, release=0.02, decay=0.0, lp=0.22)
+    add_tone(buf, 0.0, t_hit, lambda t: charge(t) * 2.0, "sine", amp=0.12, attack=0.22, release=0.02, decay=0.0)
+    add_noise(buf, 0.0, t_hit, amp=0.30, attack=0.18, release=0.02, decay=0.0,
+              lp=lambda t: 0.08 + 0.45 * (t / t_hit) ** 2)
+    # 和弦爆发（C 大调 C5-E5-G5-C6，暖色加八度泛音与三角柔垫）+ 两次节奏重音
+    for hit_t, hit_amp, hit_decay in [(t_hit, 1.0, 4.8), (t_hit + 0.14, 0.52, 6.5)]:
+        d = dur - hit_t
+        for f, a in [(523.25, 0.34), (659.25, 0.30), (783.99, 0.28), (1046.5, 0.24)]:
+            add_tone(buf, hit_t, d, f, "sine", amp=a * hit_amp, attack=0.004, release=0.13, decay=hit_decay)
+            add_tone(buf, hit_t, d, f * 2.0, "sine", amp=a * hit_amp * 0.28, attack=0.004, release=0.10, decay=hit_decay * 1.6)
+            add_tone(buf, hit_t, d, f, "triangle", amp=a * hit_amp * 0.20, attack=0.004, release=0.12, decay=hit_decay * 1.2, lp=0.50)
+        # 温暖低频收束
+        low_d = min(d, 0.26)
+        add_tone(buf, hit_t, low_d, sweep(150.0, 62.0, low_d, 0.8), "sine", amp=0.55 * hit_amp, attack=0.004, release=0.10, decay=9.0)
+        add_tone(buf, hit_t, min(d, 0.20), 130.81, "triangle", amp=0.24 * hit_amp, attack=0.004, release=0.08, decay=8.0, lp=0.30)
+        # 明亮闪光瞬态（短促柔和不刺耳）
+        add_tone(buf, hit_t, 0.10, 2093.0, "sine", amp=0.12 * hit_amp, attack=0.002, release=0.04, decay=20.0)
+        add_noise(buf, hit_t, 0.05, amp=0.22 * hit_amp, attack=0.001, release=0.025, decay=40.0, lp=0.75)
+    finish("skill_overdrive", buf, fade_in=0.003, fade_out=0.04)
+
+
 # ── 入口 ──────────────────────────────────────────────────
 
 MAKERS = [
@@ -1027,6 +1087,8 @@ MAKERS = [
     make_execute,
     make_music,
     make_music_boss,
+    make_skill_cryo,
+    make_skill_overdrive,
 ]
 
 

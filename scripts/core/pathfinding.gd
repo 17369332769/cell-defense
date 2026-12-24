@@ -247,6 +247,7 @@ func preview_route_stats(cell: Vector2i, remove: bool = false) -> Dictionary:
 		"bonus": 0.0,
 		"delta_length": 0.0,
 		"delta_bonus": 0.0,
+		"path_changed": false,
 	}
 	if not Data.cell_in_bounds(cell):
 		return zero
@@ -273,6 +274,9 @@ func preview_route_stats(cell: Vector2i, remove: bool = false) -> Dictionary:
 		return zero
 	var ratio: float = d / g.route_base if g.route_base > 0.0 else 1.0
 	var bonus: float = Data.route_gold_bonus_for_ratio(ratio)
+	# 等长但走向不同的改道也要能被提示：直接比对预览路线与当前真实路线
+	var new_route: Array = _trace_route_with(walls, flow)
+	var path_changed: bool = (new_route != g.route)
 	return {
 		"valid": true,
 		"length": d,
@@ -280,6 +284,7 @@ func preview_route_stats(cell: Vector2i, remove: bool = false) -> Dictionary:
 		"bonus": bonus,
 		"delta_length": d - g.route_length,
 		"delta_bonus": bonus - g.route_gold_bonus,
+		"path_changed": path_changed,
 	}
 
 

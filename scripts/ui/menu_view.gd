@@ -81,6 +81,95 @@ func toggle_pause_menu() -> void:
 		open_pause_menu()
 
 
+## v18：读取技能状态（兼容核心 game.skill_state 的 cd/cooldown/active_t/duration 与旧 MockGame 字段）
+func _normalize_skill_state(raw: Dictionary, key: String) -> Dictionary:
+	var def: Dictionary = Data.skill_def(key)
+	var cd: float = 0.0
+	var cd_max: float = float(def.get("cooldown", 1.0))
+	if raw.has("cd"):
+		cd = maxf(0.0, float(raw.get("cd", 0.0)))
+		cd_max = maxf(0.1, float(raw.get("cooldown", raw.get("cooldown_max", cd_max))))
+	else:
+		cd = maxf(0.0, float(raw.get("cooldown", raw.get("cooldown_left", 0.0))))
+		cd_max = maxf(0.1, float(raw.get("cooldown_max", cd_max)))
+	var dur_max: float = maxf(0.1, float(raw.get("duration_max", raw.get("duration", def.get("duration", 1.0)))))
+	var dur_left: float = maxf(0.0, float(raw.get("active_t", raw.get("duration_left", raw.get("active_left", raw.get("remaining_active", 0.0))))))
+	return {
+		"cooldown": cd, "cooldown_max": cd_max,
+		"active": bool(raw.get("active", dur_left > 0.0)),
+		"duration_left": dur_left, "duration_max": dur_max,
+		"can_cast": bool(raw.get("can_cast", raw.get("ready", false))),
+	}
+
+
+func _skill_state(key: String) -> Dictionary:
+	var def: Dictionary = Data.skill_def(key)
+	if u.game == null:
+		return {"cooldown": 0.0, "cooldown_max": float(def.get("cooldown", 1.0)), "active": false, "duration_left": 0.0, "duration_max": float(def.get("duration", 1.0)), "can_cast": false}
+	if u.game.has_method("skill_state"):
+		var raw = u.game.skill_state(key)
+		if raw is Dictionary:
+			var out: Dictionary = _normalize_skill_state(raw, key)
+			out["can_cast"] = bool(out["can_cast"]) and not bool(u.game.paused)
+			return out
+	# 回退：读取 skill_cooldowns / overdrive_timer（无 skill_state 的旧 mock）
+	var cd: float = 0.0
+	var cds = u.game.get("skill_cooldowns")
+	if cds is Dictionary:
+		cd = maxf(0.0, float((cds as Dictionary).get(key, 0.0)))
+	var dur_max: float = float(def.get("duration", 1.0))
+	var od_raw = u.game.get("overdrive_timer")
+	var od_left: float = maxf(0.0, float(od_raw)) if od_raw != null else 0.0
+	var active: bool = key == "overdrive" and od_left > 0.0
+	var dur_left: float = od_left if active else 0.0
+	var can: bool = false
+	if u.game.has_method("can_cast_skill"):
+		can = bool(u.game.can_cast_skill(key))
+	else:
+		can = str(u.game.state) == "fighting" and cd <= 0.0 and not bool(u.game.paused)
+	can = can and not bool(u.game.paused)
+	return {"cooldown": cd, "cooldown_max": float(def.get("cooldown", 1.0)), "active": active, "duration_left": dur_left, "duration_max": dur_max, "can_cast": can}
+
+
+## v18：释放主动技能（main 的 Q/E 与鼠标点击技能槽共用）——成功按下反馈；失败轻抖动 + error + 简短漂浮提示
+func trigger_skill(key: String) -> bool:
+	var idx: int = Data.SKILL_ORDER.find(key)
+	if idx < 0 or u.game == null:
+		return false
+	var btn_id: String = "skill_%d" % idx
+	var state: String = str(u.game.state)
+	if state == "fighting" and not bool(u.game.paused) and u.game.has_method("cast_skill") and bool(u.game.cast_skill(key)):
+		u._flash_press(btn_id)
+		return true
+	# 失败反馈：轻抖动 + error 音 + 上方简短漂浮提示
+	u._shake_id = btn_id
+	u._shake_t = u.SHAKE_DUR
+	u._sfx("error")
+	var st: Dictionary = _skill_state(key)
+	var tip: String = ""
+	if state != "ready" and state != "fighting":
+		tip = "战斗开始后可用"
+	elif bool(u.game.paused):
+		tip = "暂停中"
+	elif float(st.get("cooldown", 0.0)) > 0.0:
+		tip = "冷却中 %ds" % int(ceil(float(st.get("cooldown", 0.0))))
+	elif state == "ready":
+		tip = "战斗开始后可用"
+	elif key == "cryo_pulse" and u.game.has_method("enemy_count_remaining") and int(u.game.enemy_count_remaining()) <= 0:
+		tip = "场上暂无病原体"
+	else:
+		tip = "当前无法释放"
+	var rect: Rect2 = u.skill_rect(idx)
+	var anchor := Vector2(rect.position.x + rect.size.x * 0.5, rect.position.y - 6.0)
+	var half_w: float = (u._text_w(tip, 12) + 24.0) * 0.5
+	anchor.x = clampf(anchor.x, 8.0 + half_w, Data.VIEW_SIZE.x - 8.0 - half_w)
+	anchor.y = clampf(anchor.y, 30.0, Data.VIEW_SIZE.y - 12.0)
+	u._toast_text = tip
+	u._toast_t = u.TOAST_DUR
+	u._toast_pos = anchor
+	return false
+
+
 func cycle_speed() -> void:
 	if u.game == null:
 		return
@@ -281,6 +370,12 @@ func handle_click(pos: Vector2) -> bool:
 		u._flash_press("ready_banner_close")
 		return true
 
+	# 3c. v18 左下主动技能槽（战术暂停下可点但不释放、不耗冷却；菜单弹窗打开时已在上面拦截）
+	for i in range(Data.SKILL_ORDER.size()):
+		if u.skill_rect(i).has_point(pos):
+			trigger_skill(Data.SKILL_ORDER[i])
+			return true
+
 	# 4. 顶部栏：整条消费
 	if pos.y <= Data.FIELD_TOP:
 		if state == "ready" and u.call_wave_rect().has_point(pos):
@@ -338,6 +433,10 @@ func is_over_ui(pos: Vector2) -> bool:
 	# v16：预告细条仅 × 按钮算 UI 命中，正文穿透（不影响建塔预览/选塔）
 	if u._overlay_view.ready_banner_visible() and u.ready_banner_close_rect().has_point(pos):
 		return true
+	# v18：左下技能槽算 UI 命中
+	for i in range(Data.SKILL_ORDER.size()):
+		if u.skill_rect(i).has_point(pos):
+			return true
 	if pos.y <= Data.FIELD_TOP or pos.y >= Data.FIELD_BOTTOM:
 		return true
 	if not u.selected_tower.is_empty() and u.selected_panel_rect().has_point(pos):
@@ -594,6 +693,10 @@ func hover_at(pos: Vector2) -> String:
 	# v16：预告细条仅 × 按钮有悬停，正文区域返回空
 	if u._overlay_view.ready_banner_visible() and u.ready_banner_close_rect().has_point(pos):
 		return "ready_banner_close"
+	# v18：左下技能槽悬停
+	for i in range(Data.SKILL_ORDER.size()):
+		if u.skill_rect(i).has_point(pos):
+			return "skill_%d" % i
 	if pos.y <= Data.FIELD_TOP:
 		if state == "ready" and u.call_wave_rect().has_point(pos):
 			return "call_wave"
@@ -641,6 +744,7 @@ func _draw() -> void:
 	elif state == "ready" or state == "fighting":
 		u._hud_view._draw_hud(state)
 		u._hud_view._draw_build_bar()
+		u._hud_view._draw_skill_bar()
 		if u._combo_alpha > 0.0 and u._combo_display >= 3 and not u.game.paused:
 			u._hud_view._draw_combo_badge()
 		# v17：Boss 顶部大血条（仅战斗中、无警报、未开菜单/手册时显示；点击穿透）

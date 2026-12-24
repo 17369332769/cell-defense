@@ -201,6 +201,12 @@ func menu_button_rect() -> Rect2:
 	return Rect2(1104.0, 10.0, UI.ICON_BUTTON_SIZE, UI.ICON_BUTTON_SIZE)
 
 
+## v18：左下主动技能槽（Q 低温脉冲 / E 免疫过载；位于建造栏左上方 y=512..554，不遮建造栏/选塔面板/战术暂停胶囊）
+func skill_rect(index: int) -> Rect2:
+	var i: int = clampi(index, 0, maxi(0, Data.SKILL_ORDER.size() - 1))
+	return Rect2(12.0 + float(i) * 124.0, 512.0, 116.0, 42.0)
+
+
 ## v10：倍速按钮内「图标 + ×N」整体宽度（测试用；须严格小于 speed_rect().size.x - 6）
 func icon_button_extra_width(extra_label: String) -> float:
 	return ICON_BTN_EXTRA_ICON + ICON_BTN_EXTRA_GAP + _text_w(extra_label, ICON_BTN_EXTRA_FONT)
@@ -952,6 +958,9 @@ func close_pause_menu(resume_game: bool = false) -> void:
 
 func toggle_pause_menu() -> void:
 	_menu_view.toggle_pause_menu()
+
+func trigger_skill(key: String) -> bool:
+	return _menu_view.trigger_skill(key)
 
 func top_icon_tooltip_rect(btn_id: String) -> Rect2:
 	return _hud_view.top_icon_tooltip_rect(btn_id)

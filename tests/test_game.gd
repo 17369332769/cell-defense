@@ -12,12 +12,12 @@ const ALLOWED_SFX := [
 	"hit", "kill", "splash", "leak", "place", "upgrade", "sell",
 	"wave_start", "wave_clear", "won", "lost", "click", "error",
 	"boss", "shield_break", "split", "boss_skill", "mutation",
-	"combo", "execute", "select",
+	"combo", "execute", "select", "skill_cryo", "skill_overdrive",
 ]
 const ALLOWED_EVENTS := [
 	"restart", "wave_start", "early_bonus", "boss_spawn", "shot", "splash",
 	"hit", "kill", "leak", "place", "upgrade", "sell", "wave_clear", "won", "lost",
-	"shield_break", "split", "boss_skill", "combo_milestone", "target_mode",
+	"shield_break", "split", "boss_skill", "combo_milestone", "target_mode", "skill_cast",
 ]
 const EVENT_REQUIRED_KEYS := {
 	"restart": [],
@@ -40,6 +40,7 @@ const EVENT_REQUIRED_KEYS := {
 	"boss_skill": ["skill", "pos"],
 	"combo_milestone": ["combo", "mult", "pos"],
 	"target_mode": ["pos", "mode"],
+	"skill_cast": ["key", "name", "color", "accent", "hits", "duration"],
 }
 const ENEMY_KEYS := [
 	"id", "kind", "pos", "hp", "max_hp", "speed", "radius", "cell", "target_cell",
@@ -89,6 +90,7 @@ func _initialize() -> void:
 	_test_22_v12_perf_and_layout()
 	_test_23_v14b_boss_variants()
 	_test_24_v15b_fresh_towers_and_boss_bar()
+	_test_25_v18_skills_and_path_changed()
 	_test_09_allowlists_payloads()
 	_test_10_perf_smoke()
 	_remove_file(_tmp_score_default)
@@ -3484,6 +3486,172 @@ func _test_24c_primary_boss() -> void:
 	check(pr.color == Data.ENEMIES["boss"].color and pr.accent == Data.ENEMIES["boss"].accent, "[v15b/bossbar] 无变体回退默认 color/accent")
 
 
+# ── 25. v18：局内主动技能（低温细胞因子 / 免疫过载）+ 等长改道 path_changed ──
+func _test_25_v18_skills_and_path_changed() -> void:
+	_test_25a_skill_initial_and_cryo()
+	_test_25b_overdrive()
+	_test_25c_path_changed()
+
+
+func _test_25a_skill_initial_and_cryo() -> void:
+	_clear_logs()
+	var g0 = _new_game(0, true)
+	check(approx(float(g0.skill_cooldowns.get("cryo_pulse", -1.0)), 0.0) and approx(float(g0.skill_cooldowns.get("overdrive", -1.0)), 0.0) and approx(g0.overdrive_timer, 0.0), "[v18/skill] 初始 skill_cooldowns 全 0 / overdrive_timer=0")
+	check(g0.can_cast_skill("cryo_pulse") == false and g0.cast_skill("cryo_pulse") == false, "[v18/skill] ready 状态不可放低温")
+	check(g0.can_cast_skill("overdrive") == false and g0.can_cast_skill("nope") == false and g0.cast_skill("nope") == false, "[v18/skill] ready/未知 key 不可放")
+	_make_enemy(g0, "virus", Vector2i(5, 5), {"hp": 100.0})
+	check(g0.can_cast_skill("cryo_pulse") == false, "[v18/skill] ready 即使有怪也不可放")
+	g0.skill_cooldowns["cryo_pulse"] = 10.0
+	g0.update(1.0)
+	check(approx(float(g0.skill_cooldowns["cryo_pulse"]), 10.0) and g0.state == "ready", "[v18/skill] ready 状态 update 不推进冷却（仍 10.0）")
+
+	# 战斗中有怪才可放低温；暂停中不可放且冷却不推进
+	var g = _new_game(0, true)
+	_start_clean_wave(g)
+	check(g.state == "fighting" and g.can_cast_skill("cryo_pulse") == false and g.cast_skill("cryo_pulse") == false, "[v18/cryo] fighting 无怪不可放")
+	check(g.can_cast_skill("overdrive") == false, "[v18/skill] fighting 无塔不可放过载")
+	var e_sh = _make_enemy(g, "virus", Vector2i(6, 5), {"hp": 200.0, "max_hp": 200.0, "shield": 200.0, "remaining": 10.0})
+	var e_hp = _make_enemy(g, "virus", Vector2i(7, 5), {"hp": 200.0, "max_hp": 200.0, "remaining": 12.0})
+	var e_brk = _make_enemy(g, "virus", Vector2i(8, 5), {"hp": 100.0, "max_hp": 100.0, "shield": 0.01, "remaining": 14.0})
+	var e_weak = _make_enemy(g, "virus", Vector2i(9, 5), {"hp": 100.0, "max_hp": 100.0, "remaining": 16.0})
+	var e_strong = _make_enemy(g, "virus", Vector2i(10, 5), {"hp": 100.0, "max_hp": 100.0, "remaining": 18.0})
+	e_weak.slow_timer = 0.5
+	e_weak.slow_factor = 0.20
+	e_strong.slow_timer = 1.0
+	e_strong.slow_factor = 0.60
+	var e_boss = _make_enemy(g, "boss", Vector2i(11, 5), {"hp": 950.0, "max_hp": 950.0, "shield": 0.0, "remaining": 20.0})
+	g.paused = true
+	check(g.can_cast_skill("cryo_pulse") == false and g.cast_skill("cryo_pulse") == false and approx(float(g.skill_cooldowns["cryo_pulse"]), 0.0), "[v18/cryo] 暂停中不可放且不进冷却")
+	g.update(1.0)
+	check(approx(float(g.skill_cooldowns["cryo_pulse"]), 0.0), "[v18/skill] 暂停 update 不推进冷却")
+	g.paused = false
+	check(g.can_cast_skill("cryo_pulse") == true, "[v18/cryo] fighting 有怪且未暂停可放")
+
+	_clear_logs()
+	check(g.cast_skill("cryo_pulse") == true, "[v18/cryo] 释放低温细胞因子成功")
+	check(approx(float(g.skill_cooldowns["cryo_pulse"]), 28.0), "[v18/cryo] 进入 28s 冷却", "cd=%f" % float(g.skill_cooldowns["cryo_pulse"]))
+	# 削盾 50% + 冻伤 18：e_sh 200 盾削到 100 再被 18 冻伤吸收 → 82；e_hp 无盾 200→182
+	check(approx(e_sh.shield, 82.0, 0.001) and approx(e_sh.hp, 200.0) and approx(e_sh.shield_max, 200.0), "[v18/cryo] 护盾削 50%：200→100，再吸收 18 冻伤 → 盾 82 / 血 200", "sh=%f hp=%f" % [e_sh.shield, e_sh.hp])
+	check(approx(e_hp.hp, 182.0) and approx(e_hp.shield, 0.0), "[v18/cryo] 无盾敌人吃冻伤 18：hp 200→182", "hp=%f" % e_hp.hp)
+	check(approx(e_brk.shield, 0.0) and approx(e_brk.hp, 82.0), "[v18/cryo] 残盾 0.01 削后 <=0.01 → 清盾并继续吃冻伤：hp 100→82", "sh=%f hp=%f" % [e_brk.shield, e_brk.hp])
+	var sb_evs: Array = _events_of("shield_break")
+	check(sb_evs.size() == 1 and sb_evs[0].pos == e_brk.pos, "[v18/cryo] 破盾发 shield_break 事件（仅残盾敌人 1 次）", str(sb_evs))
+	# 强减速 4s / factor 0.45；已有更强/更弱减速的合并
+	check(approx(e_hp.slow_timer, 4.0) and approx(e_hp.slow_factor, 0.45), "[v18/cryo] 强减速：slow_timer=4.0 / slow_factor=0.45", "t=%f f=%f" % [e_hp.slow_timer, e_hp.slow_factor])
+	check(approx(e_weak.slow_timer, 4.0) and approx(e_weak.slow_factor, 0.45), "[v18/cryo] 已有较弱减速(0.20/0.5s) → 提升为 0.45 / 4.0s", "t=%f f=%f" % [e_weak.slow_timer, e_weak.slow_factor])
+	check(approx(e_strong.slow_timer, 4.0) and approx(e_strong.slow_factor, 0.60), "[v18/cryo] 已有更强减速(0.60/1.0s) → 保留更强 0.60 / 延时 4.0s", "t=%f f=%f" % [e_strong.slow_timer, e_strong.slow_factor])
+	check(approx(e_boss.slow_factor, 0.225) and approx(e_boss.slow_timer, 4.0) and approx(e_boss.hp, 932.0), "[v18/cryo] Boss 减速效果减半 0.225 / 4.0s，冻伤 18 → hp 932", "f=%f t=%f hp=%f" % [e_boss.slow_factor, e_boss.slow_timer, e_boss.hp])
+	# 静默冻伤：无 hit 事件/音效；发 skill_cryo 音效与 skill_cast 事件
+	check(_count_events("hit") == 0 and _count_sfx("hit") == 0, "[v18/cryo] 冻伤静默：不产生 hit 事件/音效")
+	check(_has_sfx("skill_cryo"), "[v18/cryo] 发 skill_cryo 音效")
+	var cevs: Array = _events_of("skill_cast")
+	check(cevs.size() == 1 and str(cevs[0].key) == "cryo_pulse" and str(cevs[0].name) == "低温细胞因子" and int(cevs[0].hits) == 6 and approx(float(cevs[0].duration), 4.0) and cevs[0].color == Data.SKILLS["cryo_pulse"].color and cevs[0].accent == Data.SKILLS["cryo_pulse"].accent, "[v18/cryo] skill_cast 事件 payload（cryo_pulse/低温细胞因子/hits=6/duration=4/color/accent）", str(cevs))
+	check(g.can_cast_skill("cryo_pulse") == false and g.cast_skill("cryo_pulse") == false, "[v18/cryo] 冷却中不可重复释放")
+	var st: Dictionary = g.skill_state("cryo_pulse")
+	check(str(st.key) == "cryo_pulse" and st.ready == false and approx(float(st.cd), 28.0) and approx(float(st.cooldown), 28.0) and st.active == false and approx(float(st.active_t), 0.0) and approx(float(st.duration), 4.0) and st.can_cast == false, "[v18/skill] cryo skill_state：cd=28/cooldown=28/ready=false/active=false/can_cast=false", str(st))
+	# 冷却只在 fighting 且未暂停时推进
+	_clear_logs()
+	g.update(0.5)
+	check(approx(float(g.skill_cooldowns["cryo_pulse"]), 27.5), "[v18/skill] fighting update(0.5) 推进冷却到 27.5", "cd=%f" % float(g.skill_cooldowns["cryo_pulse"]))
+	g.paused = true
+	g.update(1.0)
+	check(approx(float(g.skill_cooldowns["cryo_pulse"]), 27.5), "[v18/skill] 暂停 update 不推进冷却")
+	g.paused = false
+	g.update(27.5)
+	check(approx(float(g.skill_cooldowns["cryo_pulse"]), 0.0) and g.skill_state("cryo_pulse").ready == true and g.can_cast_skill("cryo_pulse") == true, "[v18/skill] 冷却走完恢复 ready 且可再次释放", "cd=%f" % float(g.skill_cooldowns["cryo_pulse"]))
+
+
+func _test_25b_overdrive() -> void:
+	_clear_logs()
+	var g = _new_game(0, true)
+	g.gold = 10000
+	check(g.try_place_tower(Data.cell_center(Vector2i(5, 4)), "neutrophil"), "[v18/overdrive] 放白细胞")
+	var t: Dictionary = g.towers[0]
+	check(g.can_cast_skill("overdrive") == false and g.cast_skill("overdrive") == false, "[v18/overdrive] ready 不可放")
+	_start_clean_wave(g)
+	_make_enemy(g, "virus", Vector2i(23, 10), {"hp": 99999.0, "max_hp": 99999.0, "speed": 0.0, "remaining": 100.0})
+	var e0: Dictionary = g.tower_effective_stats(t)
+	check(approx(float(e0.damage), 11.0, 0.001) and approx(float(e0.cooldown), 0.42, 0.001) and e0.buffed == false, "[v18/overdrive] 激活前原始数值 11 / 0.42")
+	check(g.can_cast_skill("overdrive") == true, "[v18/overdrive] fighting 有塔可放")
+	_clear_logs()
+	check(g.cast_skill("overdrive") == true, "[v18/overdrive] 释放免疫过载成功")
+	check(approx(g.overdrive_timer, 5.0) and approx(float(g.skill_cooldowns["overdrive"]), 32.0), "[v18/overdrive] 持续 5s / 进入 32s 冷却")
+	check(g.can_cast_skill("overdrive") == false and g.cast_skill("overdrive") == false, "[v18/overdrive] 激活期间不可重复释放")
+	var exp_dmg: float = 11.0 * 1.20
+	var exp_cd: float = 0.42 / 1.45
+	var e1: Dictionary = g.tower_effective_stats(t)
+	check(approx(float(e1.damage), exp_dmg, 0.001) and approx(float(e1.cooldown), exp_cd, 0.001), "[v18/overdrive] 激活期间 damage×1.20=13.2 / cooldown÷1.45≈0.2897", str(e1))
+	var ec: Dictionary = g.tower_effective_stats_cached(t)
+	check(approx(float(ec.damage), exp_dmg, 0.001) and approx(float(ec.cooldown), exp_cd, 0.001), "[v18/overdrive] tower_effective_stats_cached 同样应用加成", str(ec))
+	var cevs: Array = _events_of("skill_cast")
+	check(cevs.size() == 1 and str(cevs[0].key) == "overdrive" and str(cevs[0].name) == "免疫系统过载" and int(cevs[0].hits) == 1 and approx(float(cevs[0].duration), 5.0) and cevs[0].color == Data.SKILLS["overdrive"].color and cevs[0].accent == Data.SKILLS["overdrive"].accent, "[v18/overdrive] skill_cast 事件 payload（overdrive/免疫系统过载/hits=1/duration=5/color/accent）", str(cevs))
+	check(_has_sfx("skill_overdrive") and not _has_sfx("skill_cryo"), "[v18/overdrive] 发 skill_overdrive 音效")
+	var st: Dictionary = g.skill_state("overdrive")
+	check(str(st.key) == "overdrive" and st.ready == false and approx(float(st.cd), 32.0) and approx(float(st.cooldown), 32.0) and st.active == true and approx(float(st.active_t), 5.0) and approx(float(st.duration), 5.0) and st.can_cast == false, "[v18/overdrive] skill_state：active=true/active_t=5/cd=32/cooldown=32", str(st))
+	# 2s 后仍激活
+	g.update(2.0)
+	check(approx(g.overdrive_timer, 3.0) and approx(float(g.skill_cooldowns["overdrive"]), 30.0), "[v18/overdrive] 2s 后剩余 3s / 冷却剩 30s", "timer=%f cd=%f" % [g.overdrive_timer, g.skill_cooldowns["overdrive"]])
+	check(approx(float(g.tower_effective_stats(t).damage), exp_dmg, 0.001), "[v18/overdrive] 激活中伤害保持 13.2")
+	var st_mid: Dictionary = g.skill_state("overdrive")
+	check(st_mid.active == true and approx(float(st_mid.active_t), 3.0) and approx(float(st_mid.cd), 30.0) and approx(float(st_mid.cooldown), 32.0), "[v18/overdrive] 激活中 skill_state active_t=3 / cd=30 / cooldown=32")
+	# 暂停不推进
+	g.paused = true
+	g.update(1.0)
+	check(approx(g.overdrive_timer, 3.0) and approx(float(g.skill_cooldowns["overdrive"]), 30.0), "[v18/overdrive] 暂停不推进过载/冷却")
+	g.paused = false
+	# 3s 后到期自动恢复原值
+	g.update(3.0)
+	check(approx(g.overdrive_timer, 0.0) and approx(float(g.skill_cooldowns["overdrive"]), 27.0), "[v18/overdrive] 5s 到期：overdrive_timer 归零 / 冷却剩 27s", "timer=%f cd=%f" % [g.overdrive_timer, g.skill_cooldowns["overdrive"]])
+	var e2: Dictionary = g.tower_effective_stats(t)
+	check(approx(float(e2.damage), 11.0, 0.001) and approx(float(e2.cooldown), 0.42, 0.001), "[v18/overdrive] 到期后自动恢复原始 11 / 0.42", str(e2))
+	var st_end: Dictionary = g.skill_state("overdrive")
+	check(st_end.active == false and approx(float(st_end.active_t), 0.0) and st_end.ready == false and st_end.can_cast == false, "[v18/overdrive] 到期后 active=false/active_t=0，冷却中不可放")
+	# 重开清零
+	g.restart()
+	check(approx(float(g.skill_cooldowns.get("cryo_pulse", -1.0)), 0.0) and approx(float(g.skill_cooldowns.get("overdrive", -1.0)), 0.0) and approx(g.overdrive_timer, 0.0), "[v18/overdrive] restart 清零技能冷却与过载计时")
+	check(g.skill_state("overdrive").ready == true and g.skill_state("cryo_pulse").ready == true, "[v18/skill] restart 后 skill_state ready=true")
+	# 直接改写 overdrive_timer 也能自动失效缓存（健壮性）
+	var gd = _new_game(0, true)
+	gd.gold = 10000
+	gd.try_place_tower(Data.cell_center(Vector2i(5, 4)), "neutrophil")
+	var td: Dictionary = gd.towers[0]
+	var bd: Dictionary = gd.tower_effective_stats(td)
+	check(approx(float(bd.damage), 11.0), "[v18/overdrive] 直接改写前基准 11")
+	gd.overdrive_timer = 1.0
+	var ed: Dictionary = gd.tower_effective_stats(td)
+	check(approx(float(ed.damage), 13.2, 0.001) and approx(float(ed.cooldown), 0.42 / 1.45, 0.001), "[v18/overdrive] 直接设置 overdrive_timer=1.0 也自动刷新缓存（×1.20 / ÷1.45）", str(ed))
+
+
+func _test_25c_path_changed() -> void:
+	_clear_logs()
+	# Map 1（血管迷宫）等长改道：放 (1,1) 路线长度不变但路径不同
+	var g = _new_game(1, true)
+	g.gold = 1000
+	var old_route: Array = g.route.duplicate()
+	var old_len: float = g.route_length
+	var p: Dictionary = g.preview_route_stats(Vector2i(1, 1), false)
+	check(p.valid and absf(float(p.delta_length)) < 0.05 and p.get("path_changed", false) == true, "[v18/path] 等长改道：|delta_length|<0.05 且 path_changed=true", str(p))
+	var pv: Array = g.preview_route_path(Vector2i(1, 1), false)
+	check(pv != old_route and pv.size() == old_route.size(), "[v18/path] 预览路径与旧路线不同但长度一致", "size=%d/%d" % [pv.size(), old_route.size()])
+	check(g.try_place_tower(Data.cell_center(Vector2i(1, 1)), "neutrophil"), "[v18/path] 等长改道格可放塔")
+	check(g.route == pv and g.route != old_route and absf(g.route_length - old_len) < 0.05, "[v18/path] 实放后 route == 预览路线且长度基本不变", "len=%f/%f" % [g.route_length, old_len])
+
+	# Map 0（培养皿）：无关空位不改道；路线上的位置真正变长
+	var g0 = _new_game(0, true)
+	g0.gold = 1000
+	var q: Dictionary = g0.preview_route_stats(Vector2i(5, 4), false)
+	check(q.valid and approx(float(q.delta_length), 0.0) and q.get("path_changed", true) == false, "[v18/path] 无关空位 (5,4)：delta_length=0 且 path_changed=false", str(q))
+	check(g0.try_place_tower(Data.cell_center(Vector2i(5, 4)), "neutrophil"), "[v18/path] 无关空位放塔")
+	var qr: Dictionary = g0.preview_route_stats(Vector2i(5, 4), true)
+	check(qr.valid and qr.get("path_changed", true) == false and approx(float(qr.delta_length), 0.0), "[v18/path] 拆无关塔预览 path_changed=false / delta=0", str(qr))
+	var pon: Dictionary = g0.preview_route_stats(Vector2i(5, 5), false)
+	check(pon.valid and float(pon.delta_length) > 0.05 and pon.get("path_changed", false) == true, "[v18/path] 路线上的 (5,5)：delta_length>0 且 path_changed=true", str(pon))
+	var pinv: Dictionary = g0.preview_route_stats(Vector2i(-1, 0), false)
+	check(not pinv.valid and pinv.has("path_changed") and pinv.path_changed == false, "[v18/path] 无效格返回 zero 也带 path_changed=false")
+	var pdead: Dictionary = g0.preview_route_stats(Vector2i(5, 6), true)  # 拆无塔格 invalid
+	check(not pdead.valid and pdead.get("path_changed", true) == false, "[v18/path] 拆无塔格 invalid 返回 path_changed=false")
+
+
 # ── 9. 白名单 / payload / 覆盖度 ────────────────────────
 func _test_09_allowlists_payloads() -> void:
 	_clear_logs()
@@ -3509,12 +3677,12 @@ func _test_09_allowlists_payloads() -> void:
 	for s in ALLOWED_SFX:
 		if not _all_sfx_seen.has(s):
 			missing_sfx.append(s)
-	check(missing_sfx.is_empty(), "32 个允许音效全部被触发过", "missing=%s" % str(missing_sfx))
+	check(missing_sfx.is_empty(), "34 个允许音效全部被触发过", "missing=%s" % str(missing_sfx))
 	var missing_ev: Array = []
 	for k in ALLOWED_EVENTS:
 		if not _all_events_seen.has(k):
 			missing_ev.append(k)
-	check(missing_ev.is_empty(), "20 个允许事件全部被触发过", "missing=%s" % str(missing_ev))
+	check(missing_ev.is_empty(), "21 个允许事件全部被触发过", "missing=%s" % str(missing_ev))
 
 	# 抽检部分关键事件 payload 内容
 	var shot_ok := true

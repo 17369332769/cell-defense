@@ -1,7 +1,7 @@
 extends SceneTree
 ## 细胞阵地 —— 音频模块无头测试。
 ## 运行：godot --headless --path "/Users/czy/Desktop/细胞阵地" --script res://tests/test_audio.gd
-## 覆盖：37 个 wav 存在且有效、35 个音效全部加载并播放（含 v4 mutation、v5 四个 UI 音效、v6 combo/execute）、
+## 覆盖：39 个 wav 存在且有效、37 个音效全部加载并播放（含 v4 mutation、v5 四个 UI 音效、v6 combo/execute、v8 主动技能）、
 ##       未知名字安全忽略、静音切换、音乐自动循环播放、同名音效节流、播放器池、
 ##       v4 新增：响度目标命中（RMS 区间 + 同类差异 <= 1 dB）、hit vs kill 等听感区分、
 ##       hit 确定性音高轮换、Boss 出场/击杀音乐 ducking（下降/保持/恢复/静音冻结/重播保持音量）、
@@ -11,8 +11,9 @@ extends SceneTree
 ##       分级 ducking（boss/boss_kill 强压低 -7 dB/1.4s；wave_start/wave_clear/won/lost 轻压低 -3.5 dB/0.55s；
 ##       轻压低不拉浅更深压低、不缩短其保持时间；轻->强可升级）、
 ##       v7 新增：music_boss.wav 存在/时长/接缝/响度/循环与双轨同步；分轨音量钳制与 dB 换算（含 muted/ducking 正交）、
-##       JSON 持久化往返与损坏回退、Boss 高压交叉淡化 0->1->0 与缺失流回退。
-## 注：v2 的 25 + v3 的 3 + v4 的 1 + v5 的 4 + v6 的 2 = 35 个音效，加 music.wav、music_boss.wav 共 37 个 wav。
+##       JSON 持久化往返与损坏回退、Boss 高压交叉淡化 0->1->0 与缺失流回退、
+##       v8 新增：skill_cryo（Q）/ skill_overdrive（E）可加载、播放、节流、音量 trim 与轻压低 BGM、冷暖听感区分。
+## 注：v2 的 25 + v3 的 3 + v4 的 1 + v5 的 4 + v6 的 2 + v8 的 2 = 37 个音效，加 music.wav、music_boss.wav 共 39 个 wav。
 
 const AudioScript := preload("res://scripts/audio.gd")
 const DataScript := preload("res://scripts/data.gd")
@@ -28,6 +29,7 @@ const SFX_NAMES: Array[String] = [
 	"mutation",
 	"hover", "select", "panel_open", "panel_close",
 	"combo", "execute",
+	"skill_cryo", "skill_overdrive",
 ]
 const ALL_FILES: Array[String] = [
 	"shoot_neutrophil", "shoot_macrophage", "shoot_plasma", "shoot_killer",
@@ -39,6 +41,7 @@ const ALL_FILES: Array[String] = [
 	"mutation",
 	"hover", "select", "panel_open", "panel_close",
 	"combo", "execute",
+	"skill_cryo", "skill_overdrive",
 	"music",
 	"music_boss",
 ]
@@ -79,6 +82,8 @@ const DUR_RANGES := {
 	"panel_close": [0.14, 0.22],
 	"combo": [0.25, 0.31],
 	"execute": [0.31, 0.37],
+	"skill_cryo": [0.55, 0.75],
+	"skill_overdrive": [0.55, 0.75],
 	"music": [16.0, 24.0],
 	"music_boss": [16.0, 24.0],
 }
@@ -120,6 +125,8 @@ const TARGET_RMS_DB := {
 	"panel_close": -16.0,
 	"combo": -14.0,
 	"execute": -13.0,
+	"skill_cryo": -13.5,
+	"skill_overdrive": -13.0,
 	"music": -17.3,
 	"music_boss": -17.3,
 }
@@ -135,9 +142,10 @@ const UI_GROUP := ["place", "upgrade", "sell", "error", "select"]
 const PANEL_GROUP := ["panel_open", "panel_close"]
 const V5_UI_NAMES := ["hover", "select", "panel_open", "panel_close"]
 const V6_NAMES := ["combo", "execute"]
+const V8_NAMES := ["skill_cryo", "skill_overdrive"]
 const WAVE_GROUP := ["wave_start", "wave_clear", "leak", "won", "lost", "mutation"]
 const BOSS_GROUP := ["boss", "boss_kill", "boss_skill"]
-const LIGHT_DUCK_TRIGGER_NAMES := ["wave_start", "wave_clear", "won", "lost"]
+const LIGHT_DUCK_TRIGGER_NAMES := ["wave_start", "wave_clear", "won", "lost", "skill_cryo", "skill_overdrive"]
 
 var _passed := 0
 var _failed := 0
@@ -293,8 +301,8 @@ func _run() -> void:
 		if not exists or size <= 44:
 			files_ok = false
 			print("  缺失或为空: audio/%s.wav (size=%d)" % [f, size])
-	_check(ALL_FILES.size() == 37, "素材清单共 37 个 wav（35 音效 + music + music_boss）")
-	_check(files_ok, "audio/ 下 37 个 wav 文件全部存在且非空")
+	_check(ALL_FILES.size() == 39, "素材清单共 39 个 wav（37 音效 + music + music_boss）")
+	_check(files_ok, "audio/ 下 39 个 wav 文件全部存在且非空")
 	_check(FileAccess.file_exists(ProjectSettings.globalize_path("res://audio/mutation.wav")), "v4 新增的 mutation.wav 存在")
 	var v5_files_ok := true
 	for n in V5_UI_NAMES:
@@ -308,6 +316,12 @@ func _run() -> void:
 			v6_files_ok = false
 			print("  v6 缺失: audio/%s.wav" % n)
 	_check(v6_files_ok, "v6 新增的 combo.wav / execute.wav 存在")
+	var v8_files_ok := true
+	for n in V8_NAMES:
+		if not FileAccess.file_exists(ProjectSettings.globalize_path("res://audio/" + n + ".wav")):
+			v8_files_ok = false
+			print("  v8 缺失: audio/%s.wav" % n)
+	_check(v8_files_ok, "v8 新增的 skill_cryo.wav / skill_overdrive.wav 存在")
 
 	# ── 2. 实例化 audio.gd 并检查预加载 ────────────────
 	var audio = AudioScript.new()
@@ -322,9 +336,9 @@ func _run() -> void:
 	for n in V5_UI_NAMES:
 		if not audio.SFX_NAMES.has(n):
 			v5_names_ok = false
-	_check(audio.SFX_NAMES.size() == 35 and audio.SFX_NAMES.has("mutation"), "SFX_NAMES 共 35 个且包含 mutation")
+	_check(audio.SFX_NAMES.size() == 37 and audio.SFX_NAMES.has("mutation"), "SFX_NAMES 共 37 个且包含 mutation")
 	_check(v5_names_ok, "SFX_NAMES 包含 v5 的 hover/select/panel_open/panel_close")
-	_check(audio._streams.size() == 35, "预加载了 35 个音效流（实际 %d）" % audio._streams.size())
+	_check(audio._streams.size() == 37, "预加载了 37 个音效流（实际 %d）" % audio._streams.size())
 	_check(audio._streams.has("mutation"), "mutation 音效流已加载")
 	var v5_streams_ok := true
 	for n in V5_UI_NAMES:
@@ -340,6 +354,15 @@ func _run() -> void:
 			v6_streams_ok = false
 	_check(v6_names_ok, "SFX_NAMES 包含 v6 的 combo/execute")
 	_check(v6_streams_ok, "v6 combo/execute 音效流全部加载成功")
+	var v8_names_ok := true
+	var v8_streams_ok := true
+	for n in V8_NAMES:
+		if not audio.SFX_NAMES.has(n):
+			v8_names_ok = false
+		if not audio._streams.has(n) or audio._streams[n] == null or audio._streams[n].data.size() == 0:
+			v8_streams_ok = false
+	_check(v8_names_ok, "SFX_NAMES 包含 v8 主动技能 skill_cryo / skill_overdrive")
+	_check(v8_streams_ok, "v8 skill_cryo / skill_overdrive 音效流全部加载成功")
 
 	var all_loaded := true
 	var all_dur_ok := true
@@ -359,8 +382,8 @@ func _run() -> void:
 		if st.get_length() < r[0] - 0.002 or st.get_length() > r[1] + 0.002:
 			all_dur_ok = false
 			print("  时长越界: %s = %.3fs，期望 %.2f-%.2f" % [n, st.get_length(), r[0], r[1]])
-	_check(all_loaded, "全部 35 个音效流加载成功且有效（22050Hz 单声道 16bit PCM）")
-	_check(all_dur_ok, "全部 35 个音效时长在需求区间内")
+	_check(all_loaded, "全部 37 个音效流加载成功且有效（22050Hz 单声道 16bit PCM）")
+	_check(all_dur_ok, "全部 37 个音效时长在需求区间内")
 
 	# ── 3. 音乐流与播放器 ──────────────────────────────
 	_check(audio._music_stream != null, "music.wav 加载成功")
@@ -416,7 +439,7 @@ func _run() -> void:
 		if float(s["peak"]) > 0.96 or float(s["peak"]) < 0.05:
 			peak_ok = false
 			print("  峰值异常: %s = %.3f" % [n, s["peak"]])
-	_check(rms_target_ok, "全部 35 个音效 wav RMS 命中各自目标（±%.1f dB），含 mutation、v5 UI 与 v6 combo/execute" % RMS_TOL_DB)
+	_check(rms_target_ok, "全部 37 个音效 wav RMS 命中各自目标（±%.1f dB），含 mutation、v5 UI、v6 combo/execute 与 v8 主动技能" % RMS_TOL_DB)
 	_check(peak_ok, "全部音效峰值在 0.05 ~ 0.96 之间（无削波、无静音）")
 
 	var tower_spread: float = _group_spread_db(stats, TOWER_SHOTS)
@@ -442,13 +465,13 @@ func _run() -> void:
 	_check(click_minus_kill >= 4.0 and click_minus_kill <= 6.0, "click 比 kill 轻 %.1f dB（4~6 dB，已从 -24.7 抬升）" % click_minus_kill)
 
 	# Boss 家族有效电平（wav RMS + BASE + TRIM）明显高于普通音效
-	# execute 是独立的重击档（仅低于 Boss 约 1 dB），不计入普通音效比较
+	# execute 与 v8 主动技能属于独立的重击/技能档（与 Boss 同级或略低），不计入普通音效比较
 	var boss_min_eff := 1e9
 	for n in BOSS_GROUP:
 		boss_min_eff = min(boss_min_eff, _effective_db(audio, stats, n))
 	var normal_max_eff := -1e9
 	for n in SFX_NAMES:
-		if BOSS_GROUP.has(n) or n == "hit" or n == "click" or n == "execute":
+		if BOSS_GROUP.has(n) or n == "hit" or n == "click" or n == "execute" or V8_NAMES.has(n):
 			continue
 		normal_max_eff = max(normal_max_eff, _effective_db(audio, stats, n))
 	_check(boss_min_eff - normal_max_eff >= 2.0, "Boss 音效有效电平至少比普通音效高 %.1f dB（>= 2 dB）" % (boss_min_eff - normal_max_eff))
@@ -479,6 +502,19 @@ func _run() -> void:
 	_check(execute_eff - combo_eff >= 2.0, "execute 有效电平比 combo 高 %.1f dB（>= 2 dB）" % (execute_eff - combo_eff))
 	_check(float(stats["execute"]["centroid"]) > float(stats["hit"]["centroid"]) * 0.5, "execute 含高频切片瞬态（频谱重心 %.0fHz）" % stats["execute"]["centroid"])
 
+	# v8 主动技能：时长 0.55~0.75s、适中音量（-4.5 / -3.5 dB）、冷 vs 暖听感区分
+	for n in V8_NAMES:
+		var d_ok: bool = float(stats[n]["dur"]) >= 0.55 and float(stats[n]["dur"]) <= 0.75
+		_check(d_ok, "%s 时长在 0.55~0.75s（实际 %.3fs）" % [n, stats[n]["dur"]])
+	_check(absf(audio.SFX_BASE_DB + float(audio.SFX_VOLUME_TRIM.get("skill_cryo", 0.0)) - (-4.5)) <= 0.01, "skill_cryo 播放音量 = %.2f dB（SFX_BASE_DB + 1.5 trim）" % (audio.SFX_BASE_DB + float(audio.SFX_VOLUME_TRIM.get("skill_cryo", 0.0))))
+	_check(absf(audio.SFX_BASE_DB + float(audio.SFX_VOLUME_TRIM.get("skill_overdrive", 0.0)) - (-3.5)) <= 0.01, "skill_overdrive 播放音量 = %.2f dB（SFX_BASE_DB + 2.5 trim）" % (audio.SFX_BASE_DB + float(audio.SFX_VOLUME_TRIM.get("skill_overdrive", 0.0))))
+	_check(absf(float(stats["skill_cryo"]["rms_db"]) - (-13.5)) <= RMS_TOL_DB, "skill_cryo RMS 命中 -13.5 dB（实际 %.1f）" % stats["skill_cryo"]["rms_db"])
+	_check(absf(float(stats["skill_overdrive"]["rms_db"]) - (-13.0)) <= RMS_TOL_DB, "skill_overdrive RMS 命中 -13.0 dB（实际 %.1f）" % stats["skill_overdrive"]["rms_db"])
+	var cryo_eff: float = _effective_db(audio, stats, "skill_cryo")
+	var overdrive_eff: float = _effective_db(audio, stats, "skill_overdrive")
+	_check(cryo_eff > normal_max_eff and overdrive_eff > cryo_eff, "技能有效电平高于普通音效，overdrive 高于 cryo（%.1f / %.1f dB）" % [cryo_eff, overdrive_eff])
+	_check(float(stats["skill_cryo"]["centroid"]) >= float(stats["skill_overdrive"]["centroid"]) * 1.4 and float(stats["skill_cryo"]["zcr"]) > float(stats["skill_overdrive"]["zcr"]), "skill_cryo 冰晶高频透亮（重心 %.0fHz / 过零 %.0f）vs skill_overdrive 暖色和弦（%.0fHz / %.0f）" % [stats["skill_cryo"]["centroid"], stats["skill_cryo"]["zcr"], stats["skill_overdrive"]["centroid"], stats["skill_overdrive"]["zcr"]])
+
 	# ── 5. 受击/击杀音效听感区分（v4）─────────────────
 	var hit_s: Dictionary = stats["hit"]
 	var kill_s: Dictionary = stats["kill"]
@@ -493,10 +529,10 @@ func _run() -> void:
 	_check(float(stats["shield_break"]["centroid"]) >= float(kill_s["centroid"]) * 2.0, "shield_break 高频碎裂感区别于 kill（%.0fHz vs %.0fHz）" % [stats["shield_break"]["centroid"], kill_s["centroid"]])
 	_check(float(stats["boss_kill"]["dur"]) >= 0.6 and float(stats["kill"]["dur"]) < float(stats["split"]["dur"]) and float(stats["split"]["dur"]) < float(stats["shield_break"]["dur"]), "kill < split < shield_break < boss_kill 的时长层次")
 
-	# ── 6. 播放全部 33 个音效 + 未知名字 ───────────────
+	# ── 6. 播放全部 37 个音效 + 未知名字 ───────────────
 	for n in SFX_NAMES:
 		audio.play(n)
-	_check(true, "依次 play() 全部 35 个音效，无报错")
+	_check(true, "依次 play() 全部 37 个音效，无报错")
 	# v5 UI 音效逐个可播放：绑定正确流、无变调、不触发 ducking
 	var v5_play_ok := true
 	for n in V5_UI_NAMES:
@@ -517,6 +553,33 @@ func _run() -> void:
 			print("  v6 播放异常: " + n)
 	_check(v6_play_ok, "v6 combo/execute 逐个 play() 成功、绑定正确流且 pitch_scale == 1.0")
 	_check(is_equal_approx(audio._music_duck_target_db, 0.0) and is_equal_approx(audio._music_duck_db, 0.0), "v6 combo/execute 不触发 ducking")
+
+	# v8 主动技能逐个可播放：绑定正确流、音高 1.0、音量为 SFX_BASE_DB + trim，并轻压低 BGM
+	_reset_duck(audio)
+	var v8_play_ok := true
+	for n in V8_NAMES:
+		await _wait_until_playable(audio, n)
+		audio.play(n)
+		var expected_db: float = audio.SFX_BASE_DB + float(audio.SFX_VOLUME_TRIM.get(n, 0.0))
+		if audio._last_player.stream != audio._streams[n] or absf(audio._last_player.pitch_scale - 1.0) > 0.0001 or not is_equal_approx(audio._last_player.volume_db, expected_db):
+			v8_play_ok = false
+			print("  v8 播放异常: %s (volume=%.2f, 期望 %.2f)" % [n, audio._last_player.volume_db, expected_db])
+	_check(v8_play_ok, "v8 skill_cryo/skill_overdrive 逐个 play() 成功、绑定正确流、pitch 1.0 且音量为 SFX_BASE_DB + trim")
+	_check(is_equal_approx(audio._music_duck_target_db, audio.LIGHT_DUCK_DB), "v8 技能音效触发轻压低 BGM（目标 %.1f dB）" % audio._music_duck_target_db)
+	# 同名技能 35ms 内重复触发被节流
+	await _wait_until_playable(audio, "skill_cryo")
+	audio.play("skill_cryo")
+	var cryo_t1: int = int(audio._last_play_msec.get("skill_cryo", 0))
+	audio.play("skill_cryo")
+	var cryo_t2: int = int(audio._last_play_msec.get("skill_cryo", 0))
+	_check(cryo_t1 > 0 and cryo_t2 == cryo_t1, "skill_cryo 35ms 内重复触发被节流")
+	await _wait_until_playable(audio, "skill_overdrive")
+	audio.play("skill_overdrive")
+	var over_t1: int = int(audio._last_play_msec.get("skill_overdrive", 0))
+	audio.play("skill_overdrive")
+	var over_t2: int = int(audio._last_play_msec.get("skill_overdrive", 0))
+	_check(over_t1 > 0 and over_t2 == over_t1, "skill_overdrive 35ms 内重复触发被节流")
+	_reset_duck(audio)
 	_check(_any_player_playing(audio), "播放后至少有播放器处于 playing 状态（%d/%d）" % [_count_playing(audio), audio._players.size()])
 
 	audio.play("nope")
@@ -901,5 +964,5 @@ func _run() -> void:
 	await process_frame
 	await process_frame
 
-	print("=== test_audio v7 结束：PASS %d, FAIL %d ===" % [_passed, _failed])
+	print("=== test_audio v8 结束：PASS %d, FAIL %d ===" % [_passed, _failed])
 	quit(0 if _failed == 0 else 1)

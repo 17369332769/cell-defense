@@ -62,7 +62,11 @@ static func format_preview_stats(stats: Dictionary) -> String:
 	var db: float = float(stats.get("delta_bonus", 0.0))
 	var dl_txt: String
 	if absf(dl) < 0.05:
-		dl_txt = "路线不变"
+		# 等长但路径不同（改道）与真正路线不变区分开；未提供 path_changed 时保持旧文案
+		if bool(stats.get("path_changed", false)):
+			dl_txt = "路线改道 · 等长"
+		else:
+			dl_txt = "路线不变"
 	else:
 		var rv: float = round(dl)
 		if absf(dl - rv) < 0.05:
@@ -89,6 +93,8 @@ static func preview_stats_color(stats: Dictionary) -> Color:
 		return Color(0.52, 0.95, 0.58).lerp(Color(1.0, 0.85, 0.40), 0.28 if db > 0.005 else 0.0)
 	if dl < -0.05:
 		return Color(1.0, 0.42, 0.44)
+	if absf(dl) < 0.05 and bool(stats.get("path_changed", false)):
+		return Color(0.45, 0.86, 1.0)
 	if db > 0.005:
 		return Color(0.80, 0.95, 0.55)
 	if db < -0.005:
@@ -477,6 +483,32 @@ func compute_frame(state: String) -> Dictionary:
 			stats = {"valid": false, "length": 0.0, "ratio": 0.0, "bonus": 0.0, "delta_length": 0.0, "delta_bonus": 0.0}
 			has_stats = true
 	var route_valid: bool = bool(stats.get("valid", false)) if has_stats else true
+	# 等长预览若 stats 未带 path_changed，则按新最短路与当前路线比对补齐（缓存后稳态零寻路）
+	if has_stats and absf(float(stats.get("delta_length", 0.0))) < 0.05 and not stats.has("path_changed"):
+		var p_cells: Array = []
+		var pctx = static_cache.get(skey, null)
+		if pctx != null:
+			if not pctx.has("path_cells"):
+				r._v12_preview_calls += 1
+				pctx["path_cells"] = preview_route_path(cell, removing)
+			p_cells = pctx["path_cells"]
+		else:
+			r._v12_preview_calls += 1
+			p_cells = preview_route_path(cell, removing)
+		var cur_route = r.game.get("route")
+		var p_changed: bool = false
+		if cur_route is Array:
+			var cr: Array = cur_route
+			if p_cells.size() != cr.size():
+				p_changed = true
+			else:
+				for ci in range(p_cells.size()):
+					if p_cells[ci] != cr[ci]:
+						p_changed = true
+						break
+		else:
+			p_changed = true
+		stats["path_changed"] = p_changed
 	var stats_text: String = format_preview_stats(stats) if has_stats else ""
 	var capsule: bool = has_stats and r._font != null and stats_text != ""
 	out["active"] = true
@@ -657,8 +689,10 @@ func draw_preview(state: String) -> void:
 				var tc: Color = Color(1.0, 0.84, 0.55) if reason == "gold" else Color(1.0, 0.68, 0.70)
 				r.draw_string(r._font, Vector2(bp.x - tw * 0.5, bp.y + 4.5), msg, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, tc)
 
-	if has_stats and r._font != null:
+	if (has_stats or bool(r.touch_confirm_active)) and r._font != null:
 		var txt: String = stats_text
+		if not removing and ok and (not has_stats or route_valid) and bool(r.touch_confirm_active):
+			txt = (txt + " · 再点确认放置") if txt != "" else "再点确认放置"
 		if txt != "":
 			r._preview_capsule_drawn = true
 			var fs2: int = 13
