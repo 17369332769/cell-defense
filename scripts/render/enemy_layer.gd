@@ -10,8 +10,8 @@ const ATLAS_UV_ARC_DUAL := BatchCanvasScript.ATLAS_UV_ARC_DUAL
 const ATLAS_UV_ARC_TRI := BatchCanvasScript.ATLAS_UV_ARC_TRI
 const V8_ENEMY_FPS := 8.0
 const V8_SPRINTER_FPS := 14.0
-const V8_BOSS_SPRITE_SIZE := 74.0
-const V8_ENEMY_SIZE_MULT := 2.6
+const V8_BOSS_SPRITE_SIZE := 88.0
+const V8_ENEMY_SIZE_MULT := 2.75
 
 var r  # host Renderer (Node2D)
 var b  # BatchCanvas
@@ -85,24 +85,34 @@ func draw_enemies() -> void:
 		var d: Dictionary = enemy_stage_data(e)
 		datas.append(d)
 		var k: String = str(d["kind"])
-		if not groups.has(k):
-			groups[k] = []
-			group_keys.append(k)
-		var gl: Array = groups[k]
+		var vk: String = str(d.get("boss_variant", "")) if bool(d.get("is_boss", false)) else ""
+		var gkey: String = ("boss:" + vk) if (k == "boss" and vk != "") else k
+		if not groups.has(gkey):
+			groups[gkey] = []
+			group_keys.append(gkey)
+		var gl: Array = groups[gkey]
 		gl.append(d)
 	b.begin()
 	for d in datas:
 		draw_enemy_shadow_glow(d)
 	b.flush(r)
-	for k in group_keys:
-		var ia: Array = groups[k]
-		var etex: Texture2D = r._enemy_sheet_tex(str(k))
+	for gkey in group_keys:
+		var ia: Array = groups[gkey]
+		var gstr: String = str(gkey)
+		var etex: Texture2D = null
+		var has_dedicated_boss: bool = false
+		if gstr.begins_with("boss:"):
+			var bvkey: String = gstr.substr(5)
+			etex = r._boss_variant_sheet_tex(bvkey)
+			has_dedicated_boss = r._has_boss_variant_tex(bvkey)
+		else:
+			etex = r._enemy_sheet_tex(gstr)
 		if etex != null:
 			var fn: int = Data.UI_THEME.sheet_frame_count(etex)
 			var fw: float = float(etex.get_width()) / float(maxi(fn, 1))
 			var fh: float = float(etex.get_height())
 			for d in ia:
-				draw_enemy_sprite_tex(d, etex, fn, fw, fh)
+				draw_enemy_sprite_tex(d, etex, fn, fw, fh, has_dedicated_boss)
 		else:
 			for d in ia:
 				draw_enemy_sprite(d)
@@ -243,7 +253,7 @@ func draw_enemy_shadow_glow(d: Dictionary) -> void:
 		b.disc(draw_pos, g_rad * 1.10, Color(accent.r, accent.g, accent.b, 0.065 * alpha))
 
 
-func draw_enemy_sprite_tex(d: Dictionary, etex: Texture2D, fn: int, fw: float, fh: float) -> void:
+func draw_enemy_sprite_tex(d: Dictionary, etex: Texture2D, fn: int, fw: float, fh: float, dedicated_boss_tex: bool = false) -> void:
 	var kind: String = d["kind"]
 	var radius: float = d["radius"]
 	var alpha: float = d["alpha"]
@@ -267,7 +277,7 @@ func draw_enemy_sprite_tex(d: Dictionary, etex: Texture2D, fn: int, fw: float, f
 	if fa > 0.0:
 		var ob: float = 1.0 + 1.3 * fa
 		ecol_mod = Color(ob, ob, ob, alpha)
-	if is_boss:
+	if is_boss and not dedicated_boss_tex:
 		var bt: Color = d.get("boss_tint", Color.WHITE)
 		ecol_mod = Color(ecol_mod.r * bt.r, ecol_mod.g * bt.g, ecol_mod.b * bt.b, ecol_mod.a)
 	if erot == 0.0:
@@ -301,10 +311,12 @@ func draw_enemy_sprite(d: Dictionary) -> void:
 	var shield_ratio: float = d["shield_ratio"]
 	var enraged: bool = d["enraged"]
 	var rot: float = dir.angle() if (kind == "bacteria" or kind == "sprinter" or kind == "splitter" or kind == "phage") else 0.0
-	var etex: Texture2D = r._enemy_sheet_tex(kind)
+	var vk: String = str(d.get("boss_variant", "")) if bool(d.get("is_boss", false)) else ""
+	var has_dedicated: bool = (kind == "boss" and vk != "" and r._has_boss_variant_tex(vk))
+	var etex: Texture2D = r._boss_variant_sheet_tex(vk) if (kind == "boss" and vk != "") else r._enemy_sheet_tex(kind)
 	if etex != null:
 		var fn: int = Data.UI_THEME.sheet_frame_count(etex)
-		draw_enemy_sprite_tex(d, etex, fn, float(etex.get_width()) / float(maxi(fn, 1)), float(etex.get_height()))
+		draw_enemy_sprite_tex(d, etex, fn, float(etex.get_width()) / float(maxi(fn, 1)), float(etex.get_height()), has_dedicated)
 	else:
 		r._set_local(draw_pos, rot, Vector2(appear, appear))
 		UnitFallback.draw_enemy_body(r, kind, radius, col, accent, t, alpha, dir, sprint_t, shield_ratio, enraged)
@@ -325,8 +337,6 @@ func draw_enemy_top(d: Dictionary) -> void:
 	var poison_t: float = d["poison_t"]
 	var burn_t: float = d["burn_t"]
 	var ar: float = radius * appear
-	var rim_a: float = (0.20 + 0.09 * sin(t * 2.2) + 0.38 * fa) * alpha
-	b.ring(draw_pos, ar + 1.2, Color(accent.r, accent.g, accent.b, clampf(rim_a, 0.0, 0.86)), false)
 	if fa > 0.0:
 		b.disc(draw_pos, ar * 0.95, Color(1.0, 1.0, 1.0, 0.35 * fa * alpha))
 		b.ring(draw_pos, ar + 2.5 + 3.0 * fa, Color(1.0, 1.0, 1.0, 0.50 * fa * alpha), false)
@@ -370,52 +380,62 @@ func draw_enemy_top(d: Dictionary) -> void:
 	if is_boss and bvar != "":
 		var bcol_b: Color = d["col"]
 		var bacc_b: Color = d["accent"]
-		match bvar:
-			"aegis":
-				b.arc_tile(draw_pos, ar * 1.36, t * 0.85, ATLAS_UV_ARC_DUAL, Color(0.56, 0.92, 1.0, 0.62 * alpha))
-				b.arc_tile(draw_pos, ar * 1.46, -t * 0.65 + PI * 0.5, ATLAS_UV_ARC_DUAL, Color(0.34, 0.74, 1.0, 0.46 * alpha))
-				var n0: float = t * 1.1
-				for q in range(2):
-					var na: float = n0 + float(q) * PI
-					var np: Vector2 = draw_pos + Vector2(cos(na), sin(na)) * (ar * 1.36)
-					b.disc(np, 6.8, Color(0.56, 0.92, 1.0, 0.26 * alpha))
-					b.disc(np, 4.0, Color(0.72, 0.97, 1.0, 0.85 * alpha))
-					b.diamond(np, Vector2(cos(na + PI * 0.5), sin(na + PI * 0.5)), 5.2, 2.2, Color(0.90, 0.99, 1.0, 0.85 * alpha))
-			"brood":
-				var bpulse: float = 0.5 + 0.5 * sin(t * 3.4)
-				for q in range(4):
-					var sa_b: float = t * 1.25 + float(q) * TAU / 4.0
-					var sr_b: float = ar * (1.28 + 0.10 * bpulse) + 2.0 * sin(t * 4.2 + float(q) * 1.3)
-					var sp_b: Vector2 = draw_pos + Vector2(cos(sa_b), sin(sa_b)) * sr_b
-					var srad: float = 4.6 + 1.2 * bpulse
-					b.disc(sp_b, srad * 1.7, Color(bcol_b.r, bcol_b.g, bcol_b.b, 0.26 * alpha))
-					b.disc(sp_b, srad, Color(bacc_b.r, bacc_b.g, bacc_b.b, 0.88 * alpha))
-					b.disc(sp_b, srad * 0.42, Color(1.0, 1.0, 0.88, 0.90 * alpha))
-			"sky_lord":
-				var flap: float = sin(t * 4.2) * 0.22
-				for side_i in range(2):
-					var sgn: float = -1.0 if side_i == 0 else 1.0
-					var wbase: Vector2 = draw_pos + Vector2(sgn * ar * 0.92, -ar * 0.06)
-					for j in range(3):
-						var spread: float = (-0.58 + 0.46 * float(j)) + flap * (0.55 + 0.35 * float(j))
-						var wdir := Vector2(sgn * cos(spread), sin(spread))
-						var wlen: float = ar * (1.05 + 0.28 * float(j)) + 4.0 * sin(t * 5.0 + float(j) * 1.2)
-						b.diamond(wbase + wdir * (wlen * 0.52), wdir, wlen * 0.56, 3.4, Color(0.70, 0.46, 1.0, 0.52 * alpha))
-						b.diamond(wbase + wdir * (wlen * 0.48), wdir, wlen * 0.40, 1.9, Color(bacc_b.r, bacc_b.g, bacc_b.b, 0.85 * alpha))
-						b.line(wbase + wdir * (wlen * 0.18), wbase + wdir * wlen, 1.6, Color(0.90, 0.82, 1.0, 0.70 * alpha))
-						b.disc(wbase + wdir * wlen, 2.2, Color(0.84, 0.96, 1.0, 0.85 * alpha))
-			"apex":
-				b.ring(draw_pos, ar * 1.40, Color(0.96, 0.20, 0.34, 0.50 * alpha), false)
-				b.arc_tile(draw_pos, ar * 1.54, t * 0.95, ATLAS_UV_ARC_DUAL, Color(1.0, 0.78, 0.28, 0.72 * alpha))
-				b.arc_tile(draw_pos, ar * 1.54, -t * 1.15 + PI * 0.5, ATLAS_UV_ARC_DUAL, Color(0.98, 0.24, 0.36, 0.62 * alpha))
-				var st_rot: float = t * 0.7
-				for q in range(4):
-					var st_a: float = st_rot + float(q) * PI * 0.5
-					var st_dv := Vector2(cos(st_a), sin(st_a))
-					var st_p: Vector2 = draw_pos + st_dv * (ar * 1.62)
-					b.disc(st_p, 5.6, Color(1.0, 0.76, 0.26, 0.30 * alpha))
-					b.diamond(st_p, st_dv, 6.8, 2.2, Color(1.0, 0.86, 0.42, 0.92 * alpha))
-					b.disc(st_p, 1.9, Color(1.0, 0.98, 0.88, 0.92 * alpha))
+		if r._has_boss_variant_tex(bvar):
+			# 4 档 Boss 已拥有独立 3D 雕塑形态：仅点缀 4 颗极克制的游离生物微光尘，绝不画粗硬光环/假翅遮挡本体
+			var bpulse: float = 0.5 + 0.5 * sin(t * 2.8)
+			for q in range(4):
+				var ma_b: float = t * (0.95 if (q % 2 == 0) else -0.75) + float(q) * TAU / 4.0
+				var mr_b: float = ar * (1.42 + 0.08 * bpulse) + 2.2 * sin(t * 3.6 + float(q) * 1.4)
+				var mp_b: Vector2 = draw_pos + Vector2(cos(ma_b), sin(ma_b)) * mr_b
+				b.disc(mp_b, 3.6, Color(bcol_b.r, bcol_b.g, bcol_b.b, 0.22 * alpha))
+				b.disc(mp_b, 1.6, Color(bacc_b.r, bacc_b.g, bacc_b.b, 0.72 * alpha))
+		else:
+			match bvar:
+				"aegis":
+					b.arc_tile(draw_pos, ar * 1.36, t * 0.85, ATLAS_UV_ARC_DUAL, Color(0.56, 0.92, 1.0, 0.62 * alpha))
+					b.arc_tile(draw_pos, ar * 1.46, -t * 0.65 + PI * 0.5, ATLAS_UV_ARC_DUAL, Color(0.34, 0.74, 1.0, 0.46 * alpha))
+					var n0: float = t * 1.1
+					for q in range(2):
+						var na: float = n0 + float(q) * PI
+						var np: Vector2 = draw_pos + Vector2(cos(na), sin(na)) * (ar * 1.36)
+						b.disc(np, 6.8, Color(0.56, 0.92, 1.0, 0.26 * alpha))
+						b.disc(np, 4.0, Color(0.72, 0.97, 1.0, 0.85 * alpha))
+						b.diamond(np, Vector2(cos(na + PI * 0.5), sin(na + PI * 0.5)), 5.2, 2.2, Color(0.90, 0.99, 1.0, 0.85 * alpha))
+				"brood":
+					var bpulse2: float = 0.5 + 0.5 * sin(t * 3.4)
+					for q in range(4):
+						var sa_b: float = t * 1.25 + float(q) * TAU / 4.0
+						var sr_b: float = ar * (1.28 + 0.10 * bpulse2) + 2.0 * sin(t * 4.2 + float(q) * 1.3)
+						var sp_b: Vector2 = draw_pos + Vector2(cos(sa_b), sin(sa_b)) * sr_b
+						var srad: float = 4.6 + 1.2 * bpulse2
+						b.disc(sp_b, srad * 1.7, Color(bcol_b.r, bcol_b.g, bcol_b.b, 0.26 * alpha))
+						b.disc(sp_b, srad, Color(bacc_b.r, bacc_b.g, bacc_b.b, 0.88 * alpha))
+						b.disc(sp_b, srad * 0.42, Color(1.0, 1.0, 0.88, 0.90 * alpha))
+				"sky_lord":
+					var flap: float = sin(t * 4.2) * 0.22
+					for side_i in range(2):
+						var sgn: float = -1.0 if side_i == 0 else 1.0
+						var wbase: Vector2 = draw_pos + Vector2(sgn * ar * 0.92, -ar * 0.06)
+						for j in range(3):
+							var spread: float = (-0.58 + 0.46 * float(j)) + flap * (0.55 + 0.35 * float(j))
+							var wdir := Vector2(sgn * cos(spread), sin(spread))
+							var wlen: float = ar * (1.05 + 0.28 * float(j)) + 4.0 * sin(t * 5.0 + float(j) * 1.2)
+							b.diamond(wbase + wdir * (wlen * 0.52), wdir, wlen * 0.56, 3.4, Color(0.70, 0.46, 1.0, 0.52 * alpha))
+							b.diamond(wbase + wdir * (wlen * 0.48), wdir, wlen * 0.40, 1.9, Color(bacc_b.r, bacc_b.g, bacc_b.b, 0.85 * alpha))
+							b.line(wbase + wdir * (wlen * 0.18), wbase + wdir * wlen, 1.6, Color(0.90, 0.82, 1.0, 0.70 * alpha))
+							b.disc(wbase + wdir * wlen, 2.2, Color(0.84, 0.96, 1.0, 0.85 * alpha))
+				"apex":
+					b.ring(draw_pos, ar * 1.40, Color(0.96, 0.20, 0.34, 0.50 * alpha), false)
+					b.arc_tile(draw_pos, ar * 1.54, t * 0.95, ATLAS_UV_ARC_DUAL, Color(1.0, 0.78, 0.28, 0.72 * alpha))
+					b.arc_tile(draw_pos, ar * 1.54, -t * 1.15 + PI * 0.5, ATLAS_UV_ARC_DUAL, Color(0.98, 0.24, 0.36, 0.62 * alpha))
+					var st_rot: float = t * 0.7
+					for q in range(4):
+						var st_a: float = st_rot + float(q) * PI * 0.5
+						var st_dv := Vector2(cos(st_a), sin(st_a))
+						var st_p: Vector2 = draw_pos + st_dv * (ar * 1.62)
+						b.disc(st_p, 5.6, Color(1.0, 0.76, 0.26, 0.30 * alpha))
+						b.diamond(st_p, st_dv, 6.8, 2.2, Color(1.0, 0.86, 0.42, 0.92 * alpha))
+						b.disc(st_p, 1.9, Color(1.0, 0.98, 0.88, 0.92 * alpha))
 	var mkey: String = d["mkey"]
 	if mkey != "" and Data.MUTATIONS.has(mkey):
 		var md = Data.MUTATIONS.get(mkey, null)

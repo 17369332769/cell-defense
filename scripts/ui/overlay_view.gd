@@ -252,15 +252,15 @@ func banner_enemy_layout(segs: Array, max_w: float = 492.0) -> Dictionary:
 	return {"total_w": minf(total_w, max_w), "n_show": n_show, "fs": fs, "bfs": bfs, "gap": gap, "fit": fit_found}
 
 
-## v9：波次预告迷你 3D 敌人头像（深色圆托底 + 主题色细边 + 透明精灵；缺图回退彩色圆点）
-func _draw_banner_enemy_icon(center: Vector2, radius: float, kind: String, col: Color, is_boss: bool = false) -> void:
+## v9：波次预告迷你 3D 敌人头像（深色圆托底 + 主题色细边 + 透明精灵；Boss 按变体取独立形态头像；缺图回退彩色圆点）
+func _draw_banner_enemy_icon(center: Vector2, radius: float, kind: String, col: Color, is_boss: bool = false, boss_variant_key: String = "") -> void:
 	var r: float = maxf(radius, 4.0)
 	if is_boss:
-		# Boss：品红微光
-		u.draw_circle(center, r * 1.48, Color(1.0, 0.30, 0.42, 0.20 * u._cur_alpha))
-		u.draw_circle(center, r * 1.20, Color(1.0, 0.30, 0.42, 0.20 * u._cur_alpha))
+		# Boss：变体主题色微光
+		u.draw_circle(center, r * 1.48, Color(col.r, col.g, col.b, 0.22 * u._cur_alpha))
+		u.draw_circle(center, r * 1.20, Color(col.r, col.g, col.b, 0.22 * u._cur_alpha))
 	u.draw_circle(center, r * 1.06, Color(0.024, 0.040, 0.100, 0.92 * u._cur_alpha))
-	var tex: Texture2D = UI.enemy_art(kind)
+	var tex: Texture2D = UI.boss_variant_art(boss_variant_key) if is_boss else UI.enemy_art(kind)
 	if tex != null:
 		var s: float = r * 2.2
 		var trect := Rect2(center.x - s * 0.5, center.y - s * 0.5, s, s)
@@ -375,7 +375,8 @@ func _draw_ready_banner() -> void:
 					var bvc = bv.get("color", null)
 					if bvc is Color:
 						ecol = bvc
-			segs.append({"kind": kind2, "text": "%s ×%d" % [nm, int(counts[kind2])], "color": ecol, "boss": is_boss})
+			var bv_key: String = str(bv.get("key", "")) if is_boss else ""
+			segs.append({"kind": kind2, "text": "%s ×%d" % [nm, int(counts[kind2])], "color": ecol, "boss": is_boss, "boss_variant": bv_key})
 		var avail_w: float = float(lay["avail_w"])
 		var elay: Dictionary = banner_enemy_layout(segs, avail_w)
 		var fs: int = int(elay["fs"])
@@ -391,7 +392,7 @@ func _draw_ready_banner() -> void:
 			var stxt: String = str(sgi["text"])
 			var sw2: float = u._text_w(stxt, sfs)
 			var icon_d: float = _banner_enemy_icon_size(sboss)
-			_draw_banner_enemy_icon(Vector2(ex + icon_d * 0.5, row_cy), icon_d * 0.5, str(sgi.get("kind", "")), scol, sboss)
+			_draw_banner_enemy_icon(Vector2(ex + icon_d * 0.5, row_cy), icon_d * 0.5, str(sgi.get("kind", "")), scol, sboss, str(sgi.get("boss_variant", "")))
 			var tx: float = ex + icon_d + 5.0
 			var base_y: float = row_cy + float(sfs) * 0.35
 			if sboss:

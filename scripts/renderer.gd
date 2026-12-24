@@ -488,6 +488,14 @@ func _enemy_sheet_tex(kind: String) -> Texture2D:
 	return _assets.enemy_sheet_tex(kind, _art_force_fallback)
 
 
+func _boss_variant_sheet_tex(variant_key: String) -> Texture2D:
+	return _assets.boss_variant_sheet_tex(variant_key, _art_force_fallback)
+
+
+func _has_boss_variant_tex(variant_key: String) -> bool:
+	return _assets.has_boss_variant_tex(variant_key, _art_force_fallback)
+
+
 func _prop_sheet_tex(key: String) -> Texture2D:
 	return _assets.prop_sheet_tex(key, _art_force_fallback)
 
