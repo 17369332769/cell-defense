@@ -3038,6 +3038,18 @@ func _vp_frame() -> void:
 	var f: int = frames - V14B_END_FRAME
 	match f:
 		1:
+			# 活细胞体量成长梯度：Lv.1 0.96 < Lv.2 1.12 < Lv.3 1.28
+			var i1: Dictionary = _v14_synth_info("killer_t", "rail", 0.0, 0.0)
+			i1["t"]["level"] = 1
+			var i2: Dictionary = _v14_synth_info("killer_t", "rail", 0.0, 0.0)
+			i2["t"]["level"] = 2
+			var i3: Dictionary = _v14_synth_info("killer_t", "rail", 0.0, 0.0)
+			i3["t"]["level"] = 3
+			r._tower_derive(i1)
+			r._tower_derive(i2)
+			r._tower_derive(i3)
+			_check(is_equal_approx(float(i1["_lv_scale"]), 0.96) and is_equal_approx(float(i2["_lv_scale"]), 1.12) and is_equal_approx(float(i3["_lv_scale"]), 1.28), "vp lv_scale 0.96/1.12/1.28")
+			_check(float(i3["_lv_scale"]) > float(i2["_lv_scale"]) and float(i2["_lv_scale"]) > float(i1["_lv_scale"]), "vp lv3 > lv2 > lv1")
 			# 80 塔 + 12 区域 + 64 满载光束同时渲染
 			_v14_fire_dense(r, 64)
 		2:
@@ -3077,10 +3089,17 @@ func _vp_frame() -> void:
 			r._particles.clear()
 			r._rings.clear()
 			r._floaters.clear()
+			mock.zones.clear()
 		8:
-			pass
+			# 纯 80 塔无攻击/无区域：Additive 只剩入口(2)+器官(1) 固定贡献，塔常驻光球已彻底移除
+			_check(r._add_layer_draws >= 2, "vp tower-only additive base >= 2 (entry+organ): " + str(r._add_layer_draws))
+			_check(r._add_layer_draws <= 4, "vp tower-only additive no per-tower glow: " + str(r._add_layer_draws))
+			_check(r._add_layer_draws < mock.towers.size(), "vp no additive glow per tower")
+			# 追加 1 个区域 + 1 道光束：Additive 重新活跃（> 5）
+			mock.zones.append({"pos": Vector2(520, 300), "radius": 48.0, "ttl": 2.0, "ttl_max": 2.6, "kind": "toxin", "color": Color(0.80, 0.98, 0.40), "dps": 10.0})
+			r.on_event("shot", {"type": "neutrophil", "branch": "", "shape": "single", "from": Vector2(400, 300), "targets": [Vector2(600, 300)], "color": Color(0.6, 0.9, 1.0), "burst": 1})
 		9:
-			pass
+			_check(r._add_layer_draws > 5, "vp zone+shot additive active > 5: " + str(r._add_layer_draws))
 		10:
 			pass
 		11:

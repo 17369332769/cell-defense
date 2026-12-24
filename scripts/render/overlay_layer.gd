@@ -110,30 +110,6 @@ func draw_add_layer(ci: CanvasItem) -> void:
 	var q_clouds: Array = []
 	var q_lines: Array = []
 
-	var towers = r.game.get("towers")
-	if towers is Array:
-		# 收敛后期过曝：塔越多，常驻底光越淡（40~80 塔不叠成白雾）
-		var tower_dim: float = clampf(14.0 / maxf(float(towers.size()), 14.0), 0.35, 1.0)
-		for tw in towers:
-			if not (tw is Dictionary):
-				continue
-			var tp = tw.get("pos", null)
-			if not (tp is Vector2):
-				continue
-			var tk: String = str(tw.get("type", "neutrophil"))
-			var td: Dictionary = Data.TOWERS.get(tk, {})
-			var tc = td.get("color", Color(0.4, 0.85, 1.0))
-			if not (tc is Color):
-				tc = Color(0.4, 0.85, 1.0)
-			var lvl: int = clampi(r._as_num_int(tw.get("level", 1), 1), 1, 3)
-			var tid_i: int = r._as_num_int(tw.get("id", 0), 0)
-			var pr: float = 0.5 + 0.5 * sin(tm * 2.2 + float(tid_i) * 0.9)
-			var rad: float = 20.0 + float(lvl - 1) * 4.0 + 1.5 * pr
-			var al: float = 0.055 + 0.018 * float(lvl - 1) + 0.016 * pr
-			if str(td.get("shape", "")) == "aura":
-				al *= 0.65
-			al *= tower_dim
-			_add_glow_at(ci, glow_tex, tp, rad, Color(tc.r, tc.g, tc.b, al))
 	var map: Dictionary = r._get_map()
 	var entry_c: Vector2 = r._entry_center(map)
 	var exit_c: Vector2 = r._exit_center(map)
