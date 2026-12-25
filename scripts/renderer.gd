@@ -76,6 +76,7 @@ var _beams: Array = []
 var _rings: Array = []
 var _floaters: Array = []
 var _tower_mem: Dictionary = {}
+var _tower_aim: Dictionary = {}
 var _enemy_dirs: Dictionary = {}
 
 # 屏幕震动 / 全屏提示 / Boss 演出状态
@@ -304,6 +305,8 @@ func _process(delta: float) -> void:
 			else:
 				m["up"] = up
 
+	_tower_layer.update_turret_aim(dt)
+
 	if _enemy_dirs.size() > 400:
 		_enemy_dirs.clear()
 
@@ -408,6 +411,7 @@ func _reset_fx() -> void:
 	_rings.clear()
 	_floaters.clear()
 	_tower_mem.clear()
+	_tower_aim.clear()
 	_enemy_dirs.clear()
 	_shake = Vector2.ZERO
 	_shake_amp = 0.0

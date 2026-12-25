@@ -319,6 +319,7 @@ func _event_shot(data: Dictionary) -> void:
 	r._beams.append({
 		"type": type_key,
 		"branch": branch,
+		"level": clampi(int(data.get("level", 1)), 1, Data.MAX_TOWER_LEVEL),
 		"shape": shape,
 		"from": from,
 		"targets": targets.duplicate(),
@@ -366,7 +367,15 @@ func _event_shot(data: Dictionary) -> void:
 			spawn_burst(midp, col.lightened(0.25), 7, 30.0, 110.0, 1.6, 3.0, 0.25, 0.5, false, 10.0, 1.8)
 		spawn_burst(from + cdir * 16.0, muzzle_col.lightened(0.25), 3, 30.0, 90.0, 1.2, 2.4, 0.14, 0.26, false, 0.0, 2.0)
 		return
-	spawn_burst(from, muzzle_col.lightened(0.25), 2, 30.0, 90.0, 1.0, 2.2, 0.12, 0.22, false, 0.0, 2.0)
+	var muzzle_p: Vector2 = from
+	var first_t = targets[0]
+	if first_t is Vector2:
+		var md: Vector2 = (first_t as Vector2) - from
+		var mlen: float = md.length()
+		if mlen > 4.0:
+			var lv_s: float = 0.96 + 0.16 * float(clampi(int(data.get("level", 1)), 1, Data.MAX_TOWER_LEVEL) - 1)
+			muzzle_p = from + (md / mlen) * minf(20.5 * lv_s, mlen * 0.38)
+	spawn_burst(muzzle_p, muzzle_col.lightened(0.25), 2, 30.0, 90.0, 1.0, 2.2, 0.12, 0.22, false, 0.0, 2.0)
 
 
 func _nearest_enemy_kind(pos: Vector2) -> String:
