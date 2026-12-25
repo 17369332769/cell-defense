@@ -2975,6 +2975,31 @@ func _v14b_checks() -> void:
 	r._batch.quad_cs(100.0, 100.0, -23.0, 23.0, 1.0, 0.0, Rect2(0.0, 0.0, 1.0, 1.0), Color.WHITE)
 	_check(r._batch.quad_count == q_before + 2, "batch quad/quad_cs accept negative extents for flipped sprites")
 	r._batch.begin()
+	# 回归：敌人生物步态（滚转/蠕动/弹跳/重踏）与距离联动、无 NaN
+	var el_mod = r._enemy_layer
+	var loc_v0: Dictionary = el_mod._compute_loco("virus", "", false, 12.0, Vector2.RIGHT, 0.0, 0.0, 0.0, 1.0, 11, 0.0, 0.0)
+	var loc_v1: Dictionary = el_mod._compute_loco("virus", "", false, 12.0, Vector2.RIGHT, 0.0, 30.0, 2.2, 1.4, 11, 0.0, 0.0)
+	_check(absf(float(loc_v1["rot"]) - float(loc_v0["rot"])) > 1.0, "enemy loco virus rolls with distance")
+	var loc_ba: Dictionary = el_mod._compute_loco("bacteria", "", false, 15.0, Vector2.DOWN, PI * 0.5, 18.0, 0.0, 1.2, 12, 0.0, 0.0)
+	_check(absf(angle_difference(float(loc_ba["rot"]), PI * 0.5)) < 0.25, "enemy loco bacteria aligns with vertical heading")
+	var loc_sp_air: Dictionary = el_mod._compute_loco("spore", "", false, 8.5, Vector2.RIGHT, 0.0, 22.0, 0.0, 1.0, 0, 0.0, 0.0)
+	_check(float(loc_sp_air["offset"].y) < -3.0 and float(loc_sp_air["sh_scale"].x) < 0.90, "enemy loco spore hops above shrunk shadow")
+	var loc_boss: Dictionary = el_mod._compute_loco("boss", "aegis", false, 24.0, Vector2.RIGHT, 0.0, 4.0, 0.0, 1.0, 0, 0.0, 0.0)
+	_check(float(loc_boss["stomp_ripple"]) >= 0.0 and float(loc_boss["stomp_ripple"]) < 1.0, "enemy loco boss aegis emits footstep ripple")
+	# 回归：敌人裂解死亡残影与伤害飘字模式过滤
+	var db_before: int = r._death_bursts.size()
+	r.on_event("kill", {"pos": Vector2(400, 300), "kind": "virus", "reward": 10})
+	_check(r._death_bursts.size() >= db_before + 1 or db_before >= 48, "kill event spawns lysis death burst")
+	r._floaters.clear()
+	r.damage_number_mode = "heavy"
+	r.on_event("hit", {"pos": Vector2(400, 300), "amount": 12.0, "heavy": false, "execute": false})
+	_check(r._floaters.size() == 0, "damage_number_mode=heavy filters light hit floaters")
+	r.on_event("hit", {"pos": Vector2(400, 300), "amount": 60.0, "heavy": true, "execute": false})
+	_check(r._floaters.size() == 1, "damage_number_mode=heavy keeps heavy hit floaters")
+	r.damage_number_mode = "off"
+	r.on_event("hit", {"pos": Vector2(400, 300), "amount": 120.0, "heavy": true, "execute": true})
+	_check(r._floaters.size() == 1, "damage_number_mode=off suppresses all hit floaters")
+	r.damage_number_mode = "all"
 
 
 # ══════════════════════════════════════════════════════════

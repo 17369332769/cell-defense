@@ -132,7 +132,9 @@ func on_event(kind: String, data: Dictionary) -> void:
 			var big: bool = amount >= 40.0 or is_heavy or is_execute
 			var c: Color = col.lerp(Color(1.0, 1.0, 1.0), 0.35)
 			var fsize: int = 24 if is_execute else (22 if big else 16)
-			add_floater(pos + Vector2(randf_range(-7.0, 7.0), -6.0), txt, c, fsize, 0.62, -36.0, randf_range(-10.0, 10.0))
+			var dm_mode: String = str(r.damage_number_mode)
+			if dm_mode == "all" or (dm_mode == "heavy" and big):
+				add_floater(pos + Vector2(randf_range(-7.0, 7.0), -6.0), txt, c, fsize, 0.62, -36.0, randf_range(-10.0, 10.0))
 			if is_execute:
 				_hit_execute_fx(pos, col)
 			elif is_heavy:
@@ -438,7 +440,8 @@ func _hit_execute_fx(pos: Vector2, col: Color) -> void:
 	spawn_burst(pos, slash_col, 8, 180.0, 380.0, 4.2, 6.2, 0.22, 0.42, false, 0.0, 2.4, "slash")
 	spawn_burst(pos, EXECUTE_MAGENTA.lightened(0.2), 4, 120.0, 260.0, 2.0, 3.4, 0.20, 0.36, true, 0.0, 2.4)
 	spawn_burst(pos, Color(1.0, 0.95, 0.82), 4, 80.0, 200.0, 1.4, 2.4, 0.18, 0.30, false, 0.0, 2.0)
-	add_floater(pos + Vector2(0.0, -30.0), "处决!", EXECUTE_AMBER, 28, 1.05, -42.0, 0.0)
+	if str(r.damage_number_mode) != "off":
+		add_floater(pos + Vector2(0.0, -30.0), "处决!", EXECUTE_AMBER, 28, 1.05, -42.0, 0.0)
 	add_shake(SHAKE_EXECUTE_AMP, SHAKE_EXECUTE_DUR)
 
 
@@ -519,9 +522,11 @@ func _event_kill(data: Dictionary) -> void:
 		spawn_burst(pos, kacc.lerp(Color(1.0, 0.70, 0.34), 0.5), 14, 40.0, 180.0, 1.6, 3.4, 0.35, 0.75, false, -30.0, 1.4, "dust")
 		spawn_burst(pos, Color(1.0, 0.95, 0.80), 10, 50.0, 190.0, 1.8, 3.4, 0.25, 0.55, true, 0.0, 2.0)
 		var ktxt: String = ("%s 击破  +%d 金" % [kvname, reward]) if kvname != "" else ("首领击破  +%d 金" % reward)
+		add_death_burst(pos, maxf(rad, 24.0), kcol, kacc, true)
 		add_floater(pos + Vector2(0.0, -26.0), ktxt, PALETTE.gold, 24, 1.5, -30.0, 0.0)
 		return
 
+	add_death_burst(pos, rad, col, accent, false)
 	match kind_name:
 		"virus":
 			spawn_burst(pos, accent, 10, 60.0, 210.0, 1.8, 3.4, 0.28, 0.58, false, 60.0, 1.9, "shard")
@@ -561,6 +566,22 @@ func _event_kill(data: Dictionary) -> void:
 			spawn_burst(pos, accent, 4, 30.0, 110.0, 1.2, 2.4, 0.22, 0.42, false, 20.0, 2.0)
 			add_ring(pos, 5.0, rad * 2.0, col, 0.28, 2.4, "ring")
 	add_floater(pos + Vector2(0.0, -14.0), "+%d" % reward, PALETTE.gold, 15, 0.75, -34.0, 0.0)
+
+
+func add_death_burst(pos: Vector2, rad: float, col: Color, accent: Color, is_boss: bool) -> void:
+	if r._death_bursts.size() >= 48:
+		r._death_bursts.pop_front()
+	r._fx_seq += 1
+	r._death_bursts.append({
+		"pos": pos,
+		"r": maxf(rad, 8.0),
+		"col": col,
+		"accent": accent,
+		"is_boss": is_boss,
+		"t": 0.0,
+		"dur": 0.30 if is_boss else 0.18,
+		"seed": float(r._fx_seq % 37) * 0.87,
+	})
 
 
 func add_telegraph(pos: Vector2, radius: float, dur: float, col: Color) -> void:

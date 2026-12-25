@@ -26,6 +26,7 @@ var hover_enabled: bool = false
 var allow_paused_hover: bool = false
 var touch_confirm_active: bool = false
 var upgrade_preview_info: Dictionary = {}
+var damage_number_mode: String = "all"  # "all" | "heavy" | "off"
 
 # ── 共享常量 ──────────────────────────────────────────────
 const VIEW_W := 1152.0
@@ -75,10 +76,12 @@ var _tw_cache: Dictionary = {}
 var _particles: Array = []
 var _beams: Array = []
 var _rings: Array = []
+var _death_bursts: Array = []
 var _floaters: Array = []
 var _tower_mem: Dictionary = {}
 var _tower_aim: Dictionary = {}
 var _enemy_dirs: Dictionary = {}
+var _enemy_loco: Dictionary = {}
 
 # 屏幕震动 / 全屏提示 / Boss 演出状态
 var _shake := Vector2.ZERO
@@ -275,6 +278,13 @@ func _process(delta: float) -> void:
 		if rt >= float(rg["dur"]):
 			_rings.remove_at(i)
 
+	for i in range(_death_bursts.size() - 1, -1, -1):
+		var db: Dictionary = _death_bursts[i]
+		var dbt: float = float(db["t"]) + dt
+		db["t"] = dbt
+		if dbt >= float(db["dur"]):
+			_death_bursts.remove_at(i)
+
 	for i in range(_telegraphs.size() - 1, -1, -1):
 		var tg: Dictionary = _telegraphs[i]
 		var tt: float = float(tg["t"]) + dt
@@ -307,6 +317,7 @@ func _process(delta: float) -> void:
 				m["up"] = up
 
 	_tower_layer.update_turret_aim(dt)
+	_enemy_layer.update_enemy_loco(dt)
 
 	if _enemy_dirs.size() > 400:
 		_enemy_dirs.clear()
@@ -410,10 +421,12 @@ func _reset_fx() -> void:
 	_particles.clear()
 	_beams.clear()
 	_rings.clear()
+	_death_bursts.clear()
 	_floaters.clear()
 	_tower_mem.clear()
 	_tower_aim.clear()
 	_enemy_dirs.clear()
+	_enemy_loco.clear()
 	_shake = Vector2.ZERO
 	_shake_amp = 0.0
 	_shake_dur = 0.0

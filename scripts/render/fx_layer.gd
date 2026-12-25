@@ -15,12 +15,43 @@ static func _with_a(c: Color, a: float) -> Color:
 
 
 func draw_rings() -> void:
-	if r._rings.is_empty():
+	if r._rings.is_empty() and r._death_bursts.is_empty():
 		return
 	var now: float = r._time
 	# 多环同屏时大面积实心圆盘降透（保留清晰锐利边缘细环）
 	var ring_dim: float = clampf(8.0 / maxf(float(r._rings.size()), 8.0), 0.28, 1.0)
 	b.begin()
+	# 细胞裂解死亡瞬间残影（与冲击波同批绘制，0 额外 DrawCall）
+	for db in r._death_bursts:
+		var dur_d: float = maxf(float(db["dur"]), 0.01)
+		var kd: float = clampf(float(db["t"]) / dur_d, 0.0, 1.0)
+		var ed: float = 1.0 - pow(1.0 - kd, 2.6)
+		var dp: Vector2 = db["pos"]
+		var dr: float = float(db["r"])
+		var dcol: Color = db["col"]
+		var dacc: Color = db["accent"]
+		var is_b: bool = bool(db["is_boss"])
+		var sd: float = float(db["seed"])
+		var fade_d: float = (1.0 - kd) * (1.0 - 0.3 * kd)
+		# 1. 初瞬膨胀闪白膜核（裂解爆破感）
+		if kd < 0.45:
+			var fk: float = 1.0 - kd / 0.45
+			var flash_r: float = dr * (0.95 + 0.55 * (1.0 - fk))
+			b.disc(dp, flash_r, Color(1.0, 0.98, 0.94, fk * fk * (0.62 if is_b else 0.48)))
+			b.disc(dp, flash_r * 1.28, Color(dacc.r, dacc.g, dacc.b, fk * 0.32))
+		# 2. 破裂细胞膜瓣向外崩解飞散
+		var petals: int = 8 if is_b else 6
+		var spread: float = dr * (0.35 + (1.55 if is_b else 1.25) * ed)
+		var psize: float = dr * (0.42 if is_b else 0.46) * (1.0 - 0.68 * kd)
+		for pi in range(petals):
+			var pa: float = sd + float(pi) * TAU / float(petals) + 0.18 * sin(sd + float(pi) * 2.1)
+			var pdir := Vector2(cos(pa), sin(pa))
+			var pp: Vector2 = dp + pdir * spread
+			var pc: Color = dcol if (pi % 2 == 0) else dacc
+			b.diamond(pp, pdir, psize * 1.15, psize * 0.52, Color(pc.r, pc.g, pc.b, fade_d * 0.72))
+			b.disc(pp, psize * 0.38, Color(1.0, 0.96, 0.90, fade_d * 0.48))
+		# 3. 柔和胞质消融外晕
+		b.ring_ribbon(dp, dr * (0.85 + 1.15 * ed), 0.0, TAU, 16, maxf(1.2, (3.6 if is_b else 2.2) * (1.0 - kd)), Color(dcol.r, dcol.g, dcol.b, fade_d * 0.55))
 	for rg in r._rings:
 		var dur: float = maxf(float(rg["dur"]), 0.01)
 		var k: float = clampf(float(rg["t"]) / dur, 0.0, 1.0)

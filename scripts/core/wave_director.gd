@@ -33,6 +33,7 @@ func _handle_leak(e: Dictionary) -> bool:
 	if g.health <= 0:
 		g.health = 0
 		g.state = "lost"
+		g._save.clear_run_autosave()
 		_finish(false)
 		g.event.emit("lost", {})
 		g.sfx.emit("lost")
@@ -383,6 +384,7 @@ func _summon_children(parent: Dictionary, kind: String, count: int, hp_ratio: fl
 func call_next_wave() -> bool:
 	if g.state != "ready":
 		return false
+	g.auto_wave_brake = ""
 	if g.ready_timer > 0.05:
 		var bonus: int = Data.EARLY_CALL_BASE + int(ceil(g.ready_timer)) * Data.EARLY_CALL_PER_SEC
 		g.gold += bonus

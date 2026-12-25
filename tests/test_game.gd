@@ -5336,3 +5336,34 @@ func _test_19_v4_settlement() -> void:
 	gn3.start_game(0)
 	_trigger_lost(gn3, 3, 600)
 	check(gn3.result.new_record and gn3.result.best_score == 600 and gn3.result.best_wave == 4 and gn3.highscores["petri|normal|normal"] == {"score": 600, "wave": 4, "stars": 1}, "普通模式：更高分算新纪录，写回 wave 取 max(3,4)=4", str(gn3.highscores["petri|normal|normal"]))
+
+	# v19：3 档出波节奏 + 断点自动存档/续关完整往返
+	var pa: String = _fresh_tmp_path("v19_autosave")
+	var ga = _new_game(1, false)
+	ga.autosave_path = pa
+	ga.select_difficulty(2)
+	ga.select_mode("endless")
+	ga.start_game(1)
+	ga.set_wave_auto_mode("manual")
+	var rt0: float = ga.ready_timer
+	ga.update(2.0)
+	check(ga.state == "ready" and approx(ga.ready_timer, rt0), "v19 手动开波模式：ready_timer 不自动倒计时")
+	ga.set_wave_auto_mode("fast")
+	ga.gold = 999
+	var tpos: Vector2 = Data.cell_center(Vector2i(6, 2))
+	check(ga.try_place_tower(tpos, "neutrophil"), "v19 准备：放白细胞塔")
+	check(ga.upgrade_tower(ga.towers[0], "laser"), "v19 准备：升激光分支")
+	ga.call_next_wave()
+	ga.spawn_queue.clear()
+	ga.enemies.clear()
+	ga.update(0.05)
+	check(ga.state == "ready" and ga.wave == 1 and ga.ready_timer <= 0.9, "v19 极速连波：清第 1 波后倒计时缩至 0.85s")
+	check(ga.has_run_autosave(), "v19 清波后自动写入断点存档")
+	var ga2 = _new_game(0, false)
+	ga2.autosave_path = pa
+	var asum: Dictionary = ga2.get_run_autosave_summary()
+	check(int(asum.get("wave", 0)) == 1 and str(asum.get("mode", "")) == "endless" and int(asum.get("towers_count", 0)) == 1, "v19 摘要读取正确")
+	check(ga2.resume_autosave(), "v19 断点续关成功")
+	check(ga2.state == "ready" and ga2.wave == 1 and ga2.map_index == 1 and ga2.difficulty_index == 2 and ga2.mode == "endless" and ga2.towers.size() == 1 and str(ga2.towers[0].branch) == "laser" and int(ga2.towers[0].level) == 2, "v19 续关精确还原地图/难度/模式/塔等级与分支")
+	ga2.clear_run_autosave()
+	check(not ga2.has_run_autosave(), "v19 清除断点存档生效")

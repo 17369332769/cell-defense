@@ -41,6 +41,9 @@ var rating_grade: String = ""
 var result: Dictionary = {}
 var highscores: Dictionary = {}
 var highscores_path: String = Data.HIGHSCORES_PATH
+var autosave_path: String = SaveStoreScript.DEFAULT_AUTOSAVE_PATH
+var wave_auto_mode: String = "auto"  # auto(4s) | fast(0.85s连波+首领/低血停顿) | manual(手动开波)
+var auto_wave_brake: String = ""     # "" | "boss" | "low_hp"
 var enemies: Array = []
 var towers: Array = []
 var spawn_queue: Array = []
@@ -170,12 +173,14 @@ func start_game(idx: int = -1) -> void:
 	health = Data.MAX_HEALTH
 	wave = 0
 	ready_timer = Data.AUTO_WAVE_DELAY
+	auto_wave_brake = ""
 	score = 0
 	rating_stars = 0
 	rating_grade = ""
 	result = {}
 	_reset_runtime()
 	_path._rebuild_flow()
+	_save.clear_run_autosave()
 	event.emit("restart", {})
 
 
@@ -184,6 +189,8 @@ func restart() -> void:
 
 
 func back_to_menu() -> void:
+	if state == "ready" and wave >= 1 and health > 0:
+		_save.save_run_autosave()
 	_apply_map_meta(map_index)
 	state = "menu"
 	paused = false
@@ -192,6 +199,7 @@ func back_to_menu() -> void:
 	health = Data.MAX_HEALTH
 	wave = 0
 	ready_timer = 0.0
+	auto_wave_brake = ""
 	score = 0
 	rating_stars = 0
 	rating_grade = ""
@@ -329,9 +337,15 @@ func update(delta: float) -> void:
 			zones.remove_at(i)
 
 	if state == "ready":
-		ready_timer -= dt
-		if ready_timer <= 0.0:
-			_wave.call_next_wave()
+		if wave_auto_mode == "manual":
+			pass
+		elif wave_auto_mode == "fast" and auto_wave_brake != "":
+			pass
+		else:
+			ready_timer -= dt
+			if ready_timer <= 0.0:
+				auto_wave_brake = ""
+				_wave.call_next_wave()
 
 	if state != "fighting":
 		return
@@ -422,12 +436,32 @@ func update(delta: float) -> void:
 		sfx.emit("wave_clear")
 		if mode == "normal" and wave >= Data.TOTAL_WAVES:
 			state = "won"
+			_save.clear_run_autosave()
 			_wave._finish(true)
 			event.emit("won", {})
 			sfx.emit("won")
 		else:
 			state = "ready"
-			ready_timer = Data.AUTO_WAVE_DELAY
+			auto_wave_brake = ""
+			if wave_auto_mode == "fast":
+				var nw: Dictionary = Data.wave_def(wave + 1)
+				var next_boss: bool = false
+				for ng in nw.get("groups", []):
+					var nk: String = str(ng.get("kind", ""))
+					if nk == "boss" or bool(Data.ENEMIES.get(nk, {}).get("is_boss", false)):
+						next_boss = true
+						break
+				if next_boss:
+					auto_wave_brake = "boss"
+					ready_timer = Data.AUTO_WAVE_DELAY
+				elif health <= 4:
+					auto_wave_brake = "low_hp"
+					ready_timer = Data.AUTO_WAVE_DELAY
+				else:
+					ready_timer = 0.85
+			else:
+				ready_timer = Data.AUTO_WAVE_DELAY
+			_save.save_run_autosave()
 
 
 func emit_sfx(sound_name: String) -> void:
@@ -729,6 +763,31 @@ func get_wave_preview(wave_index: int) -> Dictionary: return _wave.get_wave_prev
 func enemy_count_remaining() -> int: return _wave.enemy_count_remaining()
 func has_boss_alive() -> bool: return _wave.has_boss_alive()
 func get_primary_boss() -> Dictionary: return _wave.get_primary_boss()
+func set_wave_auto_mode(m: String) -> void:
+	if m != "auto" and m != "fast" and m != "manual":
+		return
+	wave_auto_mode = m
+	auto_wave_brake = ""
+	if state == "ready" and m == "fast" and wave >= 1:
+		ready_timer = minf(ready_timer, 0.85)
+
+
+func has_run_autosave() -> bool:
+	return not _save.get_run_autosave_summary().is_empty()
+
+
+func get_run_autosave_summary() -> Dictionary:
+	return _save.get_run_autosave_summary()
+
+
+func resume_autosave() -> bool:
+	return _save.resume_run_autosave()
+
+
+func clear_run_autosave() -> void:
+	_save.clear_run_autosave()
+
+
 func can_cast_skill(key: String) -> bool: return _skills.can_cast_skill(key)
 func cast_skill(key: String) -> bool: return _skills.cast_skill(key)
 func skill_state(key: String) -> Dictionary: return _skills.skill_state(key)

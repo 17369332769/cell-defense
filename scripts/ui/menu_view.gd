@@ -210,6 +210,7 @@ func request_restart() -> void:
 	u._panel_anim_t["pause"] = 0.0
 	u.menu_prep_open = false
 	u.codex_open = false
+	u.damage_drawer_open = false
 	u.result_tab = "waves"
 	u._pause_drag = ""
 	u._clear_feedback_state()
@@ -326,6 +327,14 @@ func handle_click(pos: Vector2) -> bool:
 		if u.MENU_START_RECT.has_point(pos):
 			u._flash_press("start")
 			u.open_menu_prep()
+		elif _has_run_autosave() and u.menu_resume_clear_rect().has_point(pos):
+			if u.game.has_method("clear_run_autosave"):
+				u.game.clear_run_autosave()
+			u._flash_press("menu_resume_clear")
+			u._sfx("click")
+		elif _has_run_autosave() and u.menu_resume_rect().has_point(pos):
+			u._flash_press("menu_resume")
+			resume_from_menu()
 		return true
 
 	# 2. 结算页：整页消费（再来一局 / 更换地图·难度 / 标签切换）
@@ -365,9 +374,29 @@ func handle_click(pos: Vector2) -> bool:
 		elif u.pause_sfx_slider_rect().has_point(pos):
 			u._pause_drag = "sfx"
 			u._overlay_view._apply_volume_from_x("sfx", pos.x, true)
-		elif not u.PAUSE_PANEL_RECT.has_point(pos):
-			# 点弹窗外遮罩：关闭并恢复到打开菜单前的暂停状态
-			close_pause_menu()
+		else:
+			var handled_pref: bool = false
+			var dmg_keys: Array = ["all", "heavy", "off"]
+			var wave_keys: Array = ["auto", "fast", "manual"]
+			for pi in range(3):
+				if u.pause_dmg_mode_rect(pi).has_point(pos):
+					u.damage_number_mode = str(dmg_keys[pi])
+					u.save_ui_prefs()
+					u._flash_press("pause_dmg_%d" % pi)
+					u._sfx("select")
+					handled_pref = true
+					break
+				if u.pause_wave_mode_rect(pi).has_point(pos):
+					if u.game.has_method("set_wave_auto_mode"):
+						u.game.set_wave_auto_mode(str(wave_keys[pi]))
+					u.save_ui_prefs()
+					u._flash_press("pause_wave_%d" % pi)
+					u._sfx("select")
+					handled_pref = true
+					break
+			if not handled_pref and not u.PAUSE_PANEL_RECT.has_point(pos):
+				# 点弹窗外遮罩：关闭并恢复到打开菜单前的暂停状态
+				close_pause_menu()
 		return true
 
 	if state != "ready" and state != "fighting":
@@ -385,6 +414,12 @@ func handle_click(pos: Vector2) -> bool:
 		if u.skill_rect(i).has_point(pos):
 			trigger_skill(Data.SKILL_ORDER[i])
 			return true
+	# 3d. v19 右下局内实时伤害统计折叠开关与展开面板
+	if u.damage_drawer_toggle_rect().has_point(pos):
+		u.toggle_damage_drawer()
+		return true
+	if u.damage_drawer_open and u.damage_drawer_rect().has_point(pos):
+		return true
 
 	# 4. 顶部栏：整条消费
 	if pos.y <= Data.FIELD_TOP:
@@ -450,6 +485,11 @@ func is_over_ui(pos: Vector2) -> bool:
 	for i in range(Data.SKILL_ORDER.size()):
 		if u.skill_rect(i).has_point(pos):
 			return true
+	# v19：右下实时伤害榜按钮与展开抽屉算 UI 命中
+	if u.damage_drawer_toggle_rect().has_point(pos):
+		return true
+	if u.damage_drawer_open and u.damage_drawer_rect().has_point(pos):
+		return true
 	if pos.y <= Data.FIELD_TOP or pos.y >= Data.FIELD_BOTTOM:
 		return true
 	if not u.selected_tower.is_empty() and u.selected_panel_rect().has_point(pos):
@@ -572,6 +612,7 @@ func _back_to_menu() -> void:
 	u._panel_anim_t["pause"] = 0.0
 	u.menu_prep_open = false
 	u.codex_open = false
+	u.damage_drawer_open = false
 	u.result_tab = "waves"
 	u._pause_drag = ""
 	u._clear_feedback_state()
@@ -716,6 +757,11 @@ func hover_at(pos: Vector2) -> String:
 			return "showcase_btn"
 		if u.codex_button_rect().has_point(pos):
 			return "codex_btn"
+		if _has_run_autosave():
+			if u.menu_resume_clear_rect().has_point(pos):
+				return "menu_resume_clear"
+			if u.menu_resume_rect().has_point(pos):
+				return "menu_resume"
 		return "start" if u.MENU_START_RECT.has_point(pos) else ""
 	if state == "won" or state == "lost":
 		if u.RESULT_RESTART_RECT.has_point(pos):
@@ -739,6 +785,11 @@ func hover_at(pos: Vector2) -> String:
 			return "music_slider"
 		if u.pause_sfx_slider_rect().has_point(pos):
 			return "sfx_slider"
+		for pi in range(3):
+			if u.pause_dmg_mode_rect(pi).has_point(pos):
+				return "pause_dmg_%d" % pi
+			if u.pause_wave_mode_rect(pi).has_point(pos):
+				return "pause_wave_%d" % pi
 		return ""
 	if state != "ready" and state != "fighting":
 		return ""
@@ -749,6 +800,8 @@ func hover_at(pos: Vector2) -> String:
 	for i in range(Data.SKILL_ORDER.size()):
 		if u.skill_rect(i).has_point(pos):
 			return "skill_%d" % i
+	if u.damage_drawer_toggle_rect().has_point(pos):
+		return "damage_drawer_toggle"
 	if pos.y <= Data.FIELD_TOP:
 		if state == "ready" and u.call_wave_rect().has_point(pos):
 			return "call_wave"
@@ -797,6 +850,7 @@ func _draw() -> void:
 		u._hud_view._draw_hud(state)
 		u._hud_view._draw_build_bar()
 		u._hud_view._draw_skill_bar()
+		u._hud_view._draw_damage_drawer()
 		if u._combo_alpha > 0.0 and u._combo_display >= 3 and not u.game.paused:
 			u._hud_view._draw_combo_badge()
 		# v17：Boss 顶部大血条（仅战斗中、无警报、未开菜单/手册时显示；点击穿透）
@@ -1010,9 +1064,53 @@ func _draw_menu() -> void:
 	u._draw_text_fit_center(vr.position.x + vr.size.x * 0.5, vr.position.y + vr.size.y * 0.5 + 24.0 * 0.35, "开始防御", 24, sc["text"], vr.size.x - 24.0, true)
 	_draw_showcase_button(u.showcase_button_rect())
 	_draw_codex_button(u.codex_button_rect())
+	if _has_run_autosave():
+		_draw_menu_resume_button()
 
 	# 3) 最底部极淡单行摘要（y=596，alpha 0.50）
 	u._draw_text_fit_center(cx, 596.0, _current_config_summary(), 11, u._a(pal.text_dim, 0.50), 760.0)
+
+
+func _has_run_autosave() -> bool:
+	return u.game != null and u.game.has_method("has_run_autosave") and bool(u.game.has_run_autosave())
+
+
+func resume_from_menu() -> void:
+	if u.game == null or not u.game.has_method("resume_autosave"):
+		return
+	if u.game.resume_autosave():
+		u.menu_prep_open = false
+		u.selected_tower = {}
+		u.selected_build_type = "neutrophil"
+		u._boss_warn_t = 0.0
+		u._boss_warn_variant = ""
+		u._banner_dismissed_wave = -1
+		u.pause_menu_open = false
+		u._paused_before_menu = false
+		u.codex_open = false
+		u._clear_feedback_state()
+		u._sfx("click")
+
+
+func _draw_menu_resume_button() -> void:
+	var sum: Dictionary = u.game.get_run_autosave_summary() if u.game.has_method("get_run_autosave_summary") else {}
+	if sum.is_empty():
+		return
+	var r: Rect2 = u.menu_resume_rect()
+	var hovered: bool = u._hover_id == "menu_resume"
+	var acc: Color = UI.C.mint
+	u._chip(r, acc, true, hovered, true, 11)
+	var cy: float = r.position.y + r.size.y * 0.5
+	UI.draw_icon(u, "play", Vector2(r.position.x + 17.0, cy), 11.0, Color(0.70, 1.0, 0.86, 0.98))
+	var wv: int = int(sum.get("wave", 1))
+	var mname: String = str(sum.get("map_name", ""))
+	var main_t: String = "继续上次对局 · 第 %d 波" % wv
+	u._draw_text_fit(Vector2(r.position.x + 29.0, r.position.y + 18.0), main_t, 12, Color(0.95, 1.0, 0.98, 0.98), r.size.x - 62.0, true)
+	var sub_t: String = "%s · 器官 %d · %d 金" % [mname, int(sum.get("health", 20)), int(sum.get("gold", 0))]
+	u._draw_text_fit(Vector2(r.position.x + 29.0, r.position.y + 33.5), sub_t, 9, Color(0.68, 0.90, 0.82, 0.90), r.size.x - 62.0, false)
+	var cr: Rect2 = u.menu_resume_clear_rect()
+	var chov: bool = u._hover_id == "menu_resume_clear"
+	u._text_center(cr.position.x + cr.size.x * 0.5, cr.position.y + cr.size.y * 0.5 + 4.0, "×", 13, Color(1.0, 0.55, 0.58, 0.96) if chov else Color(0.70, 0.82, 0.90, 0.65), true)
 
 
 ## v14c/v15：演武场入口按钮（星形图标 + 名称 + [G] 角标；青/紫荧光点缀）

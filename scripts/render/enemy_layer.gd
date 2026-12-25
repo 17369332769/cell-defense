@@ -28,6 +28,18 @@ static func _with_a(c: Color, a: float) -> Color:
 
 func enemy_dir(e: Dictionary, pos: Vector2) -> Vector2:
 	var eid: int = int(e.get("id", 0))
+	var kind: String = str(e.get("kind", "virus"))
+	var def: Dictionary = Data.ENEMIES.get(kind, {})
+	if bool(def.get("flying", false)) and r.game != null:
+		var gm = r.game.get("map")
+		if gm is Dictionary and gm.has("exit"):
+			var ex = gm["exit"]
+			if ex is Vector2i and Data.cell_in_bounds(ex):
+				var ed: Vector2 = Data.cell_center(ex) - pos
+				if ed.length_squared() > 9.0:
+					var edn: Vector2 = ed.normalized()
+					r._enemy_dirs[eid] = edn
+					return edn
 	var tc_v = e.get("target_cell", null)
 	if tc_v is Vector2i:
 		var tc: Vector2i = tc_v
@@ -42,6 +54,280 @@ func enemy_dir(e: Dictionary, pos: Vector2) -> Vector2:
 	if mem is Vector2:
 		return mem
 	return Vector2.RIGHT
+
+
+static func _loco_turn_speed(kind: String, is_boss: bool) -> float:
+	if is_boss:
+		return 5.0
+	match kind:
+		"sprinter":
+			return 12.5
+		"spore", "aerosol":
+			return 10.0
+		"bacteria", "splitter":
+			return 8.5
+		_:
+			return 7.5
+
+
+func update_enemy_loco(dt: float) -> void:
+	if r.game == null:
+		return
+	var enemies = r.game.enemies
+	if not (enemies is Array):
+		return
+	var paused: bool = str(r.game.get("state")) == "paused"
+	var alive: Dictionary = {}
+	for e in enemies:
+		if not (e is Dictionary):
+			continue
+		var eid: int = int(e.get("id", 0))
+		alive[eid] = true
+		var kind: String = str(e.get("kind", "virus"))
+		var def: Dictionary = Data.ENEMIES.get(kind, {})
+		var is_boss: bool = bool(def.get("is_boss", false))
+		var radius: float = maxf(float(e.get("radius", def.get("radius", 12.0))), 6.0)
+		var pos: Vector2 = e.get("pos", Vector2.ZERO)
+		var raw_dir: Vector2 = enemy_dir(e, pos)
+		var prog: float = float(e.get("progress", -1.0))
+		var st = r._enemy_loco.get(eid, null)
+		if not (st is Dictionary):
+			var init_ang: float = raw_dir.angle() if raw_dir.length_squared() > 0.01 else 0.0
+			var init_dist: float = prog if prog >= 0.0 else 0.0
+			r._enemy_loco[eid] = {
+				"pos": pos,
+				"heading": init_ang,
+				"dist": init_dist,
+				"roll": fposmod(float(eid) * 1.37, TAU),
+				"roll_dir": -1.0 if raw_dir.x < -0.1 else 1.0,
+				"step_t": 0.0,
+				"speed_blend": 1.0,
+				"last_prog": prog,
+			}
+			continue
+		if paused:
+			continue
+		var prev_pos: Vector2 = st["pos"]
+		var dp: Vector2 = pos - prev_pos
+		var moved: float = dp.length()
+		var dist_step: float = moved
+		if prog >= 0.0:
+			var lp: float = float(st["last_prog"])
+			if lp >= 0.0 and prog >= lp:
+				dist_step = maxf(moved, prog - lp)
+			st["last_prog"] = prog
+		var target_dir: Vector2 = dp.normalized() if moved > 0.04 else raw_dir
+		var target_ang: float = target_dir.angle() if target_dir.length_squared() > 0.01 else float(st["heading"])
+		var cur_ang: float = float(st["heading"])
+		var diff: float = angle_difference(cur_ang, target_ang)
+		var max_turn: float = _loco_turn_speed(kind, is_boss) * dt
+		if absf(diff) <= max_turn:
+			cur_ang = target_ang
+		else:
+			cur_ang += signf(diff) * max_turn
+		st["heading"] = wrapf(cur_ang, -PI, PI)
+		st["pos"] = pos
+		st["dist"] = float(st["dist"]) + dist_step
+		var rdir: float = float(st["roll_dir"])
+		if dp.x < -0.08:
+			rdir = -1.0
+		elif dp.x > 0.08:
+			rdir = 1.0
+		st["roll_dir"] = rdir
+		st["roll"] = wrapf(float(st["roll"]) + (dist_step * rdir) / maxf(radius * 1.08, 8.0), -TAU, TAU)
+		var target_blend: float = 1.0 if moved > 0.02 else 0.0
+		st["speed_blend"] = lerpf(float(st["speed_blend"]), target_blend, clampf(dt * 8.0, 0.0, 1.0))
+	if r._enemy_loco.size() > alive.size():
+		for k in r._enemy_loco.keys():
+			if not alive.has(k):
+				r._enemy_loco.erase(k)
+
+
+static func _compute_loco(kind: String, bvar: String, flying: bool, radius: float, dir: Vector2, heading: float, dist: float, roll_ang: float, t: float, eid: int, sprint_t: float, slow: float) -> Dictionary:
+	var seed: float = float(eid % 97) * 0.6180339887 * TAU
+	var hdir := Vector2(cos(heading), sin(heading))
+	var perp := Vector2(-hdir.y, hdir.x)
+	var offset := Vector2.ZERO
+	var rot: float = 0.0
+	var scl := Vector2.ONE
+	var sh_scale := Vector2.ONE
+	var sh_alpha: float = 1.0
+	var sh_off := Vector2.ZERO
+	var stomp_ripple: float = -1.0
+	var wake: float = 0.0
+	var slow_damp: float = 0.72 if slow > 0.0 else 1.0
+
+	if kind == "boss":
+		match bvar:
+			"sky_lord":
+				# 空袭噬菌王：重翼节律振翅悬掠 + 压弯倾斜
+				var wf: float = t * (3.6 if slow > 0.0 else 4.6) + seed
+				var flap: float = sin(wf)
+				var flare: float = cos(wf)
+				offset = Vector2(sin(wf * 0.5) * 2.0, -6.5 + flap * 4.4)
+				rot = clampf(hdir.x, -1.0, 1.0) * 0.16 + sin(wf * 0.5) * 0.07
+				scl = Vector2(1.0 + 0.11 * flare, 1.0 - 0.07 * flare)
+				var alt: float = clampf((-offset.y) / 11.0, 0.0, 1.0)
+				sh_scale = Vector2(0.96 - 0.16 * alt, 0.96 - 0.16 * alt)
+				sh_alpha = 0.88 - 0.24 * alt
+				sh_off = Vector2(offset.x * 0.5, 9.0)
+			"brood":
+				# 增殖母体：厚重蠕动搏动前涌 + 孢子黏液尾迹
+				var ph_b: float = dist * 0.095 + seed
+				var heave: float = sin(ph_b)
+				offset = hdir * (-cos(ph_b) * 2.8 * slow_damp) + Vector2(0.0, -absf(sin(ph_b * 0.5)) * 2.6)
+				rot = sin(ph_b * 0.5) * 0.085
+				scl = Vector2(1.0 + 0.11 * heave, 1.0 - 0.09 * heave)
+				sh_scale = Vector2(1.0 + 0.09 * heave, 1.0 - 0.05 * heave)
+				sh_off = Vector2(offset.x * 0.55, 0.0)
+				wake = 0.72
+			"apex":
+				# 终极耐药体：掠食巨兽沉重交替大步 + 震地微纹
+				var cyc_a: float = dist * 0.036 + seed * 0.15915
+				var step_u: float = fposmod(cyc_a, 1.0)
+				var side_a: float = 1.0 if (int(floor(cyc_a)) % 2 == 0) else -1.0
+				var lift_a: float = sin(step_u * PI)
+				var imp_a: float = pow(maxf(0.0, 1.0 - step_u * 3.6), 2.0)
+				offset = hdir * (lift_a * 2.4 * slow_damp) + Vector2(0.0, -lift_a * 4.4 + imp_a * 2.4)
+				rot = side_a * (0.105 * lift_a - 0.035 * imp_a) + clampf(hdir.x, -1.0, 1.0) * 0.05
+				scl = Vector2(1.0 + 0.10 * imp_a - 0.03 * lift_a, 1.0 - 0.10 * imp_a + 0.05 * lift_a)
+				sh_scale = Vector2(1.0 + 0.12 * imp_a - 0.08 * lift_a, 1.0 + 0.10 * imp_a - 0.08 * lift_a)
+				sh_alpha = 1.0 + 0.22 * imp_a - 0.14 * lift_a
+				sh_off = Vector2(offset.x * 0.5, 0.0)
+				if step_u < 0.56:
+					stomp_ripple = step_u / 0.56
+			_:
+				# 重盾超级细菌（及默认 Boss）：巨像重甲踏步 + 震地微纹
+				var cyc_g: float = dist * 0.034 + seed * 0.15915
+				var step_g: float = fposmod(cyc_g, 1.0)
+				var side_g: float = 1.0 if (int(floor(cyc_g)) % 2 == 0) else -1.0
+				var lift_g: float = sin(step_g * PI)
+				var imp_g: float = pow(maxf(0.0, 1.0 - step_g * 3.8), 2.0)
+				offset = Vector2(side_g * lift_g * 1.4, -lift_g * 3.8 + imp_g * 2.2)
+				rot = side_g * (0.095 * lift_g - 0.035 * imp_g)
+				scl = Vector2(1.0 + 0.095 * imp_g - 0.03 * lift_g, 1.0 - 0.095 * imp_g + 0.04 * lift_g)
+				sh_scale = Vector2(1.0 + 0.12 * imp_g - 0.07 * lift_g, 1.0 + 0.10 * imp_g - 0.07 * lift_g)
+				sh_alpha = 1.0 + 0.24 * imp_g - 0.14 * lift_g
+				if step_g < 0.54:
+					stomp_ripple = step_g / 0.54
+	elif flying:
+		if kind == "phage":
+			# 噬菌体：掠食俯冲滑翔 + 航向压弯
+			var sw_f: float = t * (2.8 if slow > 0.0 else 3.8) + seed
+			var swoop: float = sin(sw_f)
+			offset = Vector2(cos(sw_f * 0.5) * 1.8, -7.2 + swoop * 4.2)
+			rot = clampf(hdir.x, -1.0, 1.0) * 0.17 + sin(sw_f * 0.7) * 0.09
+			scl = Vector2(1.0 - 0.06 * swoop, 1.0 + 0.07 * swoop)
+			var alt_p: float = clampf((-offset.y) / 12.0, 0.0, 1.0)
+			sh_scale = Vector2(0.92 - 0.16 * alt_p, 0.92 - 0.16 * alt_p)
+			sh_alpha = 0.92 - 0.22 * alt_p
+		else:
+			# 飞沫：轻柔气流双频浮沉 + 微旋
+			var dr_f: float = t * (2.0 if slow > 0.0 else 2.8) + seed
+			var bob: float = sin(dr_f)
+			offset = Vector2(cos(dr_f * 0.65) * 2.2, -5.8 + bob * 3.8)
+			rot = wrapf(t * 0.35 + sin(dr_f * 0.5) * 0.22 + seed, -TAU, TAU)
+			scl = Vector2(1.0 + 0.06 * cos(dr_f), 1.0 - 0.06 * cos(dr_f))
+			var alt_a: float = clampf((-offset.y) / 10.0, 0.0, 1.0)
+			sh_scale = Vector2(0.90 - 0.15 * alt_a, 0.90 - 0.15 * alt_a)
+			sh_alpha = 0.90 - 0.20 * alt_a
+	else:
+		match kind:
+			"virus":
+				# 病毒：棘突抓地顺向滚动 + 滚过棘突时的微弹起伏
+				rot = roll_ang
+				var bump: float = absf(sin(roll_ang * 2.5))
+				offset = Vector2(0.0, -bump * 2.1 * slow_damp)
+				var comp: float = 0.5 - bump
+				scl = Vector2(1.0 + 0.07 * comp, 1.0 - 0.07 * comp)
+				sh_scale = Vector2(1.0 + 0.06 * comp, 1.0 + 0.04 * comp)
+				sh_alpha = 1.0 + 0.08 * comp
+			"bacteria":
+				# 耐药杆菌：沿行进方向蠕动伸展—收腹前涌（蚯蚓/毛毛虫式爬行）
+				var ph_ba: float = dist * 0.145 + seed
+				var wave_ba: float = sin(ph_ba)
+				var surge_ba: float = -cos(ph_ba) * 2.5 * slow_damp
+				var sway_ba: float = sin(ph_ba * 0.5) * 1.4
+				offset = hdir * surge_ba + perp * sway_ba
+				rot = heading + sin(ph_ba) * 0.11
+				scl = Vector2(1.0 + 0.16 * wave_ba, 1.0 - 0.11 * wave_ba)
+				var ax_ba: float = absf(hdir.x)
+				var ay_ba: float = absf(hdir.y)
+				sh_scale = Vector2(1.0 + (0.12 * ax_ba - 0.05 * ay_ba) * wave_ba, 1.0 + (0.12 * ay_ba - 0.05 * ax_ba) * wave_ba)
+				sh_off = offset * 0.55
+				wake = 0.52
+			"spore":
+				# 毒性孢子：轻快弹性小跳步（落地蓄力压扁 → 蹬起拉长腾空 + 影随高度缩胀）
+				var hop_u: float = fposmod(dist * 0.028 + seed * 0.15915, 1.0)
+				if hop_u < 0.22:
+					var coil: float = sin((hop_u / 0.22) * PI)
+					offset = Vector2(0.0, coil * 1.1)
+					rot = clampf(dir.x, -1.0, 1.0) * (0.08 * coil)
+					scl = Vector2(1.0 + 0.18 * coil, 1.0 - 0.16 * coil)
+					sh_scale = Vector2(1.0 + 0.14 * coil, 1.0 + 0.12 * coil)
+					sh_alpha = 1.0 + 0.20 * coil
+				else:
+					var u_air: float = (hop_u - 0.22) / 0.78
+					var arc: float = sin(u_air * PI)
+					offset = Vector2(0.0, -arc * 7.0 * slow_damp)
+					rot = clampf(dir.x, -1.0, 1.0) * (0.22 * cos(u_air * PI))
+					scl = Vector2(1.0 - 0.11 * arc, 1.0 + 0.13 * arc)
+					sh_scale = Vector2(1.0 - 0.30 * arc, 1.0 - 0.30 * arc)
+					sh_alpha = 1.0 - 0.36 * arc
+			"sprinter":
+				# 鞭毛菌：平滑摆头 S 形蛇游 + 甩尾脉冲加速推进
+				var sp_on: bool = sprint_t > 0.0
+				var ph_sp: float = dist * (0.175 if sp_on else 0.15) + seed
+				var yaw_sp: float = sin(ph_sp) * (0.19 if sp_on else 0.13)
+				var kick_sp: float = sin(ph_sp * 2.0)
+				offset = hdir * (kick_sp * (2.6 if sp_on else 1.7) * slow_damp) + perp * (sin(ph_sp - 0.7) * (2.6 if sp_on else 1.9))
+				rot = heading + yaw_sp
+				var base_sx: float = 1.15 if sp_on else 1.04
+				var base_sy: float = 0.87 if sp_on else 0.96
+				scl = Vector2(base_sx + 0.09 * kick_sp, base_sy - 0.06 * kick_sp)
+				sh_scale = Vector2(1.06 + 0.08 * kick_sp, 0.92)
+				sh_off = offset * 0.55
+				wake = 0.85 if sp_on else 0.55
+			"shield":
+				# 护盾菌：厚重左右摇摆踏步（扛重甲交替落脚）
+				var ph_sh: float = dist * 0.115 + seed
+				var wad: float = sin(ph_sh)
+				var lift_sh: float = absf(wad)
+				var imp_sh: float = pow(1.0 - lift_sh, 2.5)
+				offset = Vector2(wad * 1.3, -lift_sh * 3.3 * slow_damp + imp_sh * 1.2)
+				rot = wad * 0.145
+				scl = Vector2(1.0 + 0.09 * imp_sh - 0.04 * lift_sh, 1.0 - 0.09 * imp_sh + 0.05 * lift_sh)
+				sh_scale = Vector2(1.0 + 0.10 * imp_sh - 0.09 * lift_sh, 1.0 + 0.08 * imp_sh - 0.08 * lift_sh)
+				sh_alpha = 1.0 + 0.18 * imp_sh - 0.12 * lift_sh
+				sh_off = Vector2(wad * 0.8, 0.0)
+			"splitter":
+				# 分裂菌：沿行进方向双叶交替牵拉爬行（有丝分裂拉扯感）
+				var ph_sl: float = dist * 0.132 + seed
+				var tug: float = sin(ph_sl)
+				offset = hdir * (-cos(ph_sl) * 2.3 * slow_damp) + perp * (sin(ph_sl * 0.5) * 1.7)
+				rot = heading + tug * 0.16
+				scl = Vector2(1.0 + 0.17 * tug, 1.0 - 0.11 * tug)
+				var ax_sl: float = absf(hdir.x)
+				var ay_sl: float = absf(hdir.y)
+				sh_scale = Vector2(1.0 + (0.13 * ax_sl - 0.05 * ay_sl) * tug, 1.0 + (0.13 * ay_sl - 0.05 * ax_sl) * tug)
+				sh_off = offset * 0.55
+				wake = 0.45
+			_:
+				var ph_df: float = dist * 0.12 + seed
+				offset = Vector2(0.0, -absf(sin(ph_df)) * 2.4)
+				rot = sin(ph_df) * 0.08
+	return {
+		"offset": offset,
+		"rot": rot,
+		"scale": scl,
+		"sh_scale": sh_scale,
+		"sh_alpha": sh_alpha,
+		"sh_off": sh_off,
+		"stomp_ripple": stomp_ripple,
+		"wake": wake,
+		"hdir": hdir,
+		"dist": dist,
+	}
 
 
 static func hp_color(ratio: float) -> Color:
@@ -214,9 +500,12 @@ func enemy_stage_data(e: Dictionary) -> Dictionary:
 	if sprint_t > 0.0:
 		col = col.lerp(Color(1.0, 1.0, 0.85), 0.25)
 		accent = accent.lerp(Color(1.0, 1.0, 1.0), 0.30)
-	var draw_pos: Vector2 = pos
-	if flying:
-		draw_pos = pos + Vector2(0.0, sin(t * 2.6) * 3.2 - 5.0)
+	var loco_st = r._enemy_loco.get(eid, null)
+	var heading: float = float(loco_st["heading"]) if (loco_st is Dictionary) else (dir.angle() if dir.length_squared() > 0.01 else 0.0)
+	var dist_traveled: float = float(loco_st["dist"]) if (loco_st is Dictionary) else maxf(float(e.get("progress", 0.0)), 0.0)
+	var roll_ang: float = float(loco_st["roll"]) if (loco_st is Dictionary) else fposmod(dist_traveled / maxf(radius * 1.08, 8.0) + float(eid) * 1.37, TAU)
+	var loco: Dictionary = _compute_loco(kind, vkey, flying, radius, dir, heading, dist_traveled, roll_ang, t, eid, sprint_t, slow)
+	var draw_pos: Vector2 = pos + loco["offset"]
 	return {
 		"e": e, "kind": kind, "def": def, "pos": pos, "radius": radius, "hp": hp, "max_hp": max_hp,
 		"slow": slow, "t": t, "dir": dir, "shield_ratio": shield_ratio, "shield_max": shield_max, "sprint_t": sprint_t,
@@ -225,6 +514,7 @@ func enemy_stage_data(e: Dictionary) -> Dictionary:
 		"is_boss": is_boss, "fa": fa, "draw_pos": draw_pos,
 		"boss_variant": vkey, "boss_name": vname, "boss_tint": vtint,
 		"mkey": str(e.get("mutation", "")), "frenzy_on": bool(e.get("frenzy", false)),
+		"loco": loco,
 	}
 
 
@@ -232,19 +522,43 @@ func draw_enemy_shadow_glow(d: Dictionary) -> void:
 	var pos: Vector2 = d["pos"]
 	var radius: float = d["radius"]
 	var alpha: float = d["alpha"]
-	var t: float = d["t"]
 	var col: Color = d["col"]
 	var accent: Color = d["accent"]
 	var draw_pos: Vector2 = d["draw_pos"]
 	var flying: bool = d["flying"]
 	var is_boss: bool = d["is_boss"]
 	var appear: float = d["appear"]
+	var loco: Dictionary = d["loco"]
+	var sh_scl: Vector2 = loco["sh_scale"]
+	var sh_a: float = float(loco["sh_alpha"])
+	var sh_off: Vector2 = loco["sh_off"]
+	var foot_pos: Vector2 = pos + Vector2(0.0, radius * (0.95 if flying else 0.90) + (14.0 if flying else 0.0)) + sh_off
+	# 1. 重型 Boss 踏地微纹（合批 0 额外 DC）
+	var srp: float = float(loco["stomp_ripple"])
+	if srp >= 0.0 and srp < 1.0 and appear > 0.5:
+		var rrad: float = radius * (0.76 + 0.98 * srp) * appear
+		var rcol: Color = accent.lerp(col, 0.42)
+		b.ring(foot_pos, rrad, Color(rcol.r, rcol.g, rcol.b, (1.0 - srp) * (1.0 - srp) * 0.44 * alpha), false)
+	# 2. 爬行 / 游动类生物尾后流体微滴尾迹（合批 0 额外 DC）
+	var wake: float = float(loco["wake"])
+	if wake > 0.01 and appear > 0.5:
+		var hdir: Vector2 = loco["hdir"]
+		var back: Vector2 = -hdir
+		var dist_w: float = float(loco["dist"])
+		var n_dots: int = 3 if is_boss else 2
+		for wi in range(n_dots):
+			var wu: float = fposmod(dist_w * 0.045 + float(wi) / float(n_dots), 1.0)
+			var wp: Vector2 = pos + Vector2(0.0, radius * 0.32) + back * (radius * (0.65 + 1.08 * wu))
+			var wr: float = radius * (0.21 - 0.11 * wu)
+			b.disc(wp, wr, Color(col.r, col.g, col.b, (1.0 - wu) * 0.30 * wake * alpha))
+			b.disc(wp, wr * 0.48, Color(accent.r, accent.g, accent.b, (1.0 - wu) * 0.24 * wake * alpha))
+	# 3. 随步态 / 跳高 / 踏地动态缩胀的接触影
 	if flying:
-		var sr: float = radius * (0.86 - 0.04 * sin(t * 2.6))
-		b.ellipse(pos + Vector2(0.0, radius * 0.95 + 14.0), sr, sr * 0.36, Color(0.0, 0.01, 0.02, 0.27 * alpha))
+		var sr: float = radius * 0.88 * appear
+		b.ellipse(foot_pos, sr * sh_scl.x, sr * 0.36 * sh_scl.y, Color(0.0, 0.01, 0.02, clampf(0.28 * sh_a, 0.05, 0.48) * alpha))
 	else:
-		var sr2: float = radius * 1.04
-		b.ellipse(pos + Vector2(0.0, radius * 0.92), sr2, sr2 * 0.40, Color(0.0, 0.01, 0.02, 0.36 * alpha))
+		var sr2: float = radius * 1.04 * appear
+		b.ellipse(foot_pos, sr2 * sh_scl.x, sr2 * 0.40 * sh_scl.y, Color(0.0, 0.01, 0.02, clampf(0.38 * sh_a, 0.08, 0.58) * alpha))
 	var g_rad: float = radius * appear
 	if g_rad > 1.0:
 		# 深色高对比背衬柔影：在强荧光地面/毒雾/弹幕中稳住敌人轮廓（合批 0 额外 DC）
@@ -258,21 +572,30 @@ func draw_enemy_sprite_tex(d: Dictionary, etex: Texture2D, fn: int, fw: float, f
 	var radius: float = d["radius"]
 	var alpha: float = d["alpha"]
 	var t: float = d["t"]
-	var dir: Vector2 = d["dir"]
 	var sprint_t: float = d["sprint_t"]
+	var slow: float = d["slow"]
 	var is_boss: bool = d["is_boss"]
 	var fa: float = d["fa"]
 	var draw_pos: Vector2 = d["draw_pos"]
 	var appear: float = d["appear"]
-	var efps: float = V8_ENEMY_FPS
-	if kind == "sprinter" and sprint_t > 0.0:
-		efps = V8_SPRINTER_FPS
+	var loco: Dictionary = d["loco"]
+	var dist_f: float = float(loco["dist"])
+	# 序列帧播放速度与真实行进距离联动：减速时步频变慢、冲刺时尾鞭加速，杜绝“滑冰脱节”
+	var efidx: int
+	if kind == "sprinter":
+		var sp_mul: float = 0.16 if sprint_t > 0.0 else 0.11
+		efidx = int(floor(t * (4.5 if sprint_t > 0.0 else 2.6) + dist_f * sp_mul))
 	elif is_boss:
-		efps = 6.0
-	var efidx: int = int(floor(t * efps))
+		efidx = int(floor(t * (2.6 if slow > 0.0 else 3.8) + dist_f * 0.085))
+	elif bool(d["flying"]):
+		efidx = int(floor(t * (5.0 if slow > 0.0 else 7.5) + dist_f * 0.04))
+	else:
+		efidx = int(floor(t * (2.0 if slow > 0.0 else 3.0) + dist_f * 0.105))
 	var esize: float = V8_BOSS_SPRITE_SIZE if is_boss else radius * V8_ENEMY_SIZE_MULT
 	var eh: float = esize * 0.5
-	var erot: float = dir.angle() if (kind == "sprinter" and dir.length_squared() > 0.01) else 0.0
+	var erot: float = float(loco["rot"])
+	var lscl: Vector2 = loco["scale"]
+	var fscl := Vector2(appear * lscl.x, appear * lscl.y)
 	var ecol_mod := Color(1.0, 1.0, 1.0, alpha)
 	if fa > 0.0:
 		var ob: float = 1.0 + 1.3 * fa
@@ -280,21 +603,13 @@ func draw_enemy_sprite_tex(d: Dictionary, etex: Texture2D, fn: int, fw: float, f
 	if is_boss and not dedicated_boss_tex:
 		var bt: Color = d.get("boss_tint", Color.WHITE)
 		ecol_mod = Color(ecol_mod.r * bt.r, ecol_mod.g * bt.g, ecol_mod.b * bt.b, ecol_mod.a)
-	if erot == 0.0:
-		var wsize: float = esize * appear
-		var dest := Rect2(draw_pos.x - wsize * 0.5, draw_pos.y - wsize * 0.5, wsize, wsize)
-		if fn <= 1:
-			r.draw_texture_rect(etex, dest, false, ecol_mod)
-		else:
-			r.draw_texture_rect_region(etex, dest, Rect2(fw * float(posmod(efidx, fn)), 0.0, fw, fh), ecol_mod)
+	var dest2 := Rect2(-eh, -eh, esize, esize)
+	r._set_local(draw_pos, erot, fscl)
+	if fn <= 1:
+		r.draw_texture_rect(etex, dest2, false, ecol_mod)
 	else:
-		r._set_local(draw_pos, erot, Vector2(appear, appear))
-		var dest2 := Rect2(-eh, -eh, esize, esize)
-		if fn <= 1:
-			r.draw_texture_rect(etex, dest2, false, ecol_mod)
-		else:
-			r.draw_texture_rect_region(etex, dest2, Rect2(fw * float(posmod(efidx, fn)), 0.0, fw, fh), ecol_mod)
-		r._reset_local()
+		r.draw_texture_rect_region(etex, dest2, Rect2(fw * float(posmod(efidx, fn)), 0.0, fw, fh), ecol_mod)
+	r._reset_local()
 
 
 func draw_enemy_sprite(d: Dictionary) -> void:
@@ -318,7 +633,10 @@ func draw_enemy_sprite(d: Dictionary) -> void:
 		var fn: int = Data.UI_THEME.sheet_frame_count(etex)
 		draw_enemy_sprite_tex(d, etex, fn, float(etex.get_width()) / float(maxi(fn, 1)), float(etex.get_height()), has_dedicated)
 	else:
-		r._set_local(draw_pos, rot, Vector2(appear, appear))
+		var loco_fb: Dictionary = d["loco"]
+		var ls_fb: Vector2 = loco_fb["scale"]
+		var rot_fb: float = float(loco_fb["rot"]) if (kind != "virus") else rot
+		r._set_local(draw_pos, rot_fb, Vector2(appear * ls_fb.x, appear * ls_fb.y))
 		UnitFallback.draw_enemy_body(r, kind, radius, col, accent, t, alpha, dir, sprint_t, shield_ratio, enraged)
 		r._reset_local()
 

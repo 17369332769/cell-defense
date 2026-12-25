@@ -498,9 +498,26 @@ func _draw_pause_overlay() -> void:
 	# v7：分轨音量滑条
 	_draw_volume_row(u.pause_music_slider_rect(), "背景音乐", u.music_volume, UI.C.cyan, "music", u._pause_drag == "music")
 	_draw_volume_row(u.pause_sfx_slider_rect(), "战斗音效", u.sfx_volume, UI.C.gold, "sfx", u._pause_drag == "sfx")
+	# v19：伤害飘字精简开关 + 出波节奏切换
+	_draw_pause_pref_row("伤害飘字", 523.0, ["完整", "仅重击", "关闭"], ["all", "heavy", "off"], str(u.damage_number_mode), "pause_dmg", UI.C.cyan, true)
+	var cur_wm: String = str(u._menu_view._game_get("wave_auto_mode", "auto"))
+	_draw_pause_pref_row("出波节奏", 553.0, ["自动 4s", "极速连波", "手动开波"], ["auto", "fast", "manual"], cur_wm, "pause_wave", UI.C.mint, false)
 	u._draw_text_fit_center(cx, u.PAUSE_PANEL_RECT.end.y - 14.0, u.PAUSE_HOTKEY_HINT, 10, UI.a(UI.C.text_dim, 0.88), u.PAUSE_PANEL_RECT.size.x - 40.0)
 	u.draw_set_transform(Vector2.ZERO)
 	u._cur_alpha = 1.0
+
+
+## v19：暂停页 3 段式光学偏好切换行
+func _draw_pause_pref_row(label: String, cy: float, names: Array, keys: Array, current: String, id_prefix: String, accent: Color, is_dmg: bool) -> void:
+	u._text_left_mid(426.0, cy, label, 11, Color(0.86, 0.93, 1.0, 0.94), true)
+	for i in range(3):
+		var r: Rect2 = u.pause_dmg_mode_rect(i) if is_dmg else u.pause_wave_mode_rect(i)
+		var bid: String = "%s_%d" % [id_prefix, i]
+		var active: bool = current == str(keys[i])
+		var hovered: bool = u._hover_id == bid
+		u._chip(r, accent, active, hovered, active or hovered, 7)
+		var tc: Color = Color(0.98, 1.0, 1.0, 0.98) if active else (Color(0.92, 0.96, 1.0, 0.95) if hovered else UI.a(UI.C.text_sub, 0.90))
+		u._draw_text_fit_center(r.position.x + r.size.x * 0.5, r.position.y + r.size.y * 0.5 + 3.5, str(names[i]), 10, tc, r.size.x - 8.0, active)
 
 
 ## v7：一行暂停页音量滑条（左侧标签 + 轨道/填充/圆钮 + 右侧百分比）

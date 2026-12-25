@@ -31,6 +31,7 @@ const MAP_CARD_GAP := 12.0
 const MAP_CARD_Y := 186.0
 const MENU_SHOWCASE_RECT := Rect2(446, 398, 124, 38)
 const MENU_CODEX_RECT := Rect2(582, 398, 124, 38)
+const MENU_RESUME_RECT := Rect2(446, 450, 260, 42)
 const PREP_PANEL_RECT := Rect2(256, 76, 640, 496)
 const PREP_CLOSE_RECT := Rect2(852, 90, 30, 30)
 const PREP_PREV_RECT := Rect2(276, 206, 38, 64)
@@ -47,7 +48,7 @@ const PREP_MODE_W := 108.0
 const PREP_MODE_GAP := 8.0
 const PREP_MODE_Y := 424.0
 const PREP_DOT_CY := 348.0
-const PAUSE_PANEL_RECT := Rect2(376, 124, 400, 422)
+const PAUSE_PANEL_RECT := Rect2(376, 124, 400, 476)
 const PAUSE_RESUME_RECT := Rect2(426, 270, 300, 48)
 const PAUSE_RESTART_RECT := Rect2(426, 330, 300, 48)
 const PAUSE_BACK_RECT := Rect2(426, 390, 300, 48)
@@ -105,6 +106,9 @@ var _press_t: float = 0.0
 var _sell_confirm_tid: int = -1                  # v19：待二次确认出售的塔 id
 var _sell_confirm_t: float = 0.0                 # v19：出售二次确认剩余秒数
 var _hovered_enemy: Dictionary = {}              # v19：战场悬停敌人实时查看（不拦截点击）
+var damage_number_mode: String = "all"           # v19：伤害飘字模式 all | heavy | off
+var damage_drawer_open: bool = false             # v19：局内实时伤害统计折叠面板开关
+var prefs_path: String = "user://ui_prefs.json"  # v19：飘字/出波节奏本地偏好存档路径
 
 # ── v6：实时战斗反馈状态 ────────────────────────────────
 var _shake_id: String = ""                       # 正在抖动/红闪的控件 id（card_N / branch_N / upgrade）
@@ -165,9 +169,65 @@ func _init() -> void:
 	_panel_view = PanelViewScript.new(self)
 
 func _ready() -> void:
-	# 只在已绑定 game 时读取引导存档（独立 UI 实例 game==null 时不触碰 user:// 文件）
+	# 只在已绑定 game 时读取引导与偏好存档（独立 UI 实例 game==null 时不触碰 user:// 文件）
 	if game != null:
 		_overlay_view._ensure_tutorial_loaded()
+		load_ui_prefs()
+
+
+func _effective_prefs_path() -> String:
+	if prefs_path == "":
+		return ""
+	if prefs_path == "user://ui_prefs.json":
+		if game == null:
+			return ""
+		var hp = game.get("highscores_path")
+		if hp != null and str(hp) != Data.HIGHSCORES_PATH:
+			return ""
+	return prefs_path
+
+
+func load_ui_prefs() -> void:
+	var p: String = _effective_prefs_path()
+	if p == "" or not FileAccess.file_exists(p):
+		return
+	var f: FileAccess = FileAccess.open(p, FileAccess.READ)
+	if f == null:
+		return
+	var txt: String = f.get_as_text()
+	f.close()
+	var json := JSON.new()
+	if json.parse(txt) != OK or not (json.data is Dictionary):
+		return
+	var d: Dictionary = json.data
+	var dm: String = str(d.get("damage_number_mode", "all"))
+	if dm == "all" or dm == "heavy" or dm == "off":
+		damage_number_mode = dm
+	var wm: String = str(d.get("wave_auto_mode", "auto"))
+	if (wm == "auto" or wm == "fast" or wm == "manual") and game != null and game.has_method("set_wave_auto_mode"):
+		game.set_wave_auto_mode(wm)
+
+
+func save_ui_prefs() -> void:
+	var p: String = _effective_prefs_path()
+	if p == "":
+		return
+	var wm: String = str(_menu_view._game_get("wave_auto_mode", "auto"))
+	var payload: Dictionary = {
+		"damage_number_mode": damage_number_mode,
+		"wave_auto_mode": wm,
+	}
+	var f: FileAccess = FileAccess.open(p, FileAccess.WRITE)
+	if f == null:
+		return
+	f.store_string(JSON.stringify(payload))
+	f.close()
+
+
+func toggle_damage_drawer() -> void:
+	damage_drawer_open = not damage_drawer_open
+	_flash_press("damage_drawer_toggle")
+	_sfx("panel_open" if damage_drawer_open else "panel_close")
 
 
 func _clear_feedback_state() -> void:
@@ -214,6 +274,15 @@ func menu_button_rect() -> Rect2:
 func skill_rect(index: int) -> Rect2:
 	var i: int = clampi(index, 0, maxi(0, Data.SKILL_ORDER.size() - 1))
 	return Rect2(12.0 + float(i) * 124.0, 512.0, 116.0, 42.0)
+
+
+## v19：右下局内实时伤害统计折叠按钮与展开面板（严格避开技能槽/建造栏/战术暂停胶囊）
+func damage_drawer_toggle_rect() -> Rect2:
+	return Rect2(1044.0, 524.0, 96.0, 30.0)
+
+
+func damage_drawer_rect() -> Rect2:
+	return Rect2(916.0, 344.0, 224.0, 174.0)
 
 
 ## v10：倍速按钮内「图标 + ×N」整体宽度（测试用；须严格小于 speed_rect().size.x - 6）
@@ -454,6 +523,26 @@ func pause_music_slider_rect() -> Rect2:
 
 func pause_sfx_slider_rect() -> Rect2:
 	return Rect2(490, 482, 190, 20)
+
+
+## v19：暂停页伤害飘字 / 出波节奏 3 段式切换按钮几何（不改动已有任何按钮/滑条矩形）
+func pause_dmg_mode_rect(index: int) -> Rect2:
+	var i: int = clampi(index, 0, 2)
+	return Rect2(490.0 + float(i) * 78.0, 512.0, 72.0, 22.0)
+
+
+func pause_wave_mode_rect(index: int) -> Rect2:
+	var i: int = clampi(index, 0, 2)
+	return Rect2(490.0 + float(i) * 78.0, 542.0, 72.0, 22.0)
+
+
+func menu_resume_rect() -> Rect2:
+	return MENU_RESUME_RECT
+
+
+func menu_resume_clear_rect() -> Rect2:
+	var r: Rect2 = MENU_RESUME_RECT
+	return Rect2(r.end.x - 28.0, r.position.y + 8.0, 22.0, 26.0)
 
 
 func boss_warn_rect() -> Rect2:
