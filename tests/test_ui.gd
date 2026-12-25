@@ -6298,6 +6298,26 @@ func _test_v19_ux() -> void:
 	_ui.damage_number_mode = "all"
 	_ui.close_pause_menu(true)
 
+	# 9. 局内实时伤害统计折叠抽屉 & 偏好设置本地持久化
+	_check(not _ui.damage_drawer_open, "v19: 实时伤害榜默认收起")
+	_check(_ui.damage_drawer_toggle_rect().end.y < UIScript.CARD_Y, "v19: 伤害榜按钮不压建造栏")
+	_check(_ui.handle_click(_ui.damage_drawer_toggle_rect().get_center()), "v19: 点选伤害榜按钮展开")
+	_check(_ui.damage_drawer_open, "v19: damage_drawer_open == true")
+	_check(_ui.is_over_ui(_ui.damage_drawer_rect().get_center()), "v19: 展开伤害榜命中 is_over_ui")
+	_check(_ui.handle_click(_ui.damage_drawer_toggle_rect().get_center()), "v19: 再次点击收起伤害榜")
+	_check(not _ui.damage_drawer_open, "v19: damage_drawer_open == false")
+	var tmp_prefs: String = "user://test_v19_ui_prefs.json"
+	_ui.prefs_path = tmp_prefs
+	_ui.damage_number_mode = "heavy"
+	_ui.save_ui_prefs()
+	_ui.damage_number_mode = "all"
+	_ui.load_ui_prefs()
+	_eq(_ui.damage_number_mode, "heavy", "v19: UI 偏好本地持久化读写还原 heavy")
+	_ui.damage_number_mode = "all"
+	_ui.prefs_path = ""
+	if FileAccess.file_exists(tmp_prefs):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp_prefs))
+
 	# 恢复干净状态
 	_mock.state = "ready"
 	_mock.paused = false

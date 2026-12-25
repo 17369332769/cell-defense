@@ -107,6 +107,8 @@ var _sell_confirm_tid: int = -1                  # v19：待二次确认出售�
 var _sell_confirm_t: float = 0.0                 # v19：出售二次确认剩余秒数
 var _hovered_enemy: Dictionary = {}              # v19：战场悬停敌人实时查看（不拦截点击）
 var damage_number_mode: String = "all"           # v19：伤害飘字模式 all | heavy | off
+var damage_drawer_open: bool = false             # v19：局内实时伤害统计折叠面板开关
+var prefs_path: String = "user://ui_prefs.json"  # v19：飘字/出波节奏本地偏好存档路径
 
 # ── v6：实时战斗反馈状态 ────────────────────────────────
 var _shake_id: String = ""                       # 正在抖动/红闪的控件 id（card_N / branch_N / upgrade）
@@ -167,9 +169,65 @@ func _init() -> void:
 	_panel_view = PanelViewScript.new(self)
 
 func _ready() -> void:
-	# 只在已绑定 game 时读取引导存档（独立 UI 实例 game==null 时不触碰 user:// 文件）
+	# 只在已绑定 game 时读取引导与偏好存档（独立 UI 实例 game==null 时不触碰 user:// 文件）
 	if game != null:
 		_overlay_view._ensure_tutorial_loaded()
+		load_ui_prefs()
+
+
+func _effective_prefs_path() -> String:
+	if prefs_path == "":
+		return ""
+	if prefs_path == "user://ui_prefs.json":
+		if game == null:
+			return ""
+		var hp = game.get("highscores_path")
+		if hp != null and str(hp) != Data.HIGHSCORES_PATH:
+			return ""
+	return prefs_path
+
+
+func load_ui_prefs() -> void:
+	var p: String = _effective_prefs_path()
+	if p == "" or not FileAccess.file_exists(p):
+		return
+	var f: FileAccess = FileAccess.open(p, FileAccess.READ)
+	if f == null:
+		return
+	var txt: String = f.get_as_text()
+	f.close()
+	var json := JSON.new()
+	if json.parse(txt) != OK or not (json.data is Dictionary):
+		return
+	var d: Dictionary = json.data
+	var dm: String = str(d.get("damage_number_mode", "all"))
+	if dm == "all" or dm == "heavy" or dm == "off":
+		damage_number_mode = dm
+	var wm: String = str(d.get("wave_auto_mode", "auto"))
+	if (wm == "auto" or wm == "fast" or wm == "manual") and game != null and game.has_method("set_wave_auto_mode"):
+		game.set_wave_auto_mode(wm)
+
+
+func save_ui_prefs() -> void:
+	var p: String = _effective_prefs_path()
+	if p == "":
+		return
+	var wm: String = str(_menu_view._game_get("wave_auto_mode", "auto"))
+	var payload: Dictionary = {
+		"damage_number_mode": damage_number_mode,
+		"wave_auto_mode": wm,
+	}
+	var f: FileAccess = FileAccess.open(p, FileAccess.WRITE)
+	if f == null:
+		return
+	f.store_string(JSON.stringify(payload))
+	f.close()
+
+
+func toggle_damage_drawer() -> void:
+	damage_drawer_open = not damage_drawer_open
+	_flash_press("damage_drawer_toggle")
+	_sfx("panel_open" if damage_drawer_open else "panel_close")
 
 
 func _clear_feedback_state() -> void:
@@ -216,6 +274,15 @@ func menu_button_rect() -> Rect2:
 func skill_rect(index: int) -> Rect2:
 	var i: int = clampi(index, 0, maxi(0, Data.SKILL_ORDER.size() - 1))
 	return Rect2(12.0 + float(i) * 124.0, 512.0, 116.0, 42.0)
+
+
+## v19：右下局内实时伤害统计折叠按钮与展开面板（严格避开技能槽/建造栏/战术暂停胶囊）
+func damage_drawer_toggle_rect() -> Rect2:
+	return Rect2(1044.0, 524.0, 96.0, 30.0)
+
+
+func damage_drawer_rect() -> Rect2:
+	return Rect2(916.0, 344.0, 224.0, 174.0)
 
 
 ## v10：倍速按钮内「图标 + ×N」整体宽度（测试用；须严格小于 speed_rect().size.x - 6）

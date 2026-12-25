@@ -297,6 +297,9 @@ func _handle_key(keycode: int) -> void:
 		KEY_TAB:
 			if _field_interactive():
 				_select_next_upgradeable_tower()
+		KEY_D:
+			if _field_interactive() and ui.has_method("toggle_damage_drawer"):
+				ui.toggle_damage_drawer()
 		KEY_U:
 			# v4：选中塔快捷升级（Lv.1→第一条分支，Lv.2→沿当前分支升 Lv.3），由 ui.gd 实现
 			if _field_interactive() and not ui.selected_tower.is_empty() and ui.has_method("handle_key_upgrade"):

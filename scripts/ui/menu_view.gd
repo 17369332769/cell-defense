@@ -210,6 +210,7 @@ func request_restart() -> void:
 	u._panel_anim_t["pause"] = 0.0
 	u.menu_prep_open = false
 	u.codex_open = false
+	u.damage_drawer_open = false
 	u.result_tab = "waves"
 	u._pause_drag = ""
 	u._clear_feedback_state()
@@ -380,6 +381,7 @@ func handle_click(pos: Vector2) -> bool:
 			for pi in range(3):
 				if u.pause_dmg_mode_rect(pi).has_point(pos):
 					u.damage_number_mode = str(dmg_keys[pi])
+					u.save_ui_prefs()
 					u._flash_press("pause_dmg_%d" % pi)
 					u._sfx("select")
 					handled_pref = true
@@ -387,6 +389,7 @@ func handle_click(pos: Vector2) -> bool:
 				if u.pause_wave_mode_rect(pi).has_point(pos):
 					if u.game.has_method("set_wave_auto_mode"):
 						u.game.set_wave_auto_mode(str(wave_keys[pi]))
+					u.save_ui_prefs()
 					u._flash_press("pause_wave_%d" % pi)
 					u._sfx("select")
 					handled_pref = true
@@ -411,6 +414,12 @@ func handle_click(pos: Vector2) -> bool:
 		if u.skill_rect(i).has_point(pos):
 			trigger_skill(Data.SKILL_ORDER[i])
 			return true
+	# 3d. v19 右下局内实时伤害统计折叠开关与展开面板
+	if u.damage_drawer_toggle_rect().has_point(pos):
+		u.toggle_damage_drawer()
+		return true
+	if u.damage_drawer_open and u.damage_drawer_rect().has_point(pos):
+		return true
 
 	# 4. 顶部栏：整条消费
 	if pos.y <= Data.FIELD_TOP:
@@ -476,6 +485,11 @@ func is_over_ui(pos: Vector2) -> bool:
 	for i in range(Data.SKILL_ORDER.size()):
 		if u.skill_rect(i).has_point(pos):
 			return true
+	# v19：右下实时伤害榜按钮与展开抽屉算 UI 命中
+	if u.damage_drawer_toggle_rect().has_point(pos):
+		return true
+	if u.damage_drawer_open and u.damage_drawer_rect().has_point(pos):
+		return true
 	if pos.y <= Data.FIELD_TOP or pos.y >= Data.FIELD_BOTTOM:
 		return true
 	if not u.selected_tower.is_empty() and u.selected_panel_rect().has_point(pos):
@@ -598,6 +612,7 @@ func _back_to_menu() -> void:
 	u._panel_anim_t["pause"] = 0.0
 	u.menu_prep_open = false
 	u.codex_open = false
+	u.damage_drawer_open = false
 	u.result_tab = "waves"
 	u._pause_drag = ""
 	u._clear_feedback_state()
@@ -785,6 +800,8 @@ func hover_at(pos: Vector2) -> String:
 	for i in range(Data.SKILL_ORDER.size()):
 		if u.skill_rect(i).has_point(pos):
 			return "skill_%d" % i
+	if u.damage_drawer_toggle_rect().has_point(pos):
+		return "damage_drawer_toggle"
 	if pos.y <= Data.FIELD_TOP:
 		if state == "ready" and u.call_wave_rect().has_point(pos):
 			return "call_wave"
@@ -833,6 +850,7 @@ func _draw() -> void:
 		u._hud_view._draw_hud(state)
 		u._hud_view._draw_build_bar()
 		u._hud_view._draw_skill_bar()
+		u._hud_view._draw_damage_drawer()
 		if u._combo_alpha > 0.0 and u._combo_display >= 3 and not u.game.paused:
 			u._hud_view._draw_combo_badge()
 		# v17：Boss 顶部大血条（仅战斗中、无警报、未开菜单/手册时显示；点击穿透）

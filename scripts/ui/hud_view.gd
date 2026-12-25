@@ -1202,6 +1202,71 @@ func _draw_skill_tooltip(index: int, key: String) -> void:
 
 
 ## v19：战场悬停病原体轻量详情卡（显示名称、血盾、变异机制与当前减益，完全不拦截点击）
+## v19：右下局内可折叠实时伤害统计抽屉（不遮建造栏/技能槽/战术暂停胶囊）
+func _draw_damage_drawer() -> void:
+	if u.game == null:
+		return
+	var c: Dictionary = UI.C
+	var tr: Rect2 = u.damage_drawer_toggle_rect()
+	var thov: bool = u._hover_id == "damage_drawer_toggle"
+	u._chip(tr, c.cyan, u.damage_drawer_open, thov, u.damage_drawer_open or thov, 9)
+	var cy: float = tr.position.y + tr.size.y * 0.5
+	var tag: String = "▲" if not u.damage_drawer_open else "▼"
+	u._text_left_mid(tr.position.x + 10.0, cy, "%s 伤害榜" % tag, 11, Color(0.92, 0.98, 1.0, 0.96) if (u.damage_drawer_open or thov) else UI.a(c.text_sub, 0.92), true)
+	u._text_right(tr.end.x - 8.0, cy + 3.5, "[D]", 9, UI.a(c.cyan, 0.90 if (u.damage_drawer_open or thov) else 0.72), true)
+	if not u.damage_drawer_open:
+		return
+	var dr: Rect2 = u.damage_drawer_rect()
+	u._glass_panel(dr, {"radius": 11, "level": 1, "accent": c.cyan, "glow": false})
+	UI.draw_vgrad_rect(u, Rect2(dr.position.x + 5.0, dr.position.y + 3.0, dr.size.x - 10.0, 26.0), UI.a(c.cyan, 0.12), UI.a(c.cyan, 0.0))
+	# 实时汇总 damage_by_tower
+	var stats_d = u._menu_view._game_get("stats", {})
+	var raw_map = stats_d.get("damage_by_tower", {}) if (stats_d is Dictionary) else {}
+	var rows: Array = []
+	var total_dmg: float = 0.0
+	if raw_map is Dictionary:
+		for k in raw_map.keys():
+			var dv: float = maxf(0.0, float(raw_map[k]))
+			if dv > 0.0:
+				total_dmg += dv
+				rows.append({"type": str(k), "dmg": dv})
+	rows.sort_custom(func(a, b): return float(a["dmg"]) > float(b["dmg"]))
+	u._text_bold(Vector2(dr.position.x + 12.0, dr.position.y + 20.0), "实时输出构成", 11, Color(0.92, 0.98, 1.0, 0.98), 1)
+	var tot_txt: String = "总伤 %s" % (_fmt_compact_dmg(total_dmg))
+	u._text_right(dr.end.x - 11.0, dr.position.y + 20.0, tot_txt, 10, c.gold, true)
+	u.draw_line(Vector2(dr.position.x + 10.0, dr.position.y + 28.0), Vector2(dr.end.x - 10.0, dr.position.y + 28.0), UI.a(c.cyan, 0.22), 1.0)
+	if rows.is_empty():
+		u._draw_text_fit_center(dr.position.x + dr.size.x * 0.5, dr.position.y + dr.size.y * 0.5 + 12.0, "开战后实时统计各细胞输出", 11, UI.a(c.text_dim, 0.90), dr.size.x - 20.0)
+		return
+	var max_dmg: float = maxf(1.0, float(rows[0]["dmg"]))
+	var shown: int = mini(rows.size(), 6)
+	var row_h: float = 22.0
+	var y0: float = dr.position.y + 34.0
+	for i in range(shown):
+		var item: Dictionary = rows[i]
+		var tk: String = str(item["type"])
+		var dv: float = float(item["dmg"])
+		var td: Dictionary = Data.TOWERS.get(tk, {})
+		var tname: String = str(td.get("name", tk))
+		var tcol: Color = td.get("color", c.cyan) if (td.get("color", null) is Color) else c.cyan
+		var ry: float = y0 + float(i) * row_h
+		var pct: int = int(round((dv / maxf(1.0, total_dmg)) * 100.0))
+		u.draw_circle(Vector2(dr.position.x + 15.0, ry + 7.5), 3.4, tcol)
+		u._draw_text_fit(Vector2(dr.position.x + 23.0, ry + 11.0), tname, 10, Color(0.92, 0.97, 1.0, 0.96), 62.0, true)
+		var bar_r := Rect2(dr.position.x + 86.0, ry + 3.5, 68.0, 8.0)
+		UI.draw_bar(u, bar_r, dv / max_dmg, tcol, {"radius": 4, "alpha": u._cur_alpha})
+		var vt: String = "%s %d%%" % [_fmt_compact_dmg(dv), pct]
+		u._text_right(dr.end.x - 10.0, ry + 11.0, vt, 9, Color(0.84, 0.93, 1.0, 0.92), true)
+
+
+func _fmt_compact_dmg(v: float) -> String:
+	if v >= 100000.0:
+		return "%.0fk" % (v / 1000.0)
+	if v >= 1000.0:
+		return "%.1fk" % (v / 1000.0)
+	return "%d" % int(round(v))
+
+
 func _draw_enemy_hover_pill() -> void:
 	var e: Dictionary = u._hovered_enemy
 	if e.is_empty() or bool(e.get("_dead", false)):
