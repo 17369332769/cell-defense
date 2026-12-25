@@ -14,15 +14,15 @@ const C := {
 	"bg": Color(0.04706, 0.07059, 0.18824, 1.0),           # #0C1230
 	"bg_purple": Color(0.10196, 0.06275, 0.25098, 1.0),    # #1A1040 暗紫组织
 	"field": Color(0.03922, 0.06667, 0.17255, 1.0),        # #0A112C 战场底
-	# 玻璃面板
-	"glass": Color(0.05490, 0.08627, 0.20392, 0.82),       # rgba(14,22,52,0.82)
-	"glass_deep": Color(0.03922, 0.06275, 0.15686, 0.92),  # 更深的内嵌卡片底
-	"glass_light": Color(0.09412, 0.14118, 0.31373, 0.78), # 抬起的卡片/hover
-	"glass_hi": Color(1.0, 1.0, 1.0, 0.09),                # 顶部高光线
-	"glass_hi_strong": Color(1.0, 1.0, 1.0, 0.18),
+	# 玻璃面板（v20：更深邃通透的玄青光学玻璃，衬托高饱和 3D 活体荧光细胞）
+	"glass": Color(0.03922, 0.06667, 0.15686, 0.88),       # rgba(10,17,40,0.88)
+	"glass_deep": Color(0.02549, 0.04314, 0.11373, 0.94),  # 更深的内嵌仪表槽底
+	"glass_light": Color(0.07059, 0.11373, 0.25882, 0.86), # 抬起的卡片/hover
+	"glass_hi": Color(1.0, 1.0, 1.0, 0.10),                # 顶部高光线
+	"glass_hi_strong": Color(1.0, 1.0, 1.0, 0.20),
 	# 描边
-	"border": Color(0.30980, 0.89020, 0.87843, 0.55),     # 青色描边 #4FE3E0
-	"border_soft": Color(0.30980, 0.89020, 0.87843, 0.22),
+	"border": Color(0.30980, 0.89020, 0.87843, 0.50),     # 青色描边 #4FE3E0
+	"border_soft": Color(0.30980, 0.89020, 0.87843, 0.20),
 	"border_strong": Color(0.30980, 0.89020, 0.87843, 0.92),
 	# 强调色
 	"cyan": Color(0.30980, 0.89020, 0.87843, 1.0),        # #4FE3E0 青
@@ -139,22 +139,22 @@ static func state_colors(state: String, variant: String = "default") -> Dictiona
 	match variant:
 		"primary":
 			accent = C.mint
-			base = Color(0.10980, 0.55294, 0.42745, 0.96)
-			border = Color(0.52, 1.0, 0.82, 0.88)
+			base = Color(0.06667, 0.43529, 0.34902, 0.96)
+			border = Color(0.46, 0.98, 0.80, 0.88)
 			text = Color(0.97, 1.0, 0.99, 1.0)
-			glow = a(C.mint, 0.30)
+			glow = a(C.mint, 0.26)
 			glow_size = 14
-			bw = 2
+			bw = 1
 		"cyan":
 			accent = C.cyan
 		"gold":
 			accent = C.gold
-			base = Color(0.20392, 0.17255, 0.09412, 0.85)
-			border = a(C.gold, 0.55)
+			base = Color(0.16471, 0.13333, 0.06275, 0.90)
+			border = a(C.gold, 0.58)
 		"danger":
 			accent = C.red
-			base = Color(0.23529, 0.09412, 0.13333, 0.85)
-			border = a(C.red, 0.55)
+			base = Color(0.21961, 0.06667, 0.10588, 0.92)
+			border = a(C.red, 0.62)
 		"pink":
 			accent = C.pink
 		"ghost":
@@ -233,9 +233,42 @@ static func make_sb(bg: Color, border: Color, radius: int = 12, border_w: int = 
 	return sb
 
 
-## 统一玻璃面板：半透明深蓝底 + 1px 青色描边 + 顶部高光 + 柔和外发光/阴影
-## opts: "radius":12, "level":0(0主面板/1内嵌卡片/2抬起选中), "accent":C.cyan,
-##       "alpha":1.0, "glow":true, "shadow":true, "border_w":1
+## 单次 4 顶点垂直渐变矩形（0 贴图、1 次绘制，营造真实光学玻璃与液态琉璃纵深）
+static func draw_vgrad_rect(ci: CanvasItem, rect: Rect2, col_top: Color, col_bot: Color) -> void:
+	if rect.size.x <= 1.0 or rect.size.y <= 1.0:
+		return
+	var pts := PackedVector2Array([
+		rect.position,
+		Vector2(rect.end.x, rect.position.y),
+		rect.end,
+		Vector2(rect.position.x, rect.end.y),
+	])
+	var cols := PackedColorArray([col_top, col_top, col_bot, col_bot])
+	ci.draw_polygon(pts, cols)
+
+
+## 精密显微目镜微折角（极克制 7px 内角刻度，绝不浮夸赛博，强化科研光学仪器质感）
+static func draw_optical_corners(ci: CanvasItem, rect: Rect2, col: Color, length: float = 7.0, inset: float = 5.5) -> void:
+	if rect.size.x < 120.0 or rect.size.y < 60.0 or col.a <= 0.005:
+		return
+	var x0: float = rect.position.x + inset
+	var y0: float = rect.position.y + inset
+	var x1: float = rect.end.x - inset
+	var y1: float = rect.end.y - inset
+	var l: float = minf(length, minf(rect.size.x, rect.size.y) * 0.12)
+	var w: float = 1.2
+	ci.draw_line(Vector2(x0, y0 + l), Vector2(x0, y0), col, w, true)
+	ci.draw_line(Vector2(x0, y0), Vector2(x0 + l, y0), col, w, true)
+	ci.draw_line(Vector2(x1 - l, y0), Vector2(x1, y0), col, w, true)
+	ci.draw_line(Vector2(x1, y0), Vector2(x1, y0 + l), col, w, true)
+	ci.draw_line(Vector2(x0, y1 - l), Vector2(x0, y1), col, w, true)
+	ci.draw_line(Vector2(x0, y1), Vector2(x0 + l, y1), col, w, true)
+	ci.draw_line(Vector2(x1 - l, y1), Vector2(x1, y1), col, w, true)
+	ci.draw_line(Vector2(x1, y1 - l), Vector2(x1, y1), col, w, true)
+
+
+## 统一精密显微光学玻璃面板（v20）：
+## 宽柔悬浮投影 + 深邃玻璃底 + 内部垂直反光渐变 + 顶部主题柔晕 + 双层玻璃内倒角 + 微距目镜四角刻度
 static func draw_panel(ci: CanvasItem, rect: Rect2, opts: Dictionary = {}) -> void:
 	var radius: int = int(opts.get("radius", RADIUS["md"]))
 	var level: int = int(opts.get("level", 0))
@@ -243,31 +276,53 @@ static func draw_panel(ci: CanvasItem, rect: Rect2, opts: Dictionary = {}) -> vo
 	var am: float = float(opts.get("alpha", 1.0))
 	var glow_on: bool = bool(opts.get("glow", true))
 	var shadow_on: bool = bool(opts.get("shadow", true))
+	var corners_on: bool = bool(opts.get("corners", level == 0))
 	var bg: Color = C.glass
-	var border: Color = C.border
+	var border: Color = Color(accent.r, accent.g, accent.b, 0.56).lerp(C.border, 0.35)
 	var border_w: int = int(opts.get("border_w", PANEL_BORDER_W))
-	var shadow_col: Color = a(C.shadow, 0.9) if shadow_on else Color(0, 0, 0, 0)
-	var shadow_size: int = 10 if level != 1 else 4
+	var shadow_col: Color = Color(0.0, 0.008, 0.028, 0.58) if shadow_on else Color(0, 0, 0, 0)
+	var shadow_size: int = 18 if level == 0 else (6 if level == 1 else 14)
 	if level == 1:
 		bg = C.glass_deep
-		border = C.border_soft
-		shadow_col = Color(0, 0, 0, 0.25) if shadow_on else Color(0, 0, 0, 0)
+		border = Color(accent.r, accent.g, accent.b, 0.24).lerp(C.border_soft, 0.5)
+		shadow_col = Color(0.0, 0.005, 0.020, 0.32) if shadow_on else Color(0, 0, 0, 0)
 	elif level == 2:
 		bg = C.glass_light
-		border = a(accent, 0.92)
+		border = a(accent, 0.94)
 		border_w = 2
-		shadow_col = a(accent, 0.34) if glow_on else Color(0, 0, 0, 0.35)
-		shadow_size = 14
-	# 外发光：用一层透明底 + 大阴影模拟（StyleBoxFlat 的 shadow 不占布局）
+		shadow_col = a(accent, 0.36) if glow_on else Color(0, 0, 0, 0.42)
+		shadow_size = 16
+	# 1) 柔和主题外晕（level 0 主浮卡/弹窗）
 	if glow_on and level == 0:
-		var glow_sb := make_sb(Color(0, 0, 0, 0), Color(0, 0, 0, 0), radius, 0, a(accent, 0.16 * am), 16, Vector2.ZERO)
+		var glow_sb := make_sb(Color(0, 0, 0, 0), Color(0, 0, 0, 0), radius, 0, a(accent, 0.14 * am), 16, Vector2.ZERO)
 		ci.draw_style_box(glow_sb, rect)
-	var sb := make_sb(a(bg, am), a(border, am), radius, border_w, a(shadow_col, am), shadow_size, Vector2(0, 3 if level != 1 else 2))
+	# 2) 主体玻璃底 + 深邃悬浮落影
+	var sb := make_sb(a(bg, am), a(border, am), radius, border_w, a(shadow_col, am), shadow_size, Vector2(0, 5 if level == 0 else 2))
 	ci.draw_style_box(sb, rect)
-	draw_top_highlight(ci, rect, radius, 0.9 * am)
+	# 3) 内部光学纵深渐变（上微亮冷玻反光 + 主题微晕 → 下沉稳暗底）
+	var pad_x: float = maxf(2.0, float(radius) * 0.42)
+	var inner_w: float = rect.size.x - pad_x * 2.0
+	if inner_w > 8.0 and rect.size.y > 14.0:
+		var top_h: float = minf(rect.size.y * 0.48, 56.0)
+		var sheen_a: float = (0.068 if level != 1 else 0.032) * am
+		draw_vgrad_rect(ci, Rect2(rect.position.x + pad_x, rect.position.y + 1.5, inner_w, top_h), Color(0.76, 0.90, 1.0, sheen_a), Color(0.76, 0.90, 1.0, 0.0))
+		if level != 1:
+			var wash_h: float = minf(rect.size.y * 0.34, 38.0)
+			draw_vgrad_rect(ci, Rect2(rect.position.x + pad_x, rect.position.y + 1.5, inner_w, wash_h), Color(accent.r, accent.g, accent.b, (0.085 if level == 2 else 0.055) * am), Color(accent.r, accent.g, accent.b, 0.0))
+		var bot_h: float = minf(rect.size.y * 0.36, 44.0)
+		draw_vgrad_rect(ci, Rect2(rect.position.x + pad_x, rect.end.y - bot_h - 1.5, inner_w, bot_h), Color(0.0, 0.008, 0.025, 0.0), Color(0.0, 0.008, 0.025, (0.24 if level != 1 else 0.14) * am))
+	# 4) 内缩 1px 玻璃微倒角（Apple / AAA 液态暗玻核心细节）
+	if rect.size.x > 20.0 and rect.size.y > 16.0:
+		var bevel_r: int = maxi(2, radius - 1)
+		var bevel_a: float = (0.095 if level == 2 else (0.070 if level == 0 else 0.042)) * am
+		ci.draw_style_box(make_sb(Color(0, 0, 0, 0), Color(0.86, 0.95, 1.0, bevel_a), bevel_r, 1), rect.grow(-1.0))
+	draw_top_highlight(ci, rect, radius, (1.05 if level == 2 else (0.90 if level == 0 else 0.50)) * am)
+	# 5) 极克制显微目镜角落微刻度（仅大/中型浮卡与弹窗）
+	if corners_on and rect.size.x >= 180.0 and rect.size.y >= 72.0:
+		draw_optical_corners(ci, rect, Color(accent.r, accent.g, accent.b, 0.36 * am), 7.0, 6.0)
 
 
-## 面板顶部高光（沿圆角内侧的一条渐隐白线 + 极淡上半部提亮）
+## 面板顶部高光（沿圆角内侧的一条渐隐液态白线 + 柔和镜面微亮带）
 static func draw_top_highlight(ci: CanvasItem, rect: Rect2, radius: int = 12, strength: float = 1.0) -> void:
 	var inset: float = 6.0
 	var x0: float = rect.position.x + maxf(float(radius), inset) - 2.0
@@ -275,17 +330,16 @@ static func draw_top_highlight(ci: CanvasItem, rect: Rect2, radius: int = 12, st
 	if x1 - x0 > 12.0:
 		var mid: float = (x0 + x1) * 0.5
 		var half: float = (x1 - x0) * 0.5
-		var col: Color = Color(1, 1, 1, 0.22 * strength)
-		ci.draw_line(Vector2(x0, rect.position.y + 1.5), Vector2(mid - half * 0.35, rect.position.y + 1.5), a(col, 0.55), 1.2, true)
-		ci.draw_line(Vector2(mid - half * 0.35, rect.position.y + 1.5), Vector2(mid, rect.position.y + 1.5), col, 1.2, true)
-		ci.draw_line(Vector2(mid, rect.position.y + 1.5), Vector2(mid + half * 0.35, rect.position.y + 1.5), col, 1.2, true)
-		ci.draw_line(Vector2(mid + half * 0.35, rect.position.y + 1.5), Vector2(x1, rect.position.y + 1.5), a(col, 0.55), 1.2, true)
-	# 上半部极淡亮带（两层细线模拟玻璃反光）
-	ci.draw_line(Vector2(rect.position.x + float(radius), rect.position.y + 4.0), Vector2(rect.end.x - float(radius), rect.position.y + 4.0), Color(1, 1, 1, 0.045 * strength), 3.0, true)
+		var col: Color = Color(0.92, 0.98, 1.0, 0.28 * strength)
+		ci.draw_line(Vector2(x0, rect.position.y + 1.5), Vector2(mid - half * 0.38, rect.position.y + 1.5), a(col, 0.35), 1.1, true)
+		ci.draw_line(Vector2(mid - half * 0.38, rect.position.y + 1.5), Vector2(mid, rect.position.y + 1.5), col, 1.3, true)
+		ci.draw_line(Vector2(mid, rect.position.y + 1.5), Vector2(mid + half * 0.38, rect.position.y + 1.5), col, 1.3, true)
+		ci.draw_line(Vector2(mid + half * 0.38, rect.position.y + 1.5), Vector2(x1, rect.position.y + 1.5), a(col, 0.35), 1.1, true)
+	if rect.size.y > 16.0:
+		ci.draw_line(Vector2(rect.position.x + float(radius), rect.position.y + 4.0), Vector2(rect.end.x - float(radius), rect.position.y + 4.0), Color(1, 1, 1, 0.048 * strength), 2.5, true)
 
 
-## 统一玻璃按钮（只画底/描边/发光，不画文字；文字由调用方用 _text_* 绘制，颜色取 state_colors().text）
-## 返回实际绘制的矩形（已应用 pressed 下沉 / hover 上浮；调用方画文字时用返回值定位）
+## 统一立体琉璃按钮（v20：垂直液态光泽 + 内微倒角 + 底部微压暗 + 悬停柔和外泛光）
 static func draw_button(ci: CanvasItem, rect: Rect2, state: String, opts: Dictionary = {}) -> Rect2:
 	var variant: String = str(opts.get("variant", "default"))
 	var radius: int = int(opts.get("radius", RADIUS["md"]))
@@ -304,39 +358,47 @@ static func draw_button(ci: CanvasItem, rect: Rect2, state: String, opts: Dictio
 	if glow_size > 0:
 		var glow_sb := make_sb(Color(0, 0, 0, 0), Color(0, 0, 0, 0), radius, 0, a(glow_col, am), glow_size, Vector2(0, 2))
 		ci.draw_style_box(glow_sb, r)
-	var sb := make_sb(a(sc["bg"], am), a(sc["border"], am), radius, int(sc["border_w"]), a(sc["shadow"], am * (0.0 if state == "disabled" else 1.0)), int(sc["shadow_size"]) if state != "disabled" else 0, Vector2(0, 2))
+	var sb := make_sb(a(sc["bg"], am), a(sc["border"], am), radius, int(sc["border_w"]), a(sc["shadow"], am * (0.0 if state == "disabled" else 1.0)), int(sc["shadow_size"]) if state != "disabled" else 0, Vector2(0, 3))
 	ci.draw_style_box(sb, r)
-	if state != "disabled":
-		draw_top_highlight(ci, r, radius, 0.8 * am)
+	if state != "disabled" and r.size.x > 16.0 and r.size.y > 12.0:
+		var px: float = maxf(2.0, float(radius) * 0.45)
+		var iw: float = r.size.x - px * 2.0
+		if iw > 6.0:
+			var hi_a: float = (0.16 if variant == "primary" else 0.095) * (1.25 if state == "hover" else 1.0) * am
+			draw_vgrad_rect(ci, Rect2(r.position.x + px, r.position.y + 1.5, iw, r.size.y * 0.50), Color(1.0, 1.0, 1.0, hi_a), Color(1.0, 1.0, 1.0, 0.0))
+			draw_vgrad_rect(ci, Rect2(r.position.x + px, r.position.y + r.size.y * 0.54, iw, r.size.y * 0.42), Color(0.0, 0.0, 0.02, 0.0), Color(0.0, 0.0, 0.02, (0.22 if variant == "primary" else 0.18) * am))
+		ci.draw_style_box(make_sb(Color(0, 0, 0, 0), Color(1, 1, 1, (0.14 if variant == "primary" else 0.08) * am), maxi(2, radius - 1), 1), r.grow(-1.0))
+		draw_top_highlight(ci, r, radius, (1.0 if variant == "primary" else 0.85) * am)
 	return r
 
 
-## 胶囊 / chip：bg + 描边 + 可选发光（状态条、标签、绕行 chip 用）
-## opts: "bg_alpha":0.16, "border_alpha":0.55, "selected":false, "hovered":false, "alpha":1.0, "glow":false
+## 胶囊 / chip：深透玻璃底 + 垂直微光 + 描边 + 可选发光
 static func draw_chip(ci: CanvasItem, rect: Rect2, accent: Color, opts: Dictionary = {}) -> void:
 	var selected: bool = bool(opts.get("selected", false))
 	var hovered: bool = bool(opts.get("hovered", false))
 	var am: float = float(opts.get("alpha", 1.0))
 	var radius: int = int(opts.get("radius", int(rect.size.y * 0.5)))
-	var bg_a: float = float(opts.get("bg_alpha", 0.22 if (selected or hovered) else 0.13))
-	var bd_a: float = float(opts.get("border_alpha", 0.95 if selected else (0.78 if hovered else 0.5)))
-	var bg: Color = Color(accent.r * 0.35 + 0.02, accent.g * 0.35 + 0.03, accent.b * 0.35 + 0.07, bg_a)
+	var bg_a: float = float(opts.get("bg_alpha", 0.26 if (selected or hovered) else 0.16))
+	var bd_a: float = float(opts.get("border_alpha", 0.95 if selected else (0.78 if hovered else 0.48)))
+	var bg: Color = Color(accent.r * 0.28 + 0.022, accent.g * 0.28 + 0.032, accent.b * 0.28 + 0.075, minf(0.92, bg_a + 0.56))
 	if bool(opts.get("glow", false)) or selected:
-		var glow_sb := make_sb(Color(0, 0, 0, 0), Color(0, 0, 0, 0), radius, 0, a(accent, 0.30 * am), 10 if selected else 6, Vector2(0, 1))
+		var glow_sb := make_sb(Color(0, 0, 0, 0), Color(0, 0, 0, 0), radius, 0, a(accent, 0.28 * am), 10 if selected else 6, Vector2(0, 1))
 		ci.draw_style_box(glow_sb, rect)
-	ci.draw_style_box(make_sb(a(bg, am), a(accent, bd_a * am), radius, 1 if not selected else 2, Color(0, 0, 0, 0.25 * am), 3 if not hovered else 5, Vector2(0, 1)), rect)
-	draw_top_highlight(ci, rect, radius, 0.55 * am)
+	ci.draw_style_box(make_sb(a(bg, am), a(accent, bd_a * am), radius, 1 if not selected else 2, Color(0, 0, 0, 0.28 * am), 3 if not hovered else 5, Vector2(0, 1)), rect)
+	if rect.size.x > 16.0 and rect.size.y > 12.0:
+		var px: float = minf(float(radius) * 0.6, rect.size.x * 0.25)
+		draw_vgrad_rect(ci, Rect2(rect.position.x + px, rect.position.y + 1.0, rect.size.x - px * 2.0, rect.size.y * 0.46), Color(1, 1, 1, 0.07 * am), Color(1, 1, 1, 0.0))
+	draw_top_highlight(ci, rect, radius, 0.60 * am)
 
 
-## 36×36 图标按钮玻璃底（配 draw_icon 矢量图标）。active=true 时用强调色描边+微亮底。
-## opts: "accent":C.cyan, "radius":10, "alpha":1.0
+## 36×36 图标按钮玻璃底（v20：立体微高光 + 内倒角）
 static func draw_icon_button(ci: CanvasItem, rect: Rect2, state: String, active: bool = false, opts: Dictionary = {}) -> void:
 	var accent: Color = opts.get("accent", C.cyan)
 	var radius: int = int(opts.get("radius", 10))
 	var am: float = float(opts.get("alpha", 1.0))
 	var sc: Dictionary = state_colors("hover" if (active and state == "normal") else state, "default")
 	if active and state == "normal":
-		sc["bg"] = Color(accent.r * 0.26 + 0.03, accent.g * 0.26 + 0.04, accent.b * 0.26 + 0.08, 0.86)
+		sc["bg"] = Color(accent.r * 0.24 + 0.03, accent.g * 0.24 + 0.04, accent.b * 0.24 + 0.08, 0.90)
 		sc["border"] = a(accent, 0.88)
 		sc["glow"] = a(accent, 0.26)
 		sc["glow_size"] = 8
@@ -346,9 +408,11 @@ static func draw_icon_button(ci: CanvasItem, rect: Rect2, state: String, active:
 		r.position.y += lift
 	if state != "disabled" and int(sc["glow_size"]) > 0:
 		ci.draw_style_box(make_sb(Color(0, 0, 0, 0), Color(0, 0, 0, 0), radius, 0, a(sc["glow"], am), int(sc["glow_size"]), Vector2(0, 1)), r)
-	ci.draw_style_box(make_sb(a(sc["bg"], am), a(sc["border"], am), radius, int(sc["border_w"]) if active else 1, a(C.shadow, am * 0.8) if state != "disabled" else Color(0, 0, 0, 0), 5 if state != "disabled" else 0, Vector2(0, 2)), r)
+	ci.draw_style_box(make_sb(a(sc["bg"], am), a(sc["border"], am), radius, int(sc["border_w"]) if active else 1, a(C.shadow, am * 0.85) if state != "disabled" else Color(0, 0, 0, 0), 5 if state != "disabled" else 0, Vector2(0, 2)), r)
 	if state != "disabled":
-		draw_top_highlight(ci, r, radius, 0.7 * am)
+		draw_vgrad_rect(ci, Rect2(r.position.x + 3.0, r.position.y + 1.5, r.size.x - 6.0, r.size.y * 0.46), Color(1, 1, 1, 0.09 * am), Color(1, 1, 1, 0.0))
+		ci.draw_style_box(make_sb(Color(0, 0, 0, 0), Color(1, 1, 1, 0.07 * am), maxi(2, radius - 1), 1), r.grow(-1.0))
+		draw_top_highlight(ci, r, radius, 0.78 * am)
 
 
 ## 分段控件段（难度/模式选择）：选中高亮 + hover，不画文字
@@ -369,18 +433,23 @@ static func draw_style_box_simple(ci: CanvasItem, rect: Rect2, bg: Color, border
 	ci.draw_style_box(make_sb(a(bg, alpha), a(border, alpha), radius, border_w, Color(0, 0, 0, 0), 0, Vector2.ZERO), rect)
 
 
-## 进度条/生命条：深底槽 + 圆角填充 + 顶部高光
+## 液态荧光毛细玻璃管进度条（v20：深内凹玻璃槽 + 荧光外晕 + 液面顶高光 + 前端亮珠）
 static func draw_bar(ci: CanvasItem, rect: Rect2, ratio: float, fill: Color, opts: Dictionary = {}) -> void:
 	var radius: int = int(opts.get("radius", int(rect.size.y * 0.5)))
 	var am: float = float(opts.get("alpha", 1.0))
 	var r: float = clampf(ratio, 0.0, 1.0)
-	ci.draw_style_box(make_sb(Color(0.03, 0.05, 0.13, 0.88), Color(0.49, 0.60, 0.78, 0.22), radius, 1, Color(0, 0, 0, 0.3), 2, Vector2(0, 1)), rect)
+	ci.draw_style_box(make_sb(Color(0.018, 0.032, 0.090, 0.94 * am), Color(0.45, 0.62, 0.82, 0.26 * am), radius, 1, Color(0, 0, 0, 0.36 * am), 3, Vector2(0, 1)), rect)
+	if rect.size.x > 8.0:
+		ci.draw_line(Vector2(rect.position.x + float(radius), rect.end.y - 0.8), Vector2(rect.end.x - float(radius), rect.end.y - 0.8), Color(1, 1, 1, 0.08 * am), 1.0, true)
 	if r > 0.001:
 		var w: float = maxf(rect.size.x * r, float(radius) * 2.0 if rect.size.x * r >= float(radius) * 2.0 else rect.size.x * r)
 		var fill_rect := Rect2(rect.position.x + 1.0, rect.position.y + 1.0, maxf(w - 2.0, 1.0), rect.size.y - 2.0)
-		ci.draw_style_box(make_sb(a(fill, am), a(fill.lightened(0.35), 0.55 * am), radius, 0, Color(0, 0, 0, 0), 0, Vector2.ZERO), fill_rect)
-		if fill_rect.size.y > 6.0 and fill_rect.size.x > 8.0:
-			ci.draw_line(Vector2(fill_rect.position.x + 3.0, fill_rect.position.y + 1.5), Vector2(fill_rect.end.x - 3.0, fill_rect.position.y + 1.5), Color(1, 1, 1, 0.28 * am), 1.0, true)
+		ci.draw_style_box(make_sb(Color(0, 0, 0, 0), Color(0, 0, 0, 0), radius, 0, a(fill, 0.30 * am), 6, Vector2.ZERO), fill_rect)
+		ci.draw_style_box(make_sb(a(fill, am), a(fill.lightened(0.40), 0.65 * am), radius, 0, Color(0, 0, 0, 0), 0, Vector2.ZERO), fill_rect)
+		if fill_rect.size.y >= 5.0 and fill_rect.size.x > 6.0:
+			ci.draw_line(Vector2(fill_rect.position.x + 2.5, fill_rect.position.y + 1.6), Vector2(fill_rect.end.x - 2.5, fill_rect.position.y + 1.6), Color(1, 1, 1, 0.44 * am), 1.2, true)
+		if fill_rect.size.x > 6.0 and r < 0.995:
+			ci.draw_circle(Vector2(fill_rect.end.x - 1.5, fill_rect.position.y + fill_rect.size.y * 0.5), maxf(1.8, fill_rect.size.y * 0.36), Color(1.0, 1.0, 1.0, 0.72 * am))
 
 
 # ── 字体 / 文字工具 ──────────────────────────────────────

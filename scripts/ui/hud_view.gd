@@ -401,56 +401,57 @@ func _draw_warn_triangle(center: Vector2, s: float, color: Color) -> void:
 	u.draw_circle(Vector2(center.x, center.y + s * 0.56), s * 0.14, ex)
 
 
+func _draw_hud_well(rect: Rect2, accent: Color = Color(0.31, 0.89, 0.88)) -> void:
+	u.draw_style_box(u._make_sb(Color(0.018, 0.032, 0.088, 0.76), Color(accent.r, accent.g, accent.b, 0.22), 10, 1, Color(0, 0, 0, 0.26), 2, Vector2(0, 1)), rect)
+	UI.draw_vgrad_rect(u, Rect2(rect.position.x + 5.0, rect.position.y + 1.0, rect.size.x - 10.0, 10.0), Color(0, 0, 0, 0.16), Color(0, 0, 0, 0.0))
+	u.draw_line(Vector2(rect.position.x + 10.0, rect.end.y - 1.0), Vector2(rect.end.x - 10.0, rect.end.y - 1.0), Color(1, 1, 1, 0.065), 1.0, true)
+
+
 func _draw_hud(state: String) -> void:
 	var c: Dictionary = UI.C
 	var pal: Dictionary = Data.PALETTE
-	# 玻璃顶栏：深蓝半透明底 + 顶部高光 + 青色描边 + 下缘柔光
-	u.draw_rect(Rect2(0, 0, Data.VIEW_SIZE.x, Data.TOP_BAR_HEIGHT), Color(c.glass_deep.r, c.glass_deep.g, c.glass_deep.b, 0.93))
-	u.draw_rect(Rect2(0, 0, Data.VIEW_SIZE.x, 20), Color(1, 1, 1, 0.035))
-	u.draw_rect(Rect2(0, Data.TOP_BAR_HEIGHT - 1.0, Data.VIEW_SIZE.x, 1.0), UI.a(c.cyan, 0.42))
-	u.draw_rect(Rect2(0, Data.TOP_BAR_HEIGHT, Data.VIEW_SIZE.x, 5.0), UI.a(c.cyan, 0.05))
-	u.draw_line(Vector2(0, Data.TOP_BAR_HEIGHT + 5.0), Vector2(Data.VIEW_SIZE.x, Data.TOP_BAR_HEIGHT + 5.0), UI.a(c.bg_purple, 0.35), 1.0)
+	# v20：顶栏升级为「精密光学仪表舱」—— 垂直深玻渐变 + 悬浮投射暗影 + 模块化内凹数据槽
+	UI.draw_vgrad_rect(u, Rect2(0, 0, Data.VIEW_SIZE.x, Data.TOP_BAR_HEIGHT), Color(0.044, 0.078, 0.175, 0.94), Color(0.020, 0.036, 0.095, 0.96))
+	UI.draw_vgrad_rect(u, Rect2(0, 0, Data.VIEW_SIZE.x, 18.0), Color(0.76, 0.92, 1.0, 0.055), Color(0.76, 0.92, 1.0, 0.0))
+	u.draw_rect(Rect2(0, Data.TOP_BAR_HEIGHT - 1.0, Data.VIEW_SIZE.x, 1.0), UI.a(c.cyan, 0.50))
+	u.draw_rect(Rect2(0, Data.TOP_BAR_HEIGHT - 2.0, Data.VIEW_SIZE.x, 1.0), Color(1, 1, 1, 0.08))
+	UI.draw_vgrad_rect(u, Rect2(0, Data.TOP_BAR_HEIGHT, Data.VIEW_SIZE.x, 10.0), Color(0.0, 0.008, 0.028, 0.42), Color(0.0, 0.008, 0.028, 0.0))
 
 	# 标题 + 副标题（荧光徽标）
 	u._text_bold(Vector2(14, 27), "细胞阵地", 20, c.text, 1)
-	u._text_spaced_left(15, 44, "CELL DEFENSE", 9, UI.a(c.cyan, 0.78), 1.6)
-	u.draw_line(Vector2(124, 14), Vector2(124, 42), UI.a(c.border, 0.55), 1.0)
+	u._text_spaced_left(15, 44, "CELL DEFENSE", 9, UI.a(c.cyan, 0.80), 1.6)
 
-	# 金币（v6：上涨时弹跳提亮 + 琥珀外光）
+	# 模块化内凹仪表槽：金币 / 器官血量 / 波次 / 得分
+	_draw_hud_well(Rect2(124, 8, 102, 40), c.gold)
 	_draw_coin(Vector2(138, 28), 8.0)
 	_draw_hud_gold()
-	u.draw_line(Vector2(226, 14), Vector2(226, 42), UI.a(c.border_soft, 1.0), 1.0)
 
-	# 器官血量（薄荷绿→金→红 + 玻璃进度条；v6：掉血红闪）
+	_draw_hud_well(Rect2(232, 8, 142, 40), UI.health_color(clampf(float(u.game.health) / float(Data.MAX_HEALTH), 0.0, 1.0)))
 	_draw_hud_health()
-	u.draw_line(Vector2(374, 14), Vector2(374, 42), UI.a(c.border_soft, 1.0), 1.0)
 
-	# 波次（普通：X/20；无尽：X · 无尽）
+	_draw_hud_well(Rect2(380, 8, 120, 40), c.cyan)
 	var wv: int = int(u.game.wave)
 	var endless: bool = u._menu_view._current_mode() == "endless"
 	if endless:
-		u._text_bold(Vector2(388, 26), "波次 %d · 无尽" % wv, 15, c.cyan, 1)
+		u._text_bold(Vector2(390, 26), "波次 %d · 无尽" % wv, 14, c.cyan, 1)
+		u._text(Vector2(390, 42), "无尽征程" if state == "fighting" else "准备中…", 10, c.text_sub)
 	else:
-		u._text_bold(Vector2(388, 26), "波次 %d/%d" % [wv, Data.TOTAL_WAVES], 15, c.cyan, 1)
-	if state == "fighting":
-		var remain: int = 0
-		if u.game.has_method("enemy_count_remaining"):
-			remain = int(u.game.enemy_count_remaining())
-		u._text(Vector2(388, 45), "剩余 %d" % remain, 11, c.text_sub)
-	else:
-		u._text(Vector2(388, 45), "准备中…", 11, c.text_sub)
-	u.draw_line(Vector2(502, 14), Vector2(502, 42), UI.a(c.border_soft, 1.0), 1.0)
+		u._text_bold(Vector2(390, 25), "波次 %d/%d" % [wv, Data.TOTAL_WAVES], 14, c.cyan, 1)
+		if state == "fighting":
+			var w_ratio: float = clampf(float(wv) / float(maxi(1, Data.TOTAL_WAVES)), 0.0, 1.0)
+			UI.draw_bar(u, Rect2(390, 32, 98, 8), w_ratio, c.cyan, {"radius": 4, "alpha": u._cur_alpha})
+		else:
+			u._text(Vector2(390, 42), "准备中…", 10, c.text_sub)
 
-	# 得分
-	u._text(Vector2(514, 30), "得分", 11, c.text_sub)
+	_draw_hud_well(Rect2(506, 8, 118, 40), c.gold)
+	u._text(Vector2(516, 31), "得分", 11, c.text_sub)
 	var score_txt: String = u._menu_view._fmt_num(int(u.game.score))
 	var score_size: int = 16
-	if u._text_w(score_txt, score_size) > 72.0:
+	if u._text_w(score_txt, score_size) > 68.0:
 		score_size = 14
-	if u._text_w(score_txt, score_size) > 72.0:
+	if u._text_w(score_txt, score_size) > 68.0:
 		score_size = 12
-	u._text_bold(Vector2(543, 30), score_txt, score_size, c.gold, 1)
-	u.draw_line(Vector2(624, 14), Vector2(624, 42), UI.a(c.border_soft, 1.0), 1.0)
+	u._text_bold(Vector2(544, 32), score_txt, score_size, c.gold, 1)
 
 	# 当前地图 + 难度胶囊
 	_draw_map_badge(pal)
@@ -841,29 +842,29 @@ func _draw_small_button(rect: Rect2, label: String, hovered: bool, active: bool,
 	u._text_center_mid(vr.position.x + vr.size.x * 0.5, vr.position.y + vr.size.y * 0.5, label, font_size, tc, true)
 
 
-# ── 底部建造栏（6 张塔卡，v5：玻璃卡片 + 素材头像/程序化增强回退）──
+# ── 底部建造栏（v20：活体细胞标本载物台 —— 深玻渐变底座 + 向上投射柔影 + 专属荧光标本卡）──
 
 func _draw_build_bar() -> void:
 	var c: Dictionary = UI.C
 	var top: float = Data.FIELD_BOTTOM
-	u.draw_rect(Rect2(0, top, Data.VIEW_SIZE.x, Data.BUILD_BAR_HEIGHT), Color(c.glass_deep.r, c.glass_deep.g, c.glass_deep.b, 0.94))
-	u.draw_rect(Rect2(0, top, Data.VIEW_SIZE.x, 5), UI.a(c.cyan, 0.045))
-	u.draw_rect(Rect2(0, top, Data.VIEW_SIZE.x, 1), UI.a(c.cyan, 0.48))
-	u.draw_rect(Rect2(0, top + 1, Data.VIEW_SIZE.x, 1), Color(1, 1, 1, 0.05))
+	# 向上投射的柔和环境阴影，让底部标本台有立体托起感
+	UI.draw_vgrad_rect(u, Rect2(0, top - 12.0, Data.VIEW_SIZE.x, 12.0), Color(0.0, 0.008, 0.025, 0.0), Color(0.0, 0.008, 0.025, 0.44))
+	UI.draw_vgrad_rect(u, Rect2(0, top, Data.VIEW_SIZE.x, Data.BUILD_BAR_HEIGHT), Color(0.034, 0.060, 0.140, 0.96), Color(0.014, 0.026, 0.068, 0.98))
+	UI.draw_vgrad_rect(u, Rect2(0, top, Data.VIEW_SIZE.x, 16.0), Color(0.68, 0.92, 1.0, 0.045), Color(0.68, 0.92, 1.0, 0.0))
+	u.draw_rect(Rect2(0, top, Data.VIEW_SIZE.x, 1.0), UI.a(c.cyan, 0.56))
+	u.draw_rect(Rect2(0, top + 1.0, Data.VIEW_SIZE.x, 1.0), Color(1, 1, 1, 0.10))
 	for i in range(Data.TOWER_ORDER.size()):
 		_draw_card(i)
 
 
 func _draw_card(index: int) -> void:
 	var c: Dictionary = UI.C
-	var pal: Dictionary = Data.PALETTE
 	var order: Array = Data.TOWER_ORDER
 	if index < 0 or index >= order.size():
 		return
 	var key: String = order[index]
 	var def: Dictionary = Data.TOWERS[key]
 	var col: Color = def.color
-	var acc: Color = def.accent
 	var rect: Rect2 = u.card_rect(index)
 	var card_id: String = "card_%d" % index
 	rect.position.x += _shake_offset(card_id)
@@ -884,43 +885,51 @@ func _draw_card(index: int) -> void:
 		state = "selected"
 	var pulse: float = round((0.5 + 0.5 * sin(u._time * 3.6)) * 16.0) / 16.0
 	if state == "disabled":
-		UI.draw_panel(u, vr, {"radius": 12, "level": 1, "alpha": 0.62 * u._cur_alpha, "shadow": false})
+		UI.draw_panel(u, vr, {"radius": 12, "level": 1, "accent": UI.a(col, 0.40), "alpha": 0.68 * u._cur_alpha, "shadow": false, "corners": false})
 	elif state == "selected":
-		u.draw_style_box(u._make_sb(Color(0, 0, 0, 0), Color(0, 0, 0, 0), 12, 0, u._a(col, 0.22 + 0.10 * pulse), 12), vr)
-		UI.draw_panel(u, vr, {"radius": 12, "level": 2, "accent": col, "alpha": u._cur_alpha})
+		u.draw_style_box(u._make_sb(Color(0, 0, 0, 0), Color(0, 0, 0, 0), 12, 0, u._a(col, 0.24 + 0.12 * pulse), 14), vr)
+		UI.draw_panel(u, vr, {"radius": 12, "level": 2, "accent": col, "alpha": u._cur_alpha, "corners": false})
 	elif state == "pressed":
-		UI.draw_panel(u, vr, {"radius": 12, "level": 0, "accent": col, "alpha": 0.85 * u._cur_alpha, "glow": false})
+		UI.draw_panel(u, vr, {"radius": 12, "level": 0, "accent": col, "alpha": 0.88 * u._cur_alpha, "glow": false, "corners": false})
 	elif state == "hover":
-		UI.draw_panel(u, vr, {"radius": 12, "level": 0, "accent": col, "alpha": u._cur_alpha})
+		UI.draw_panel(u, vr, {"radius": 12, "level": 0, "accent": col, "alpha": u._cur_alpha, "corners": false})
 	else:
-		UI.draw_panel(u, vr, {"radius": 12, "level": 0, "accent": UI.a(col, 0.55), "alpha": u._cur_alpha, "glow": false})
+		UI.draw_panel(u, vr, {"radius": 12, "level": 0, "accent": UI.a(col, 0.50), "alpha": 0.94 * u._cur_alpha, "glow": false, "corners": false})
+
+	# 每张细胞卡专属荧光微晕（顶部柔和晕染，告别千篇一律死蓝）
+	if afford:
+		var wash_a: float = (0.18 if is_sel else (0.12 if is_hover else 0.065)) * u._cur_alpha
+		UI.draw_vgrad_rect(u, Rect2(vr.position.x + 5.0, vr.position.y + 2.0, vr.size.x - 10.0, vr.size.y * 0.55), Color(col.r, col.g, col.b, wash_a), Color(col.r, col.g, col.b, 0.0))
+
+	# 选中态顶部发光能量条（精致替代左侧硬竖条）
 	if is_sel:
-		u.draw_style_box(u._make_sb(u._a(col, 0.95), u._a(col, 0.0), 2, 0), Rect2(vr.position.x + 4, vr.position.y + 10, 3, vr.size.y - 20))
+		var bar_w: float = vr.size.x - 42.0
+		var bar_r := Rect2(vr.position.x + (vr.size.x - bar_w) * 0.5, vr.position.y + 1.5, bar_w, 3.0)
+		u.draw_style_box(u._make_sb(u._a(col.lightened(0.28), 0.96), Color(0, 0, 0, 0), 2, 0, u._a(col, 0.55), 6, Vector2.ZERO), bar_r)
 
 	var dim: float = 1.0 if afford else 0.55
-	u._panel_view._draw_tower_avatar(Vector2(vr.position.x + 30, vr.position.y + 38), 15.0, key, dim, col)
+	u._panel_view._draw_tower_avatar(Vector2(vr.position.x + 31, vr.position.y + 39), 16.0, key, dim, col)
 	if not afford:
-		# 禁用态：整体轻微压暗罩，保证“买不起”一眼可辨
-		u.draw_style_box(u._make_sb(Color(0.02, 0.03, 0.07, 0.28), Color(0, 0, 0, 0), 12, 0), vr)
+		u.draw_style_box(u._make_sb(Color(0.015, 0.025, 0.065, 0.30), Color(0, 0, 0, 0), 12, 0), vr)
 
-	# 热键徽章 1..6（统一 chip）
-	var badge := Rect2(vr.position.x + 5, vr.position.y + 5, 17, 17)
-	u._chip(badge, col, false, false, false, 5)
-	u._text_center_mid(badge.position.x + 8.5, badge.position.y + 8.5, str(index + 1), 10, Color(1, 1, 1, 0.95 if afford else 0.5), true)
+	# 热键徽章 1..6（左上微暗圆角小键帽）
+	var badge := Rect2(vr.position.x + 5, vr.position.y + 5, 16, 16)
+	u.draw_style_box(u._make_sb(Color(0.015, 0.030, 0.080, 0.92), u._a(col, 0.65 if afford else 0.30), 5, 1), badge)
+	u._text_center_mid(badge.position.x + 8.0, badge.position.y + 8.0, str(index + 1), 9, Color(0.95, 0.99, 1.0, 0.95 if afford else 0.48), true)
 
-	var tx: float = vr.position.x + 54.0
-	var name_col: Color = Color(c.text.r, c.text.g, c.text.b, 0.97 if afford else 0.50)
+	var tx: float = vr.position.x + 55.0
+	var name_col: Color = Color(c.text.r, c.text.g, c.text.b, 0.98 if afford else 0.50)
+	# 金币精致小胶囊（右上角，清晰易扫读）
 	var cost_txt: String = "%d 金" % cost
-	var cost_w: float = u._text_w(cost_txt, 11)
-	var name_max: float = vr.position.x + vr.size.x - 8.0 - cost_w - 4.0 - tx
-	u._draw_text_fit(Vector2(tx, vr.position.y + 27), str(def.name), 14, name_col, maxf(40.0, name_max), true)
-	var cost_col: Color = c.gold if afford else Color(1.0, 0.42, 0.45, 0.85)
-	u._text_right(vr.position.x + vr.size.x - 8, vr.position.y + 27, cost_txt, 11, cost_col, true)
-	u._draw_text_fit(Vector2(tx, vr.position.y + 48), str(def.desc), 10, UI.a(c.text_sub, 0.95 if afford else 0.5), vr.position.x + vr.size.x - tx - 8.0)
-	# 已选中高亮小圆点
-	if is_sel:
-		u.draw_circle(Vector2(vr.position.x + vr.size.x - 12.0, vr.position.y + 12.0), 3.2, col)
-		u.draw_circle(Vector2(vr.position.x + vr.size.x - 12.8, vr.position.y + 11.2), 1.1, Color(1, 1, 1, 0.7))
+	var cost_w: float = u._text_w(cost_txt, 10) + 12.0
+	var cost_pill := Rect2(vr.end.x - cost_w - 7.0, vr.position.y + 12.0, cost_w, 18.0)
+	var pill_acc: Color = c.gold if afford else Color(1.0, 0.36, 0.40)
+	u.draw_style_box(u._make_sb(Color(pill_acc.r * 0.22 + 0.02, pill_acc.g * 0.20 + 0.02, pill_acc.b * 0.14 + 0.04, 0.84 if afford else 0.62), Color(pill_acc.r, pill_acc.g, pill_acc.b, 0.58 if afford else 0.45), 6, 1), cost_pill)
+	u._text_center_mid(cost_pill.position.x + cost_w * 0.5, cost_pill.position.y + 9.0, cost_txt, 10, c.gold if afford else Color(1.0, 0.48, 0.50, 0.92), true)
+
+	var name_max: float = cost_pill.position.x - 4.0 - tx
+	u._draw_text_fit(Vector2(tx, vr.position.y + 26.0), str(def.name), 13, name_col, maxf(36.0, name_max), true)
+	u._draw_text_fit(Vector2(tx, vr.position.y + 49.0), str(def.desc), 10, UI.a(c.text_sub, 0.95 if afford else 0.50), vr.end.x - tx - 8.0)
 	# v6：缺金抖动红边高光
 	if _is_shaking(card_id):
 		_draw_shake_highlight(vr, 12)
@@ -1132,9 +1141,11 @@ func _draw_skill_slot(index: int, key: String) -> void:
 		icon_alpha = 0.45
 		sub_txt = "%ds" % int(ceil(cd))
 	elif can:
-		# 2) 就绪可放：深蓝玻璃底 + 主题色细亮边框
-		u.draw_style_box(u._make_sb(Color(0.040, 0.060, 0.130, 0.92), Color(col.r, col.g, col.b, 0.88 if hovered else 0.62), 10, 1, Color(col.r, col.g, col.b, 0.24 if hovered else 0.0), 8 if hovered else 0, Vector2(0, 1)), vr)
-		u.draw_line(Vector2(vr.position.x + 9.0, vr.position.y + 1.3), Vector2(vr.end.x - 9.0, vr.position.y + 1.3), Color(1, 1, 1, 0.18), 1.0, true)
+		# 2) 就绪可放：深邃光学玻璃底 + 上部冷光反光 + 主题细亮边框 + 内倒角
+		u.draw_style_box(u._make_sb(Color(0.028, 0.048, 0.118, 0.92), Color(col.r, col.g, col.b, 0.88 if hovered else 0.62), 10, 1, Color(col.r, col.g, col.b, 0.28 if hovered else 0.10), 10 if hovered else 5, Vector2(0, 2)), vr)
+		UI.draw_vgrad_rect(u, Rect2(vr.position.x + 4.0, vr.position.y + 1.5, vr.size.x - 8.0, vr.size.y * 0.48), Color(col.r, col.g, col.b, 0.12 if hovered else 0.07), Color(col.r, col.g, col.b, 0.0))
+		u.draw_style_box(u._make_sb(Color(0, 0, 0, 0), Color(1, 1, 1, 0.09), 9, 1), vr.grow(-1.0))
+		u.draw_line(Vector2(vr.position.x + 9.0, vr.position.y + 1.3), Vector2(vr.end.x - 9.0, vr.position.y + 1.3), Color(1, 1, 1, 0.22), 1.0, true)
 		sub_col = Color(acc.r, acc.g, acc.b, 0.96)
 		sub_txt = "就绪"
 	else:

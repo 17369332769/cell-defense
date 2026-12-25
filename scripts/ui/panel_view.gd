@@ -174,29 +174,36 @@ func _handle_sell_click() -> void:
 		u.game.emit_sfx("error")
 
 
-## 带自定义强调色的四态玻璃按钮（塔卡/分支按钮等需要按塔色/分支色发光时用）
+## 带自定义强调色的立体琉璃按钮（v20：上亮下深液态光泽 + 内倒角 + 左侧荧光能量竖条）
 func _draw_tinted_button(rect: Rect2, state: String, accent: Color, radius: int = 10) -> Rect2:
 	var sc: Dictionary = UI.state_colors(state, "default")
 	var lift: float = float(sc["lift"])
 	var vr := Rect2(rect.position.x, rect.position.y + (lift if state != "disabled" else 0.0), rect.size.x, rect.size.y)
 	var am: float = u._cur_alpha
 	if state == "disabled":
-		u.draw_style_box(u._make_sb(Color(0.11765, 0.14510, 0.23529, 0.62 * am), Color(0.49, 0.54, 0.65, 0.26 * am), radius, 1), vr)
+		u.draw_style_box(u._make_sb(Color(0.065, 0.088, 0.165, 0.66 * am), Color(0.49, 0.56, 0.70, 0.24 * am), radius, 1), vr)
 		return vr
 	if int(sc["glow_size"]) > 0:
-		u.draw_style_box(u._make_sb(Color(0, 0, 0, 0), Color(0, 0, 0, 0), radius, 0, UI.a(sc["glow"], am), int(sc["glow_size"]), Vector2(0, 2)), vr)
-	var bg: Color = sc["bg"]
+		u.draw_style_box(u._make_sb(Color(0, 0, 0, 0), Color(0, 0, 0, 0), radius, 0, UI.a(accent, 0.28 * am), int(sc["glow_size"]), Vector2(0, 2)), vr)
+	var bg: Color = Color(0.042, 0.070, 0.168, 0.94)
 	if state == "normal":
-		bg = bg.lerp(accent, 0.20)
+		bg = bg.lerp(accent, 0.16)
 	elif state == "hover" or state == "selected":
-		bg = bg.lerp(accent, 0.30)
+		bg = bg.lerp(accent, 0.28)
 	else:
-		bg = bg.lerp(accent, 0.16).darkened(0.18)
+		bg = bg.lerp(accent, 0.14).darkened(0.20)
 	var border: Color = sc["border"]
 	if state == "normal":
-		border = border.lerp(accent, 0.65)
-	u.draw_style_box(u._make_sb(Color(bg.r, bg.g, bg.b, 0.93 * am), Color(border.r, border.g, border.b, border.a * am), radius, int(sc["border_w"]), Color(0, 0, 0, 0.30 * am), int(sc["shadow_size"]), Vector2(0, 2)), vr)
-	UI.draw_top_highlight(u, vr, radius, 0.7 * am)
+		border = border.lerp(accent, 0.62)
+	u.draw_style_box(u._make_sb(Color(bg.r, bg.g, bg.b, 0.95 * am), Color(border.r, border.g, border.b, border.a * am), radius, int(sc["border_w"]), Color(0, 0, 0, 0.36 * am), int(sc["shadow_size"]), Vector2(0, 3)), vr)
+	var px: float = maxf(2.5, float(radius) * 0.45)
+	if vr.size.x - px * 2.0 > 8.0 and vr.size.y > 14.0:
+		UI.draw_vgrad_rect(u, Rect2(vr.position.x + px, vr.position.y + 1.5, vr.size.x - px * 2.0, vr.size.y * 0.48), Color(1.0, 1.0, 1.0, (0.12 if state == "hover" else 0.08) * am), Color(1.0, 1.0, 1.0, 0.0))
+		UI.draw_vgrad_rect(u, Rect2(vr.position.x + px, vr.position.y + vr.size.y * 0.56, vr.size.x - px * 2.0, vr.size.y * 0.40), Color(0.0, 0.0, 0.02, 0.0), Color(0.0, 0.0, 0.02, 0.20 * am))
+	u.draw_style_box(u._make_sb(Color(0, 0, 0, 0), Color(1, 1, 1, 0.09 * am), maxi(2, radius - 1), 1), vr.grow(-1.0))
+	# 左侧 3px 分支荧光标识条
+	u.draw_style_box(u._make_sb(Color(accent.r, accent.g, accent.b, 0.88 * am), Color(0, 0, 0, 0), 2, 0), Rect2(vr.position.x + 3.0, vr.position.y + 8.0, 2.6, maxf(6.0, vr.size.y - 16.0)))
+	UI.draw_top_highlight(u, vr, radius, 0.85 * am)
 	return vr
 
 
@@ -227,19 +234,18 @@ func _draw_tower_avatar(center: Vector2, radius: float, key: String, alpha: floa
 		return
 	var tex: Texture2D = UI.tower_art(key)
 	if tex != null:
-		# v8：透明 RGBA 3D 细胞头像 → 深蓝荧光圆形玻璃托底（塔色柔晕 + 细腻描边），不再用方形底框
-		u.draw_circle(center, r * 1.36, u._a(col, 0.09 * alpha))
-		u.draw_circle(center, r * 1.19, u._a(col, 0.15 * alpha))
-		u.draw_circle(center, r * 1.05, Color(0.024, 0.040, 0.105, 0.92 * alpha * u._cur_alpha))
-		# 上半部玻璃反光
-		u.draw_circle(center + Vector2(-r * 0.20, -r * 0.28), r * 0.62, Color(0.50, 0.78, 1.0, 0.06 * alpha * u._cur_alpha))
-		# 贴图按 radius * 2.15 居中绘制：精灵主体约占圆框 86%~92%，6 张塔视觉大小统一
-		var s: float = r * 2.15
+		# v20：精密显微载物皿凹槽（深邃暗玻底 + 内晕荧光 + 3D 活体精灵 + 双层光学镜圈）
+		u.draw_circle(center, r * 1.38, u._a(col, 0.08 * alpha))
+		u.draw_circle(center, r * 1.18, u._a(col, 0.15 * alpha))
+		u.draw_circle(center, r * 1.06, Color(0.014, 0.024, 0.068, 0.95 * alpha * u._cur_alpha))
+		u.draw_circle(center, r * 0.88, u._a(col, 0.10 * alpha))
+		u.draw_circle(center + Vector2(-r * 0.22, -r * 0.30), r * 0.56, Color(0.60, 0.86, 1.0, 0.08 * alpha * u._cur_alpha))
+		var s: float = r * 2.18
 		var trect := Rect2(center.x - s * 0.5, center.y - s * 0.5, s, s)
 		u.draw_texture_rect(tex, trect, false, Color(1.08, 1.08, 1.12, alpha * u._cur_alpha))
-		# 压在贴图前缘的细腻圆框描边，保持圆形轮廓清晰（主题色细环 + 顶部高光弧）
-		u.draw_arc(center, r * 1.03, 0.0, TAU, 32, u._a(col, 0.80 * alpha), 1.5, true)
-		u.draw_arc(center, r * 1.03, PI * 1.08, PI * 1.72, 12, Color(1, 1, 1, 0.30 * alpha * u._cur_alpha), 1.1, true)
+		u.draw_arc(center, r * 1.04, 0.0, TAU, 32, u._a(col, 0.72 * alpha), 1.3, true)
+		u.draw_arc(center, r * 0.96, 0.0, TAU, 32, Color(1, 1, 1, 0.10 * alpha * u._cur_alpha), 0.9, true)
+		u.draw_arc(center, r * 1.04, PI * 1.08, PI * 1.72, 12, Color(1, 1, 1, 0.38 * alpha * u._cur_alpha), 1.2, true)
 	else:
 		# 缺图 / 无缓存环境：回退程序化增强图标
 		_draw_tower_icon(center, r * 0.94, key, alpha)
@@ -736,13 +742,13 @@ func _draw_selected_panel() -> void:
 	# v5：160ms 淡入 + 上滑（只影响视觉，命中矩形仍是 selected_panel_rect() 系）
 	u._cur_alpha = u._hud_view._anim_alpha("selected")
 	u.draw_set_transform(Vector2(0.0, u._hud_view._anim_slide("selected")))
-	UI.draw_panel(u, rect, {"radius": 14, "level": 0, "accent": c.cyan, "alpha": u._cur_alpha})
-
 	var t: Dictionary = u.selected_tower
 	var key: String = _tower_key(t)
 	var def: Dictionary = Data.TOWERS.get(key, Data.TOWERS["neutrophil"])
 	var col: Color = def.color
 	var acc: Color = def.accent
+	# v20：用当前细胞专属主题色渲染精密光学玻璃浮卡（顶部柔和荧光晕染 + 悬浮落影）
+	UI.draw_panel(u, rect, {"radius": 14, "level": 0, "accent": col, "alpha": u._cur_alpha})
 	# v19：塔旁智能锚定视觉牵引细线（从浮卡靠塔一侧连向塔身边缘，一眼锁定归属）
 	var tp_v = t.get("pos", null)
 	if tp_v is Vector2:
@@ -765,16 +771,17 @@ func _draw_selected_panel() -> void:
 	var branches: Array = def.get("branches", [])
 	var kills: int = int(t.get("kills", 0))
 
-	# 顶部塔色装饰线
-	u.draw_rect(Rect2(rect.position.x + 16, rect.position.y, rect.size.x - 32, 2), u._a(col, 0.85))
+	# 顶部塔色流光装饰线 + 标题头微晕底条
+	u.draw_rect(Rect2(rect.position.x + 20, rect.position.y + 1, rect.size.x - 40, 2), u._a(col.lightened(0.20), 0.90))
+	UI.draw_vgrad_rect(u, Rect2(rect.position.x + 6.0, rect.position.y + 3.0, rect.size.x - 12.0, 34.0), u._a(col, 0.12), u._a(col, 0.0))
 
-	# 标题行：头像（素材/程序化回退） + 名称 + 分支徽章 + 等级
+	# 标题行：头像（素材/程序化回退） + 名称 + 分支徽章 + 等级胶囊
 	_draw_tower_avatar(Vector2(rect.position.x + 25, rect.position.y + 21), 12.5, key, 1.0, col, branch_key, level)
 	var name_x: float = rect.position.x + 44.0
 	var name_base: float = rect.position.y + 27.0
 	var tower_name: String = str(def.name)
 	var lv_txt: String = "Lv.%d/%d" % [level, Data.MAX_TOWER_LEVEL]
-	var lv_w: float = u._text_w(lv_txt, 12)
+	var lv_w: float = u._text_w(lv_txt, 11) + 12.0
 	var badge_txt: String = str(branch.get("name", branch_key)) if (level >= 2 and not branch.is_empty()) else ""
 	var badge_w: float = (u._text_w(badge_txt, 11) + 16.0 + 6.0) if badge_txt != "" else 0.0
 	var name_max: float = rect.position.x + rect.size.x - 12.0 - lv_w - 6.0 - name_x - badge_w
@@ -785,8 +792,13 @@ func _draw_selected_panel() -> void:
 	var name_w: float = u._text_w(fit_name, fit_size)
 	if badge_txt != "":
 		_draw_branch_badge(Vector2(name_x + name_w + 8.0, rect.position.y + 12.0), badge_txt, col, acc)
-	u._text_right(rect.position.x + rect.size.x - 12.0, name_base, lv_txt, 12, col, true)
-	u.draw_line(Vector2(rect.position.x + 14, rect.position.y + 38), Vector2(rect.position.x + rect.size.x - 14, rect.position.y + 38), UI.a(c.border, 0.35), 1.0)
+	var lv_pill := Rect2(rect.end.x - 12.0 - lv_w, rect.position.y + 12.0, lv_w, 18.0)
+	u.draw_style_box(u._make_sb(Color(col.r * 0.22 + 0.02, col.g * 0.22 + 0.03, col.b * 0.22 + 0.08, 0.85 * u._cur_alpha), u._a(col, 0.65), 7, 1), lv_pill)
+	u._text_center_mid(lv_pill.position.x + lv_w * 0.5, lv_pill.position.y + 9.0, lv_txt, 11, col.lerp(Color(1, 1, 1, 1), 0.45), true)
+	u.draw_line(Vector2(rect.position.x + 14, rect.position.y + 38), Vector2(rect.position.x + rect.size.x - 14, rect.position.y + 38), UI.a(c.border, 0.30), 1.0)
+	# v20：内凹深玻属性读数槽，让数值对比与实时属性一目了然
+	var stats_well := Rect2(rect.position.x + 10.0, rect.position.y + 41.0, rect.size.x - 20.0, 41.0)
+	u.draw_style_box(u._make_sb(Color(0.015, 0.028, 0.078, 0.72 * u._cur_alpha), Color(col.r, col.g, col.b, 0.18 * u._cur_alpha), 8, 1), stats_well)
 
 	var c1: float = rect.position.x + 14.0
 	var c2: float = rect.position.x + 142.0
