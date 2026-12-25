@@ -580,6 +580,30 @@ func draw_towers(state: String) -> void:
 	for info in infos:
 		if info["is_sel"] and not info["aura"]:
 			draw_range(info["pos"], float(info["range"]), info["td"].color, 0.070, true)
+	# v19：悬停升级/分支按钮时，在战场叠画「升级后新射程」柔和金色虚线预览圈（光环塔额外标记新纳入的友方塔）
+	if r.upgrade_preview_info is Dictionary and not r.upgrade_preview_info.is_empty():
+		var up_id: int = int(r.upgrade_preview_info.get("tower_id", -1))
+		var up_r: float = float(r.upgrade_preview_info.get("range", 0.0))
+		var up_cur: float = float(r.upgrade_preview_info.get("cur_range", 0.0))
+		var up_p = r.upgrade_preview_info.get("pos", null)
+		var up_c = r.upgrade_preview_info.get("color", Color(1.0, 0.86, 0.36))
+		if up_id >= 0 and up_id == sel_id and up_r > 1.0 and up_p is Vector2 and up_c is Color:
+			var up_pos: Vector2 = up_p
+			if absf(up_r - up_cur) > 2.0:
+				draw_range(up_pos, up_r, up_c, 0.032, true)
+				if bool(r.upgrade_preview_info.get("is_aura", false)) and up_r > up_cur:
+					b.begin()
+					var cur2: float = up_cur * up_cur
+					var nxt2: float = up_r * up_r
+					for oinfo in infos:
+						if oinfo["aura"] or int(oinfo["id"]) == up_id:
+							continue
+						var opos: Vector2 = oinfo["pos"]
+						var dd2: float = up_pos.distance_squared_to(opos)
+						if dd2 > cur2 and dd2 <= nxt2:
+							b.ring(opos, 28.0 + 1.6 * sin(r._time * 6.0), _with_a(up_c, 0.82), true)
+							b.line(up_pos, opos, 1.4, _with_a(up_c, 0.36))
+					b.flush(r)
 	var tsig_parts: int = 0
 	for info in infos:
 		tower_derive(info)

@@ -11,12 +11,22 @@ func _init(host = null) -> void:
 	u = host
 
 func select_build(type_key: String) -> void:
-	if not Data.TOWER_ORDER.has(type_key):
+	if not Data.TOWERS.has(type_key):
 		return
 	u.selected_build_type = type_key
 	u.selected_tower = {}
+	u._sell_confirm_tid = -1
+	u._sell_confirm_t = 0.0
 	u._flash_press("card_%d" % Data.TOWER_ORDER.find(type_key))
 	u._sfx("select")
+
+
+## v19：退出建造模式进入「空手浏览态」（光标无建塔虚影，点击空地绝不误建）
+func clear_build_selection() -> void:
+	if u.selected_build_type == "":
+		return
+	u.selected_build_type = ""
+	u._sfx("click")
 
 
 ## v17：顶栏暂停按钮 / P 键 = 纯战术暂停（冻结敌人与倒计时，不弹全屏遮罩）；菜单弹窗开启时则关闭并继续战斗
@@ -380,6 +390,9 @@ func handle_click(pos: Vector2) -> bool:
 	if pos.y <= Data.FIELD_TOP:
 		if state == "ready" and u.call_wave_rect().has_point(pos):
 			u._flash_press("call_wave")
+			# v19：准备期战术暂停下点「召唤下一波」自动解除暂停并立刻开波
+			if bool(u.game.paused):
+				u.game.paused = false
 			if u.game.call_next_wave():
 				u._sfx("click")
 		elif u.speed_rect().has_point(pos):
@@ -585,6 +598,10 @@ func _process(delta: float) -> void:
 		u._gold_pop_t = maxf(0.0, u._gold_pop_t - delta)
 	if u._hp_flash_t > 0.0:
 		u._hp_flash_t = maxf(0.0, u._hp_flash_t - delta)
+	if u._sell_confirm_t > 0.0:
+		u._sell_confirm_t = maxf(0.0, u._sell_confirm_t - delta)
+		if u._sell_confirm_t <= 0.0:
+			u._sell_confirm_tid = -1
 	if u.game == null:
 		return
 	u._overlay_view._ensure_tutorial_loaded()
@@ -615,19 +632,54 @@ func _process(delta: float) -> void:
 	# 选中已放塔的音效（main 直接把塔赋给 selected_tower，这里按引用变化去抖触发）
 	if not u.selected_tower.is_empty():
 		if not is_same(u.selected_tower, u._prev_selected_ref):
+			u._sell_confirm_tid = -1
+			u._sell_confirm_t = 0.0
 			if state == "ready" or state == "fighting":
 				if not u.pause_menu_open:
 					u._sfx("select")
 		u._prev_selected_ref = u.selected_tower
 	else:
 		u._prev_selected_ref = null
+		u._sell_confirm_tid = -1
+		u._sell_confirm_t = 0.0
 	if not u.pause_menu_open:
 		u._pause_drag = ""
 	u._hud_view._update_panel_transitions(delta)
 	u._hud_view._sync_hud_feedback(delta)
 	u._update_hover()
+	_update_hovered_enemy(state)
 	if u._hud_view._ui_needs_redraw(delta, state):
 		u.queue_redraw()
+
+
+## v19：检测战场鼠标悬停的病原体（不拦截点击，供轻量浮窗显示血盾与变异说明）
+func _update_hovered_enemy(state: String) -> void:
+	if u.game == null or state != "fighting" or u.pause_menu_open or u.codex_open:
+		u._hovered_enemy = {}
+		return
+	var mp: Vector2 = u._mouse_pos
+	if mp.y <= Data.FIELD_TOP or mp.y >= Data.FIELD_BOTTOM or is_over_ui(mp):
+		u._hovered_enemy = {}
+		return
+	var enemies = u.game.get("enemies")
+	if not (enemies is Array) or enemies.is_empty():
+		u._hovered_enemy = {}
+		return
+	var best: Dictionary = {}
+	var best_d2: float = INF
+	for ev in enemies:
+		if not (ev is Dictionary) or bool(ev.get("_dead", false)):
+			continue
+		var ep_v = ev.get("pos", null)
+		if not (ep_v is Vector2):
+			continue
+		var ep: Vector2 = ep_v
+		var hit_r: float = maxf(20.0, float(ev.get("radius", 12.0)) + 9.0)
+		var d2: float = mp.distance_squared_to(ep)
+		if d2 <= hit_r * hit_r and d2 < best_d2:
+			best_d2 = d2
+			best = ev
+	u._hovered_enemy = best
 
 
 
@@ -754,6 +806,9 @@ func _draw() -> void:
 			u._overlay_view._draw_ready_banner()
 		if not u.pause_menu_open and not u.selected_tower.is_empty():
 			u._panel_view._draw_selected_panel()
+		# v19：战场悬停敌人实时信息卡（含变异效果与血盾详情，点击完全穿透）
+		if not u.pause_menu_open and not u.codex_open and not u._hovered_enemy.is_empty():
+			u._hud_view._draw_enemy_hover_pill()
 		if u._boss_warn_t > 0.0 and not u.pause_menu_open:
 			u._overlay_view._draw_boss_warning()
 		if not u.pause_menu_open and u._hover_id.begins_with("card_"):

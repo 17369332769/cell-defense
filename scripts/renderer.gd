@@ -25,6 +25,7 @@ var mouse_pos: Vector2 = Vector2.ZERO
 var hover_enabled: bool = false
 var allow_paused_hover: bool = false
 var touch_confirm_active: bool = false
+var upgrade_preview_info: Dictionary = {}
 
 # ── 共享常量 ──────────────────────────────────────────────
 const VIEW_W := 1152.0

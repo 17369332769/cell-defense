@@ -67,31 +67,49 @@ func handle_key_target_mode() -> void:
 		u._sfx("select")
 
 
+func is_sell_confirm_armed() -> bool:
+	if u.selected_tower.is_empty():
+		return false
+	var tid: int = int(u.selected_tower.get("id", -1))
+	return tid >= 0 and u._sell_confirm_tid == tid and u._sell_confirm_t > 0.0
+
+
+func _clear_sell_confirm() -> void:
+	u._sell_confirm_tid = -1
+	u._sell_confirm_t = 0.0
+
+
 func _handle_panel_click(pos: Vector2) -> void:
 	if u.selected_tower.is_empty():
 		return
 	if not _selected_is_aura() and u.selected_target_rect().has_point(pos):
+		_clear_sell_confirm()
 		handle_key_target_mode()
 		return
 	var level: int = clampi(int(u.selected_tower.get("level", 1)), 1, Data.MAX_TOWER_LEVEL)
 	if level <= 1:
 		for i in range(2):
 			if u.selected_branch_rect(i).has_point(pos):
+				_clear_sell_confirm()
 				_handle_branch_click(i)
 				return
 	elif level == 2:
 		if u.selected_upgrade_rect().has_point(pos):
+			_clear_sell_confirm()
 			_handle_upgrade_click()
 			return
 	# 3 级升级区域为禁用态：只消费、不操作
 	if u.selected_sell_rect().has_point(pos):
 		_handle_sell_click()
+		return
+	_clear_sell_confirm()
 
 
 ## 1 级塔：选择分支升到 Lv.2
 func _handle_branch_click(branch_index: int) -> void:
 	if u.selected_tower.is_empty():
 		return
+	_clear_sell_confirm()
 	var key: String = _tower_key(u.selected_tower)
 	var def: Dictionary = Data.TOWERS.get(key, Data.TOWERS["neutrophil"])
 	var branches: Array = def.get("branches", [])
@@ -117,6 +135,7 @@ func _handle_branch_click(branch_index: int) -> void:
 func _handle_upgrade_click() -> void:
 	if u.selected_tower.is_empty():
 		return
+	_clear_sell_confirm()
 	if int(u.selected_tower.get("level", 1)) != 2:
 		return
 	var branch_key: String = str(u.selected_tower.get("branch", ""))
@@ -132,9 +151,20 @@ func _handle_upgrade_click() -> void:
 		u.game.emit_sfx("error")
 
 
+## v19：未开火新塔（fresh=true）一键秒撤回；已开火/已升级塔实行原地二段确认防误卖（2.6s 内再点才卖）
 func _handle_sell_click() -> void:
 	if u.selected_tower.is_empty():
 		return
+	var is_fresh: bool = bool(u.selected_tower.get("fresh", false))
+	var tid: int = int(u.selected_tower.get("id", -1))
+	if not is_fresh and tid >= 0:
+		if u._sell_confirm_tid != tid or u._sell_confirm_t <= 0.0:
+			u._sell_confirm_tid = tid
+			u._sell_confirm_t = u.SELL_CONFIRM_DUR
+			u._flash_press("sell")
+			u._sfx("select")
+			return
+	_clear_sell_confirm()
 	u._flash_press("sell")
 	var ok: bool = bool(u.game.sell_tower(u.selected_tower))
 	u.selected_tower = {}
@@ -372,6 +402,90 @@ func _hovered_branch_index() -> int:
 	if u._hover_id == "branch_1":
 		return 1
 	return -1
+
+
+## v19：返回当前鼠标悬停升级/分支按钮对应的「升级后射程预览信息」（供 renderer 在战场画虚线新射程圈）
+func hovered_upgrade_preview() -> Dictionary:
+	if u.game == null or u.selected_tower.is_empty() or u.pause_menu_open or u.codex_open:
+		return {}
+	var t: Dictionary = u.selected_tower
+	var pos_v = t.get("pos", null)
+	if not (pos_v is Vector2):
+		return {}
+	var key: String = _tower_key(t)
+	var def: Dictionary = Data.TOWERS.get(key, {})
+	if def.is_empty():
+		return {}
+	var level: int = clampi(int(t.get("level", 1)), 1, Data.MAX_TOWER_LEVEL)
+	if level >= Data.MAX_TOWER_LEVEL:
+		return {}
+	var target_branch: String = ""
+	if level <= 1:
+		var hb: int = _hovered_branch_index()
+		var branches: Array = def.get("branches", [])
+		if hb < 0 or hb >= branches.size():
+			return {}
+		target_branch = str(branches[hb].get("key", ""))
+	elif level == 2:
+		if u._hover_id != "upgrade":
+			return {}
+		target_branch = str(t.get("branch", ""))
+	if target_branch == "":
+		return {}
+	var cur_branch: String = str(t.get("branch", "")) if level >= 2 else ""
+	var c0: Dictionary = Data.tower_config(key, level, cur_branch)
+	var c1: Dictionary = Data.tower_config(key, level + 1, target_branch)
+	if c0.is_empty() or c1.is_empty():
+		return {}
+	var base_r0: float = maxf(1.0, float(c0.get("range", def.get("range", 100.0))))
+	var base_r1: float = float(c1.get("range", base_r0))
+	var is_aura: bool = str(def.get("shape", "")) == "aura"
+	var cur_eff_r: float = base_r0
+	if not is_aura and u.game.has_method("tower_effective_stats"):
+		var est: Dictionary = u.game.tower_effective_stats(t)
+		if est.has("range"):
+			cur_eff_r = float(est["range"])
+	var mult: float = (cur_eff_r / base_r0) if not is_aura else 1.0
+	var next_eff_r: float = base_r1 * mult
+	return {
+		"tower_id": int(t.get("id", -1)),
+		"pos": pos_v,
+		"cur_range": cur_eff_r,
+		"range": next_eff_r,
+		"is_aura": is_aura,
+		"branch": target_branch,
+		"color": Color(1.0, 0.86, 0.36) if next_eff_r >= cur_eff_r else Color(1.0, 0.52, 0.44),
+	}
+
+
+static func _branch_short_tag(branch_key: String) -> String:
+	match branch_key:
+		"burst":
+			return "3连发 · 高射速"
+		"laser":
+			return "直线穿透激光"
+		"pool":
+			return "持续腐蚀酸池"
+		"toxin":
+			return "广域减速毒雾"
+		"storm":
+			return "多目标闪电链"
+		"weaken":
+			return "破甲易伤标记"
+		"execute":
+			return "残血高倍斩杀"
+		"rail":
+			return "贯穿射线·克首领"
+		"flame":
+			return "扇形灼烧火浪"
+		"frost":
+			return "广域冰霜减速"
+		"empower":
+			return "光环增伤+射程"
+		"haste":
+			return "光环极限攻速"
+		_:
+			return ""
 
 
 ## 升级价格：优先问 game，再回退到 Data 表。tier 0 → 升 Lv.2，tier 1 → 升 Lv.3。
@@ -629,6 +743,21 @@ func _draw_selected_panel() -> void:
 	var def: Dictionary = Data.TOWERS.get(key, Data.TOWERS["neutrophil"])
 	var col: Color = def.color
 	var acc: Color = def.accent
+	# v19：塔旁智能锚定视觉牵引细线（从浮卡靠塔一侧连向塔身边缘，一眼锁定归属）
+	var tp_v = t.get("pos", null)
+	if tp_v is Vector2:
+		var tp: Vector2 = tp_v
+		var edge_x: float = rect.position.x if rect.position.x > tp.x else rect.end.x
+		var edge_y: float = clampf(tp.y, rect.position.y + 20.0, rect.end.y - 20.0)
+		var anchor_p := Vector2(edge_x, edge_y)
+		var dvec: Vector2 = anchor_p - tp
+		var dlen: float = dvec.length()
+		if dlen > 26.0:
+			var from_p: Vector2 = tp + (dvec / dlen) * 24.0
+			u.draw_line(from_p, anchor_p, u._a(col, 0.34), 3.4, true)
+			u.draw_line(from_p, anchor_p, u._a(acc, 0.85), 1.4, true)
+			u.draw_circle(anchor_p, 3.2, u._a(acc, 0.92))
+			u.draw_circle(from_p, 2.4, u._a(acc, 0.78))
 	var is_aura: bool = str(def.get("shape", "")) == "aura"
 	var level: int = clampi(int(t.get("level", 1)), 1, Data.MAX_TOWER_LEVEL)
 	var branch_key: String = str(t.get("branch", ""))
@@ -835,10 +964,12 @@ func upgrade_button_label(cost: int) -> String:
 	return "%s (%s)" % [base, upgrade_hotkey_text()]
 
 
-## v17：未开火新塔（fresh=true）100% 原价撤回；默认参数保持向下兼容
-func sell_button_label(refund: int, is_fresh: bool = false) -> String:
+## v17/v19：未开火新塔一键原价撤回；已开火塔二次确认态显示警示红「确认出售 +xxx 金」
+func sell_button_label(refund: int, is_fresh: bool = false, confirm_armed: bool = false) -> String:
 	if is_fresh:
 		return "撤回 (%s) +%d 金" % [sell_hotkey_text(), refund]
+	if confirm_armed:
+		return "确认出售 +%d 金" % refund
 	return "出售 (%s) +%d 金" % [sell_hotkey_text(), refund]
 
 
@@ -858,23 +989,26 @@ func _draw_branch_button(index: int, key: String, col: Color, acc: Color, t: Dic
 	if u._hud_view._is_shaking(branch_id):
 		u._hud_view._draw_shake_highlight(vr, 10)
 	var cx: float = vr.position.x + vr.size.x * 0.5
-	# v7：右上角紧凑快捷键角标 [U] / [I]（标题区让出角标宽度，确保不与分支名/造价重叠）
+	# v7/v19：分支按钮三层直观信息（名称+[U]/[I] · 定位标签 · 造价），手机/触屏零悬停也能一眼懂！
 	var badge_txt: String = branch_badge_text(index)
 	var badge_w: float = maxf(21.0, u._text_w("[%s]" % badge_txt, 8) + 8.0)
-	# v11：分支按钮精简为两行（分支名 + [U]/[I] 角标 / 价格）；删去第 3 行属性对比小字（悬停时上方属性区已有对比）
 	var pad_x: float = 6.0
-	var badge_rect := Rect2(vr.end.x - badge_w - pad_x, vr.position.y + 5.0, badge_w, 14.0)
+	var badge_rect := Rect2(vr.end.x - badge_w - pad_x, vr.position.y + 4.0, badge_w, 14.0)
 	var title_x0: float = vr.position.x + pad_x
 	var title_x1: float = badge_rect.position.x - 3.0
 	var title_cx: float = (title_x0 + title_x1) * 0.5
 	var title: String = branch_button_title(index, str(b.get("name", bkey)))
 	var title_col: Color = Color(0.62, 0.68, 0.78, 0.85) if not afford else (acc.lerp(Color(1, 1, 1, 1), 0.30) if (hovered or state == "pressed") else Color(0.96, 0.99, 1.0))
-	u._draw_text_fit_center(title_cx, vr.position.y + 17.0, title, 12, title_col, maxf(30.0, title_x1 - title_x0), true)
+	u._draw_text_fit_center(title_cx, vr.position.y + 15.5, title, 12, title_col, maxf(30.0, title_x1 - title_x0), true)
 	u._chip(badge_rect, acc if afford else UI.a(acc, 0.45), false, false, false, 5)
 	u._text_center_mid(badge_rect.position.x + badge_w * 0.5, badge_rect.position.y + badge_rect.size.y * 0.5, "[%s]" % badge_txt, 8, Color(0.94, 0.99, 1.0, 0.95 if afford else 0.55), true)
+	var role_tag: String = _branch_short_tag(bkey)
+	if role_tag != "":
+		var role_col: Color = acc.lerp(Color(1, 1, 1, 1), 0.42) if afford else Color(0.60, 0.66, 0.76, 0.72)
+		u._draw_text_fit_center(cx, vr.position.y + 31.5, role_tag, 9, role_col, vr.size.x - pad_x * 2.0)
 	var cost_txt: String = ("Lv.2 · %d 金" % cost) if cost >= 0 else "Lv.2"
 	var cost_col: Color = UI.C.gold if afford else Color(1.0, 0.42, 0.45, 0.90)
-	u._draw_text_fit_center(cx, vr.position.y + 35.0, cost_txt, 10, cost_col, vr.size.x - pad_x * 2.0)
+	u._draw_text_fit_center(cx, vr.position.y + 47.0, cost_txt, 10, cost_col, vr.size.x - pad_x * 2.0, true)
 
 
 func _draw_upgrade_button(key: String, branch_key: String, t: Dictionary) -> void:
@@ -888,19 +1022,19 @@ func _draw_upgrade_button(key: String, branch_key: String, t: Dictionary) -> voi
 	if u._hud_view._is_shaking("upgrade"):
 		u._hud_view._draw_shake_highlight(vr, 10)
 	var cx: float = vr.position.x + vr.size.x * 0.5
-	var fitted_lbl: Array = u._fit_text(upgrade_button_label(cost), 12, vr.size.x - 12.0)
+	var fitted_lbl: Array = u._fit_text(upgrade_button_label(cost), 13, vr.size.x - 16.0)
 	var ltxt: String = str(fitted_lbl[0])
 	var lfs: int = int(fitted_lbl[1])
-	var micro: String = compact_compare_text(key, 2, branch_key, branch_key, vr.size.x - 12.0) if branch_key != "" else ""
+	var micro: String = compact_compare_text(key, 2, branch_key, branch_key, vr.size.x - 16.0) if branch_key != "" else ""
 	var sc: Dictionary = UI.state_colors(state, "primary" if afford else "default")
 	if afford:
-		u._text_center(cx, vr.position.y + 19.0, ltxt, lfs, sc["text"], true)
+		u._text_center(cx, vr.position.y + 22.0, ltxt, lfs, sc["text"], true)
 		if micro != "":
-			u._draw_text_fit_center(cx, vr.position.y + 37.0, micro, 9, Color(0.88, 1.0, 0.93, 0.92), vr.size.x - 12.0)
+			u._draw_text_fit_center(cx, vr.position.y + 41.0, micro, 10, Color(0.88, 1.0, 0.93, 0.94), vr.size.x - 16.0)
 	else:
-		u._text_center(cx, vr.position.y + 19.0, ltxt, lfs, Color(sc["text"].r, sc["text"].g, sc["text"].b, sc["text"].a * (0.86 if hovered else 0.72)), true)
+		u._text_center(cx, vr.position.y + 22.0, ltxt, lfs, Color(sc["text"].r, sc["text"].g, sc["text"].b, sc["text"].a * (0.86 if hovered else 0.72)), true)
 		if micro != "":
-			u._draw_text_fit_center(cx, vr.position.y + 37.0, micro, 9, UI.a(UI.C.text_sub, 0.80 if not hovered else 0.68), vr.size.x - 12.0)
+			u._draw_text_fit_center(cx, vr.position.y + 41.0, micro, 10, UI.a(UI.C.text_sub, 0.80 if not hovered else 0.68), vr.size.x - 16.0)
 
 
 func _draw_maxed_label(col: Color) -> void:
@@ -917,11 +1051,18 @@ func _draw_sell_button(t: Dictionary) -> void:
 	var hovered: bool = u._hover_id == "sell"
 	var refund: int = int(u.game.tower_sell_value(t))
 	var is_fresh: bool = bool(t.get("fresh", false))
+	var armed: bool = (not is_fresh) and is_sell_confirm_armed()
 	var state: String = u._btn_state("sell", hovered)
-	# v17：fresh 未开火新塔 → 柔和青绿（primary/mint）按钮提示 100% 原价撤回
-	var vr: Rect2 = u._glass_button(rect, state, "primary" if is_fresh else "gold", 9)
-	var fitted_sell: Array = u._fit_text(sell_button_label(refund, is_fresh), 11, vr.size.x - 12.0)
-	var tcol: Color = Color(0.86, 1.0, 0.94, 0.98) if is_fresh else Color(1.0, 0.90, 0.62)
+	# v17/v19：未开火新塔青绿一键撤回；已开火塔首点切换警示红二段确认防误卖
+	var vr: Rect2
+	if armed:
+		vr = _draw_tinted_button(rect, state, Color(1.0, 0.24, 0.28), 9)
+		var pulse: float = 0.55 + 0.45 * sin(u._time * 10.0)
+		u.draw_style_box(u._make_sb(Color(0, 0, 0, 0), Color(1.0, 0.36, 0.40, 0.92 * pulse * u._cur_alpha), 9, 2), vr)
+	else:
+		vr = u._glass_button(rect, state, "primary" if is_fresh else "gold", 9)
+	var fitted_sell: Array = u._fit_text(sell_button_label(refund, is_fresh, armed), 11, vr.size.x - 10.0)
+	var tcol: Color = Color(1.0, 0.94, 0.94, 1.0) if armed else (Color(0.86, 1.0, 0.94, 0.98) if is_fresh else Color(1.0, 0.90, 0.62))
 	u._text_center_mid(vr.position.x + vr.size.x * 0.5, vr.position.y + vr.size.y * 0.5, str(fitted_sell[0]), int(fitted_sell[1]), tcol, true)
 
 

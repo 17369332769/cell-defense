@@ -101,7 +101,10 @@ func _ui_needs_redraw(delta: float, state: String) -> bool:
 	if bool(u.game.paused) or u.codex_open or u._overlay_view._tutorial_visible_for_state():
 		_ui_dirty_sig = ""
 		return true
-	if u._press_t > 0.0 or u._shake_t > 0.0 or u._toast_t > 0.0 or u._gold_pop_t > 0.0 or u._hp_flash_t > 0.0 or u._boss_warn_t > 0.0 or u._combo_alpha > 0.001:
+	if u._press_t > 0.0 or u._shake_t > 0.0 or u._toast_t > 0.0 or u._gold_pop_t > 0.0 or u._hp_flash_t > 0.0 or u._boss_warn_t > 0.0 or u._combo_alpha > 0.001 or u._sell_confirm_t > 0.0:
+		_ui_dirty_sig = ""
+		return true
+	if not u._hovered_enemy.is_empty():
 		_ui_dirty_sig = ""
 		return true
 	if not u.selected_tower.is_empty():
@@ -1177,3 +1180,70 @@ func _draw_skill_tooltip(index: int, key: String) -> void:
 	var tr := Rect2(x, y, w, h)
 	u.draw_style_box(u._make_sb(Color(0.030, 0.052, 0.100, 0.97), Color(col.r, col.g, col.b, 0.82), 8, 1, Color(0, 0, 0, 0.30), 5, Vector2(0, 2)), tr)
 	u._draw_text_fit_center(tr.position.x + w * 0.5, tr.position.y + h * 0.5 + fs * 0.35, txt, fs, Color(0.95, 0.98, 1.0, 0.98), w - 14.0, true)
+
+
+## v19：战场悬停病原体轻量详情卡（显示名称、血盾、变异机制与当前减益，完全不拦截点击）
+func _draw_enemy_hover_pill() -> void:
+	var e: Dictionary = u._hovered_enemy
+	if e.is_empty() or bool(e.get("_dead", false)):
+		return
+	var ep_v = e.get("pos", null)
+	if not (ep_v is Vector2):
+		return
+	var ep: Vector2 = ep_v
+	var kind: String = str(e.get("kind", "virus"))
+	var edef: Dictionary = Data.ENEMIES.get(kind, Data.ENEMIES["virus"])
+	var is_boss: bool = bool(edef.get("is_boss", false))
+	var vkey: String = str(e.get("boss_variant", "")) if is_boss else ""
+	var bv: Dictionary = Data.boss_variant_def(vkey) if vkey != "" else {}
+	var title: String = str(bv.get("name", edef.get("name", kind))) if not bv.is_empty() else str(edef.get("name", kind))
+	var col: Color = bv.get("color", edef.get("color", UI.C.cyan)) if not bv.is_empty() else edef.get("color", UI.C.cyan)
+	var hp: int = maxi(0, int(ceil(float(e.get("hp", 0.0)))))
+	var max_hp: int = maxi(1, int(round(float(e.get("max_hp", 1.0)))))
+	var sh: int = maxi(0, int(ceil(float(e.get("shield", 0.0)))))
+	var sh_max: int = maxi(0, int(round(float(e.get("shield_max", 0.0)))))
+	var mkey: String = str(e.get("mutation", ""))
+	var mdef: Dictionary = Data.mutation_def(mkey) if mkey != "" else {}
+	var lines: Array = []
+	var hp_line: String = "生命 %d/%d" % [hp, max_hp]
+	if sh_max > 0:
+		hp_line += " · 护盾 %d/%d" % [sh, sh_max]
+	lines.append({"txt": hp_line, "col": Color(0.92, 0.97, 1.0, 0.96)})
+	if not mdef.is_empty():
+		var mcol: Color = mdef.get("color", UI.C.gold)
+		var mname: String = str(mdef.get("name", mkey))
+		var mdesc: String = str(mdef.get("desc", ""))
+		var mline: String = ("变异·" + mdesc) if (mdesc.begins_with(mname + "：") or mdesc.begins_with(mname + ":")) else ("变异·%s：%s" % [mname, mdesc])
+		lines.append({"txt": mline, "col": mcol.lerp(Color(1, 1, 1, 1), 0.30)})
+	elif bool(edef.get("flying", false)):
+		lines.append({"txt": "飞行单位 · 无视路障直扑器官", "col": Color(0.76, 0.92, 1.0, 0.94)})
+	elif str(edef.get("desc", "")) != "":
+		lines.append({"txt": str(edef.get("desc", "")), "col": UI.a(UI.C.text_sub, 0.95)})
+	var debuffs: Array = []
+	if float(e.get("slow_timer", 0.0)) > 0.0:
+		debuffs.append("减速")
+	if float(e.get("vulnerable_timer", 0.0)) > 0.0:
+		debuffs.append("易伤")
+	if float(e.get("poison_timer", 0.0)) > 0.0:
+		debuffs.append("中毒")
+	if float(e.get("burn_timer", 0.0)) > 0.0:
+		debuffs.append("灼烧")
+	if not debuffs.is_empty():
+		lines.append({"txt": "状态：" + " · ".join(debuffs), "col": Color(1.0, 0.86, 0.48, 0.95)})
+
+	var w: float = 216.0
+	for ln in lines:
+		w = maxf(w, minf(272.0, u._text_w(str(ln["txt"]), 10) + 24.0))
+	var h: float = 28.0 + float(lines.size()) * 15.0 + 8.0
+	var rad: float = float(e.get("radius", 14.0))
+	var x: float = clampf(ep.x - w * 0.5, 10.0, Data.VIEW_SIZE.x - 10.0 - w)
+	var y: float = ep.y - rad - h - 18.0
+	if y < Data.FIELD_TOP + 8.0:
+		y = minf(Data.FIELD_BOTTOM - h - 8.0, ep.y + rad + 16.0)
+	var rect := Rect2(round(x), round(y), round(w), round(h))
+	u._glass_panel(rect, {"radius": 10, "level": 0, "accent": col, "alpha": 0.95})
+	u.draw_circle(Vector2(rect.position.x + 12.0, rect.position.y + 14.0), 3.6, col)
+	u._draw_text_fit(Vector2(rect.position.x + 21.0, rect.position.y + 18.0), title, 12, Color(0.96, 0.99, 1.0, 0.98), rect.size.x - 32.0, true)
+	for i in range(lines.size()):
+		var ln2: Dictionary = lines[i]
+		u._draw_text_fit(Vector2(rect.position.x + 12.0, rect.position.y + 34.0 + float(i) * 15.0), str(ln2["txt"]), 10, ln2["col"], rect.size.x - 24.0)

@@ -464,8 +464,9 @@ func _run() -> void:
 	await _test_v16_slim_banner()
 	await _test_v17_tactical_pause_and_boss_bar()
 	await _test_v18_skill_bar()
+	await _test_v19_ux()
 
-	print("=== test_ui v18 结束：PASS=%d FAIL=%d ===" % [_pass_count, _fail_count])
+	print("=== test_ui v19 结束：PASS=%d FAIL=%d ===" % [_pass_count, _fail_count])
 	root.remove_child(_ui)
 	_ui.queue_free()
 	if FileAccess.file_exists(tut_path):
@@ -610,22 +611,22 @@ func _test_layout() -> void:
 	_check(pause_r.end.x <= 1140.0, "最右按钮不超出 1140")
 	_check(call_r.position.x > 560.0, "召唤按钮不与左侧波次/得分信息重叠")
 
-	# 详情面板（沿用 v2 矩形）
+	# 详情面板（v19：默认无选中塔回退右上角 (860,66,280,214)，选塔后智能锚定于塔旁）
 	var p: Rect2 = _ui.selected_panel_rect()
-	_eq(p, Rect2(860, 66, 280, 208), "详情面板矩形 == (860,66,280,208)")
-	_eq(p, Rect2(Data.VIEW_SIZE.x - 292.0, Data.FIELD_TOP + 10.0, 280.0, 208.0), "详情面板矩形符合公式")
+	_eq(p, Rect2(860, 66, 280, 214), "详情面板矩形 == (860,66,280,214)")
+	_eq(p, Rect2(Data.VIEW_SIZE.x - 292.0, Data.FIELD_TOP + 10.0, 280.0, 214.0), "详情面板矩形符合公式")
 	var b0: Rect2 = _ui.selected_branch_rect(0)
 	var b1: Rect2 = _ui.selected_branch_rect(1)
-	_eq(b0.size, Vector2(124, 48), "分支按钮 0 尺寸 124×48")
-	_eq(b1.size, Vector2(124, 48), "分支按钮 1 尺寸 124×48")
+	_eq(b0.size, Vector2(124, 56), "分支按钮 0 尺寸 124×56")
+	_eq(b1.size, Vector2(124, 56), "分支按钮 1 尺寸 124×56")
 	_check(p.encloses(b0) and p.encloses(b1), "两个分支按钮都在面板内")
 	_eq(b1.position.x - b0.end.x, 8.0, "分支按钮间距 8")
 	var up: Rect2 = _ui.selected_upgrade_rect()
 	var mx: Rect2 = _ui.selected_maxed_rect()
 	var sell: Rect2 = _ui.selected_sell_rect()
-	_eq(up.size, Vector2(160, 44), "2 级升级按钮 160×44")
-	_eq(mx.size, Vector2(256, 44), "3 级满级标签 256×44")
-	_eq(sell.size, Vector2(98, 30), "出售按钮 98×30")
+	_eq(up.size, Vector2(256, 52), "2 级升级按钮 256×52")
+	_eq(mx.size, Vector2(256, 52), "3 级满级标签 256×52")
+	_eq(sell.size, Vector2(108, 32), "出售按钮 108×32")
 	_check(p.encloses(up) and p.encloses(mx) and p.encloses(sell), "升级/满级/出售按钮都在面板内")
 	_check(not up.intersects(sell) and not mx.intersects(sell) and not b0.intersects(sell) and not b1.intersects(sell), "操作按钮与出售按钮互不重叠")
 	_check(sell.end.y <= p.end.y - 8.0, "出售按钮距面板底边有留白")
@@ -1160,10 +1161,12 @@ func _test_panel_lv1() -> void:
 	_eq(_ui.hover_at(_ui.selected_branch_rect(0).get_center()), "branch_0", "1 级: hover_at(分支按钮 0) == branch_0")
 	_eq(_ui.hover_at(_ui.selected_branch_rect(1).get_center()), "branch_1", "1 级: hover_at(分支按钮 1) == branch_1")
 	_eq(_ui.hover_at(_ui.selected_sell_rect().get_center()), "sell", "1 级: hover_at(出售) == sell")
-	_eq(_ui.hover_at(Vector2(900, 130)), "", "1 级: hover_at(面板属性区) == 空")
+	var p_lv1: Rect2 = _ui.selected_panel_rect()
+	var blank_p1 := Vector2(p_lv1.position.x + 40.0, p_lv1.position.y + 64.0)
+	_eq(_ui.hover_at(blank_p1), "", "1 级: hover_at(面板属性区) == 空")
 
 	# 面板空白处点击：消费但不操作
-	_check(_ui.handle_click(Vector2(900, 130)), "1 级: 点击面板空白返回 true")
+	_check(_ui.handle_click(blank_p1), "1 级: 点击面板空白返回 true")
 	_eq(_mock.calls.size(), 0, "1 级: 面板空白不调用升级/出售")
 	_eq(_mock.sfx.size(), 0, "1 级: 面板空白无音效")
 
@@ -1226,12 +1229,15 @@ func _test_panel_lv1() -> void:
 	_eq(str(tk["branch"]), "execute", "杀伤T: branch=execute")
 	_eq(int(tk["level"]), 2, "杀伤T: level=2")
 
-	# 1 级出售：成功
+	# 1 级出售：成功（v19：非 fresh 塔二段确认防误卖，首点进入确认态，再点确认出售）
 	var ts1: Dictionary = _spawn_tower("neutrophil", 1, "")
 	_ui.selected_tower = ts1
 	_mock.calls.clear()
 	_mock.sfx.clear()
-	_check(_ui.handle_click(_ui.selected_sell_rect().get_center()), "1 级: 点击出售返回 true")
+	_check(_ui.handle_click(_ui.selected_sell_rect().get_center()), "1 级: 首点出售进入确认态返回 true")
+	_check(_ui.is_sell_confirm_armed(), "1 级: 首点出售后进入二次确认态")
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.selected_sell_rect().get_center()), "1 级: 再点确认出售返回 true")
 	_check(_mock.calls.has("sell_tower"), "1 级: sell_tower 被调用")
 	_eq(_ui.selected_tower, {}, "1 级出售成功: selected_tower 清空")
 	_eq(_mock.towers.has(ts1), false, "1 级出售成功: 塔从 towers 移除")
@@ -1242,6 +1248,8 @@ func _test_panel_lv1() -> void:
 	_ui.selected_tower = ts2
 	_mock.sell_ok = false
 	_mock.calls.clear()
+	_mock.sfx.clear()
+	_ui.handle_click(_ui.selected_sell_rect().get_center())
 	_mock.sfx.clear()
 	_check(_ui.handle_click(_ui.selected_sell_rect().get_center()), "1 级出售失败: 点击仍返回 true")
 	_check(_mock.calls.has("sell_tower"), "1 级出售失败: 也调用 sell_tower")
@@ -1262,12 +1270,14 @@ func _test_panel_lv2() -> void:
 
 	var t: Dictionary = _spawn_tower("neutrophil", 2, "burst")
 	_ui.selected_tower = t
+	var p2: Rect2 = _ui.selected_panel_rect()
+	var blank2 := Vector2(p2.position.x + 40.0, p2.position.y + 64.0)
 
 	_eq(_ui.hover_at(_ui.selected_upgrade_rect().get_center()), "upgrade", "2 级: hover_at(升级按钮) == upgrade")
 	_eq(_ui.hover_at(_ui.selected_sell_rect().get_center()), "sell", "2 级: hover_at(出售) == sell")
-	_eq(_ui.hover_at(_ui.selected_branch_rect(1).get_center()), "", "2 级: 分支按钮右侧空白 hover == 空")
+	_eq(_ui.hover_at(blank2), "", "2 级: 面板属性空白 hover == 空")
 
-	_check(_ui.handle_click(_ui.selected_branch_rect(1).get_center()), "2 级: 点非按钮区返回 true")
+	_check(_ui.handle_click(blank2), "2 级: 点非按钮区返回 true")
 	_eq(_count_call("upgrade_tower"), 0, "2 级: 非按钮区不调用 upgrade_tower")
 	_eq(_mock.sfx.size(), 0, "2 级: 非按钮区无音效")
 
@@ -1286,18 +1296,20 @@ func _test_panel_lv2() -> void:
 	_mock.gold = 0
 	_mock.calls.clear()
 	_mock.sfx.clear()
-	_check(_ui.handle_click(up), "2 级金币不足: 点击升级仍返回 true")
+	_check(_ui.handle_click(_ui.selected_upgrade_rect().get_center()), "2 级金币不足: 点击升级仍返回 true")
 	_check(_mock.calls.has("upgrade_tower:pool"), "2 级金币不足: 仍以 branch=pool 调用 upgrade_tower")
 	_eq(int(tf["level"]), 2, "2 级金币不足: 等级不变")
 	_eq(str(tf["branch"]), "pool", "2 级金币不足: 分支不变")
 	_check(is_same(_ui.selected_tower, tf), "2 级金币不足: 仍保持选中")
 	_eq(_mock.sfx, ["error"], "2 级金币不足: 发出 error")
 
-	# 2 级出售成功
+	# 2 级出售成功（二段确认）
 	_ui.selected_tower = tf
 	_mock.calls.clear()
 	_mock.sfx.clear()
-	_check(_ui.handle_click(_ui.selected_sell_rect().get_center()), "2 级: 点击出售返回 true")
+	_ui.handle_click(_ui.selected_sell_rect().get_center())
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.selected_sell_rect().get_center()), "2 级: 点击确认出售返回 true")
 	_check(_mock.calls.has("sell_tower"), "2 级: sell_tower 被调用")
 	_eq(_ui.selected_tower, {}, "2 级出售成功: selected_tower 清空")
 	_eq(_mock.towers.has(tf), false, "2 级出售成功: 塔从 towers 移除")
@@ -1462,7 +1474,9 @@ func _test_panel_lv3() -> void:
 
 	_mock.calls.clear()
 	_mock.sfx.clear()
-	_check(_ui.handle_click(_ui.selected_sell_rect().get_center()), "3 级: 点击出售返回 true")
+	_ui.handle_click(_ui.selected_sell_rect().get_center())
+	_mock.sfx.clear()
+	_check(_ui.handle_click(_ui.selected_sell_rect().get_center()), "3 级: 点击确认出售返回 true")
 	_check(_mock.calls.has("sell_tower"), "3 级: sell_tower 被调用")
 	_eq(_ui.selected_tower, {}, "3 级出售成功: selected_tower 清空")
 	_eq(_mock.towers.has(t), false, "3 级出售成功: 塔从 towers 移除")
@@ -1472,6 +1486,8 @@ func _test_panel_lv3() -> void:
 	_ui.selected_tower = tf
 	_mock.sell_ok = false
 	_mock.calls.clear()
+	_mock.sfx.clear()
+	_ui.handle_click(_ui.selected_sell_rect().get_center())
 	_mock.sfx.clear()
 	_check(_ui.handle_click(_ui.selected_sell_rect().get_center()), "3 级出售失败: 点击返回 true")
 	_check(_mock.calls.has("sell_tower"), "3 级出售失败: sell_tower 被调用")
@@ -1492,19 +1508,19 @@ func _test_panel_bounds() -> void:
 
 	_check(_ui.is_over_ui(p.get_center()), "选中塔: is_over_ui(面板中心) == true")
 	_check(_ui.is_over_ui(p.position + Vector2(1, 1)), "选中塔: 面板左上内侧 is_over_ui == true")
-	_eq(_ui.is_over_ui(Vector2(p.position.x - 1.0, 100)), false, "选中塔: 面板左侧外 1px is_over_ui == false")
-	_eq(_ui.is_over_ui(Vector2(1000, p.position.y - 1.0)), false, "选中塔: 面板上方外 1px is_over_ui == false")
-	_eq(_ui.is_over_ui(Vector2(p.end.x, 100)), false, "选中塔: 面板右侧边界外 is_over_ui == false")
-	_eq(_ui.is_over_ui(Vector2(1000, p.end.y)), false, "选中塔: 面板下方外 1px is_over_ui == false")
-	_eq(_ui.is_over_ui(Vector2(400, 300)), false, "选中塔: 战场中部 is_over_ui == false")
+	_eq(_ui.is_over_ui(Vector2(p.position.x - 1.0, p.get_center().y)), false, "选中塔: 面板左侧外 1px is_over_ui == false")
+	_eq(_ui.is_over_ui(Vector2(p.get_center().x, p.position.y - 1.0)), false, "选中塔: 面板上方外 1px is_over_ui == false")
+	_eq(_ui.is_over_ui(Vector2(p.end.x + 1.0, p.get_center().y)), false, "选中塔: 面板右侧边界外 is_over_ui == false")
+	_eq(_ui.is_over_ui(Vector2(p.get_center().x, p.end.y + 1.0)), false, "选中塔: 面板下方外 1px is_over_ui == false")
 	_eq(_ui.is_over_ui(Vector2(700, 300)), false, "选中塔: 战场中部偏右 is_over_ui == false")
+	_eq(_ui.is_over_ui(Vector2(920, 300)), false, "选中塔: 战场右侧空地 is_over_ui == false")
 
 	_check(_ui.handle_click(p.get_center()), "选中塔: 点面板中心返回 true")
-	_check(_ui.handle_click(Vector2(900, 130)), "选中塔: 点属性行返回 true")
+	_check(_ui.handle_click(Vector2(p.position.x + 40.0, p.position.y + 64.0)), "选中塔: 点属性行返回 true")
 	_check(_ui.handle_click(p.position + Vector2(2, 2)), "选中塔: 点面板左上角返回 true")
-	_eq(_ui.handle_click(Vector2(p.position.x - 1.0, 100)), false, "选中塔: 点面板左侧外返回 false")
-	_eq(_ui.handle_click(Vector2(400, 300)), false, "选中塔: 点战场中部返回 false")
+	_eq(_ui.handle_click(Vector2(p.position.x - 1.0, p.get_center().y)), false, "选中塔: 点面板左侧外返回 false")
 	_eq(_ui.handle_click(Vector2(700, 300)), false, "选中塔: 点战场中部偏右返回 false")
+	_eq(_ui.handle_click(Vector2(920, 300)), false, "选中塔: 点战场右侧空地返回 false")
 
 	_ui.selected_tower = {}
 	_eq(_ui.is_over_ui(p.get_center()), false, "未选塔: 原面板区域 is_over_ui == false")
@@ -1738,19 +1754,19 @@ func _test_hover() -> void:
 	_ui.selected_tower = t1
 	_eq(_ui.hover_at(_ui.selected_branch_rect(0).get_center()), "branch_0", "1 级: hover_at(分支 0) == branch_0")
 	_eq(_ui.hover_at(_ui.selected_branch_rect(1).get_center()), "branch_1", "1 级: hover_at(分支 1) == branch_1")
-	_eq(_ui.hover_at(_ui.selected_upgrade_rect().get_center()), "branch_0", "1 级: 原升级按钮位置落在分支 0 内 → branch_0")
 	_eq(_ui.hover_at(_ui.selected_sell_rect().get_center()), "sell", "1 级: hover_at(出售) == sell")
-	_eq(_ui.hover_at(Vector2(900, 130)), "", "1 级: hover_at(面板属性区) == 空")
+	var ph1: Rect2 = _ui.selected_panel_rect()
+	_eq(_ui.hover_at(Vector2(ph1.position.x + 40.0, ph1.position.y + 64.0)), "", "1 级: hover_at(面板属性区) == 空")
 	_ui.fake_mouse = _ui.selected_branch_rect(1).get_center()
 	await _wait_frames(2)
 	_eq(_ui._hover_id, "branch_1", "1 级: _process 后 _hover_id == branch_1")
 
-	# 详情面板：2 级
+	# 详情面板：2 级（v19：升级按钮铺满面板内宽 256×52）
 	var t2: Dictionary = _spawn_tower("plasma", 2, "storm")
 	_ui.selected_tower = t2
 	_eq(_ui.hover_at(_ui.selected_upgrade_rect().get_center()), "upgrade", "2 级: hover_at(升级) == upgrade")
 	_eq(_ui.hover_at(_ui.selected_sell_rect().get_center()), "sell", "2 级: hover_at(出售) == sell")
-	_eq(_ui.hover_at(_ui.selected_branch_rect(1).get_center()), "", "2 级: 原分支 1 区域右侧 hover == 空")
+	_eq(_ui.hover_at(_ui.selected_branch_rect(1).get_center()), "upgrade", "2 级: 铺满升级按钮右侧仍命中 upgrade")
 	_ui.fake_mouse = _ui.selected_upgrade_rect().get_center()
 	await _wait_frames(2)
 	_eq(_ui._hover_id, "upgrade", "2 级: _process 后 _hover_id == upgrade")
@@ -2695,14 +2711,14 @@ func _test_v5_logic() -> void:
 	_check(_ui.upgrade_compare_rows("neutrophil", 1, "", "burst").size() > 0, "1 级分支对照行非空")
 	_check(_ui.upgrade_compare_rows("neutrophil", 2, "burst", "burst").size() > 0, "2 级升 3 对照行非空")
 
-	# 详情面板 / 引导 / 结算几何保持不变
-	_eq(_ui.selected_panel_rect(), Rect2(860, 66, 280, 208), "详情面板矩形（v11 收紧为 208 高）")
-	_eq(_ui.selected_branch_rect(0), Rect2(872, 172, 124, 48), "分支按钮 0 矩形（v11 两行 124×48）")
-	_eq(_ui.selected_branch_rect(1), Rect2(1004, 172, 124, 48), "分支按钮 1 矩形（v11 两行 124×48）")
-	_eq(_ui.selected_branch_rect(0).size, Vector2(124, 48), "分支按钮 124×48")
-	_eq(_ui.selected_upgrade_rect(), Rect2(872, 174, 160, 44), "升级按钮矩形（v11 (872,174,160,44)）")
-	_eq(_ui.selected_maxed_rect(), Rect2(872, 174, 256, 44), "满级标签矩形（v11 (872,174,256,44)）")
-	_eq(_ui.selected_sell_rect(), Rect2(1030, 232, 98, 30), "出售按钮矩形（v11 (1030,232,98,30)）")
+	# 详情面板 / 引导 / 结算几何（v19：详情面板 280×214，分支 124×56，升级 256×52，引导 y=408 避让技能槽）
+	_eq(_ui.selected_panel_rect(), Rect2(860, 66, 280, 214), "详情面板默认矩形 (860,66,280,214)")
+	_eq(_ui.selected_branch_rect(0), Rect2(872, 170, 124, 56), "分支按钮 0 矩形 (872,170,124,56)")
+	_eq(_ui.selected_branch_rect(1), Rect2(1004, 170, 124, 56), "分支按钮 1 矩形 (1004,170,124,56)")
+	_eq(_ui.selected_branch_rect(0).size, Vector2(124, 56), "分支按钮 124×56")
+	_eq(_ui.selected_upgrade_rect(), Rect2(872, 172, 256, 52), "升级按钮矩形 (872,172,256,52)")
+	_eq(_ui.selected_maxed_rect(), Rect2(872, 172, 256, 52), "满级标签矩形 (872,172,256,52)")
+	_eq(_ui.selected_sell_rect(), Rect2(1020, 236, 108, 32), "出售按钮矩形 (1020,236,108,32)")
 	_eq(_ui.boss_warn_rect(), Rect2(346, 76, 460, 60), "Boss 警告矩形不变")
 	_eq(_ui.pause_resume_rect(), Rect2(426, 270, 300, 48), "暂停继续按钮不变")
 	_eq(_ui.pause_restart_rect(), Rect2(426, 330, 300, 48), "暂停重开按钮不变")
@@ -2713,8 +2729,8 @@ func _test_v5_logic() -> void:
 	_mock.state = "menu"
 	_eq(_ui.tutorial_panel_rect(), Rect2(16, 464, 316, 108), "标题页引导面板矩形不变")
 	_mock.state = "ready"
-	_eq(_ui.tutorial_panel_rect(), Rect2(16, 462, 316, 90), "战斗引导面板矩形不变")
-	_eq(_ui.tutorial_skip_rect(), Rect2(244, 470, 78, 22), "跳过引导按钮矩形不变")
+	_eq(_ui.tutorial_panel_rect(), Rect2(16, 408, 316, 90), "战斗引导面板上移避开左下技能槽")
+	_eq(_ui.tutorial_skip_rect(), Rect2(244, 416, 78, 22), "跳过引导按钮随引导面板上移")
 	_mock.state = old_state
 	_check(_ui.tutorial_skip_rect().size == Vector2(78, 22), "跳过按钮 78×22")
 	_check(_ui.tutorial_panel_rect().encloses(_ui.tutorial_skip_rect()), "跳过按钮在引导面板内")
@@ -3271,12 +3287,15 @@ func _test_v4_hotkeys() -> void:
 	_eq(_mock.sfx, ["error"], "game 拒绝升级 U 发 error")
 	_eq(int(t2.get("level", 0)), 1, "拒绝后保持 Lv.1")
 	_mock.upgrade_ok = true
-	# S 出售
+	# S 出售（v19：非 fresh 塔二段确认，首按进入确认态、再按出售）
 	_mock.sfx.clear()
 	var t3: Dictionary = _spawn_tower("nk", 1, "", Vector2i(5, 3))
 	_ui.selected_tower = t3
 	var gold_before_sell: int = _mock.gold
 	var towers_before: int = _mock.towers.size()
+	_ui.handle_key_sell()
+	_check(_ui.is_sell_confirm_armed(), "S 首按进入出售二次确认态")
+	_mock.sfx.clear()
 	_ui.handle_key_sell()
 	_check(_ui.selected_tower.is_empty(), "S 出售后清空 selected_tower")
 	_check(not _mock.towers.has(t3), "S 出售后塔被移除")
@@ -3289,6 +3308,8 @@ func _test_v4_hotkeys() -> void:
 	_mock.sell_ok = false
 	_mock.sfx.clear()
 	_ui.handle_key_sell()
+	_mock.sfx.clear()
+	_ui.handle_key_sell()
 	_eq(_mock.sfx, ["error"], "出售失败 S 发 error")
 	_check(_ui.selected_tower.is_empty(), "出售失败也清空 selected_tower")
 	_mock.sell_ok = true
@@ -3297,6 +3318,8 @@ func _test_v4_hotkeys() -> void:
 	var tc: Dictionary = _spawn_tower("nk", 1, "", Vector2i(2, 2))
 	_ui.selected_tower = tc
 	_mock.gold = 100
+	_mock.sfx.clear()
+	_ui.handle_click(_ui.selected_sell_rect().get_center())
 	_mock.sfx.clear()
 	_ui.handle_click(_ui.selected_sell_rect().get_center())
 	_eq(_mock.sfx, ["click"], "对比：点击出售成功发 click")
@@ -3480,12 +3503,12 @@ func _test_v6_ui() -> void:
 	# ── 1. 布局几何 ──────────────────────────────────
 	var p: Rect2 = _ui.selected_panel_rect()
 	var tr: Rect2 = _ui.selected_target_rect()
-	_eq(p, Rect2(860, 66, 280, 208), "v11 后详情面板矩形 (860,66,280,208)")
-	_eq(_ui.selected_sell_rect(), Rect2(1030, 232, 98, 30), "v11 后出售按钮矩形 (1030,232,98,30)")
-	_eq(tr, Rect2(872, 232, 148, 30), "selected_target_rect == (872,232,148,30)")
+	_eq(p, Rect2(860, 66, 280, 214), "v19 详情面板默认矩形 (860,66,280,214)")
+	_eq(_ui.selected_sell_rect(), Rect2(1020, 236, 108, 32), "v19 出售按钮矩形 (1020,236,108,32)")
+	_eq(tr, Rect2(872, 236, 140, 32), "selected_target_rect == (872,236,140,32)")
 	_check(p.encloses(tr), "目标按钮完全在面板内")
 	var sell: Rect2 = _ui.selected_sell_rect()
-	_eq(sell.position.x - tr.end.x, 10.0, "目标按钮与出售按钮间距 10")
+	_eq(sell.position.x - tr.end.x, 8.0, "目标按钮与出售按钮间距 8")
 	_check(not tr.intersects(sell), "目标按钮不与出售按钮重叠")
 	_check(not tr.intersects(_ui.selected_branch_rect(0)) and not tr.intersects(_ui.selected_branch_rect(1)), "目标按钮不与分支按钮重叠")
 	_check(not tr.intersects(_ui.selected_upgrade_rect()) and not tr.intersects(_ui.selected_maxed_rect()), "目标按钮不与升级/满级区重叠")
@@ -3501,17 +3524,18 @@ func _test_v6_ui() -> void:
 	_check(cr.end.x < 316.0, "连击胶囊不侵入波次预告区 (x>=316)")
 	_check(cr.end.x < 346.0, "连击胶囊不侵入 Boss 警告区 (x>=346)")
 	_check(not cr.intersects(_ui.selected_panel_rect()), "连击胶囊不与详情面板重叠")
-	_check(cr.end.y < _ui.tutorial_panel_rect().position.y, "连击胶囊在引导面板 (y>=462) 上方")
+	_check(cr.end.y < _ui.tutorial_panel_rect().position.y, "连击胶囊在引导面板上方")
 
 	# ── 2. 索敌优先级切换（非光环塔）────────────────
 	var t: Dictionary = _spawn_tower("neutrophil", 1, "")
 	_ui.selected_tower = t
-	_eq(_ui.hover_at(tr.get_center()), "target_mode", "非光环塔: hover_at(目标胶囊) == target_mode")
-	_eq(_ui.hover_at(Vector2(tr.position.x - 4.0, tr.get_center().y)), "", "非光环塔: 目标胶囊左侧面板空白 hover == 空")
+	var tr_t: Rect2 = _ui.selected_target_rect()
+	_eq(_ui.hover_at(tr_t.get_center()), "target_mode", "非光环塔: hover_at(目标胶囊) == target_mode")
+	_eq(_ui.hover_at(Vector2(tr_t.position.x - 4.0, tr_t.get_center().y)), "", "非光环塔: 目标胶囊左侧面板空白 hover == 空")
 	_eq(_ui.hover_at(_ui.selected_sell_rect().get_center()), "sell", "非光环塔: 出售仍可悬停")
 	_eq(_ui.hover_at(_ui.selected_branch_rect(0).get_center()), "branch_0", "非光环塔: 分支仍可悬停")
 	_mock.sfx.clear()
-	_check(_ui.handle_click(tr.get_center()), "非光环塔: 点目标胶囊返回 true")
+	_check(_ui.handle_click(tr_t.get_center()), "非光环塔: 点目标胶囊返回 true")
 	_eq(str(t.get("target_mode", "")), "strong", "首次点击 first → strong")
 	_eq(_ui._press_id, "target_mode", "点击触发按下动效 target_mode")
 	_eq(_mock.sfx, ["select"], "无 cycle 方法回退：发 select 音效")
@@ -3522,7 +3546,7 @@ func _test_v6_ui() -> void:
 	_ui.handle_key_target_mode()
 	_eq(str(t.get("target_mode", "")), "first", "T 键: flying → first")
 	_mock.sfx.clear()
-	_ui.fake_mouse = tr.get_center()
+	_ui.fake_mouse = tr_t.get_center()
 	await _wait_frames(2)
 	_eq(_ui._hover_id, "target_mode", "悬停目标胶囊: _hover_id == target_mode")
 	await _wait_frames(1)
@@ -3532,9 +3556,10 @@ func _test_v6_ui() -> void:
 	# 光环塔（树突细胞）：隐藏且不响应
 	var aura: Dictionary = _spawn_tower("dendritic", 1, "")
 	_ui.selected_tower = aura
-	_eq(_ui.hover_at(tr.get_center()), "", "光环塔: 目标胶囊 hover 为空")
+	var tr_a: Rect2 = _ui.selected_target_rect()
+	_eq(_ui.hover_at(tr_a.get_center()), "", "光环塔: 目标胶囊 hover 为空")
 	_mock.sfx.clear()
-	_check(_ui.handle_click(tr.get_center()), "光环塔: 点目标区域仍被面板消费返回 true")
+	_check(_ui.handle_click(tr_a.get_center()), "光环塔: 点目标区域仍被面板消费返回 true")
 	_eq(aura.has("target_mode"), false, "光环塔: 不写入 target_mode")
 	_ui.handle_key_target_mode()
 	_eq(aura.has("target_mode"), false, "光环塔: handle_key_target_mode 无效")
@@ -4280,9 +4305,9 @@ func _test_v7_ui() -> void:
 	_check(str(UIScript.PAUSE_HOTKEY_HINT).find("T 切目标") >= 0, "暂停页提示含 T 切目标")
 	_check(str(UIScript.PAUSE_HOTKEY_HINT).find("H 手册") >= 0, "暂停页提示含 H 手册")
 	_check(_ui._text_w(str(UIScript.PAUSE_HOTKEY_HINT), 10) <= UIScript.PAUSE_PANEL_RECT.size.x - 40.0, "暂停页快捷键提示在面板宽度内完整显示")
-	_eq(_ui.selected_panel_rect(), Rect2(860, 66, 280, 208), "v11 后详情面板矩形 (860,66,280,208)")
-	_eq(_ui.selected_branch_rect(0), Rect2(872, 172, 124, 48), "v11 后分支 0 矩形 (872,172,124,48)")
-	_eq(_ui.selected_branch_rect(1), Rect2(1004, 172, 124, 48), "v11 后分支 1 矩形 (1004,172,124,48)")
+	_eq(_ui.selected_panel_rect(), Rect2(860, 66, 280, 214), "v19 后详情面板默认矩形 (860,66,280,214)")
+	_eq(_ui.selected_branch_rect(0), Rect2(872, 170, 124, 56), "v19 后分支 0 矩形 (872,170,124,56)")
+	_eq(_ui.selected_branch_rect(1), Rect2(1004, 170, 124, 56), "v19 后分支 1 矩形 (1004,170,124,56)")
 	_eq(_ui.pause_resume_rect(), Rect2(426, 270, 300, 48), "v7 后继续按钮矩形不变")
 	_eq(_ui.pause_restart_rect(), Rect2(426, 330, 300, 48), "v7 后重开按钮矩形不变")
 	_eq(_ui.pause_back_rect(), Rect2(426, 390, 300, 48), "v7 后返回按钮矩形不变")
@@ -4326,7 +4351,7 @@ func _test_v8_avatars() -> void:
 	_eq(Data.ENEMY_ORDER.size(), 9, "Data.ENEMY_ORDER 含 9 种敌人")
 	_check(Data.ENEMY_ORDER.has("boss"), "ENEMY_ORDER 含 boss")
 	_eq(_ui.card_rect(0), Rect2(57, 568, 168, 72), "v8 后建造卡 0 矩形不变")
-	_eq(_ui.selected_panel_rect(), Rect2(860, 66, 280, 208), "v11 后详情面板矩形 (860,66,280,208)")
+	_eq(_ui.selected_panel_rect(), Rect2(860, 66, 280, 214), "v19 后详情面板默认矩形 (860,66,280,214)")
 	_eq(_ui.codex_panel_rect(), Rect2(136, 62, 880, 524), "v8 后手册面板矩形不变")
 	_eq(_ui.pause_resume_rect(), Rect2(426, 270, 300, 48), "v8 后暂停按钮矩形不变")
 	_eq(_ui.result_restart_rect(), Rect2(366, 484, 204, 44), "v10 后结算按钮矩形 (366,484,204,44)")
@@ -4532,8 +4557,9 @@ func _test_v9_evo_and_banner() -> void:
 				_ui.selected_tower = tw
 				await _wait_frames(1)
 		_eq(_ui._tower_key(_ui.selected_tower), key, "v9: %s Lv.1/2(双分支)/3(双分支) 详情面板绘制无报错（正常纹理）" % key)
-	_check(_ui.selected_panel_rect() == Rect2(860, 66, 280, 208), "v11: 详情面板矩形 (860,66,280,208)")
-	_check(_ui.selected_branch_rect(0) == Rect2(872, 172, 124, 48) and _ui.selected_branch_rect(1) == Rect2(1004, 172, 124, 48), "v11: 分支按钮矩形 (124×48)")
+	_ui.selected_tower = {}
+	_check(_ui.selected_panel_rect() == Rect2(860, 66, 280, 214), "v19: 详情面板默认矩形 (860,66,280,214)")
+	_check(_ui.selected_branch_rect(0).size == Vector2(124, 56) and _ui.selected_branch_rect(1).size == Vector2(124, 56), "v19: 分支按钮矩形 (124×56)")
 
 	# 强制空缓存回退：全部塔基础图 / 序列图 / 进化图注入 null
 	for key in Data.TOWER_ORDER:
@@ -4781,30 +4807,30 @@ func _test_v10_layout_no_overflow() -> void:
 	_ui.result_tab = "waves"
 	await _wait_frames(2)
 	var p: Rect2 = _ui.selected_panel_rect()
-	_eq(p, Rect2(860, 66, 280, 208), "v11: 详情面板 (860,66,280,208)")
-	_check(p.position.y >= Data.FIELD_TOP and p.end.y < Data.FIELD_BOTTOM, "v11: 详情面板在战场可视区内（不碰顶栏/建造栏）")
+	_eq(p, Rect2(860, 66, 280, 214), "v19: 详情面板默认矩形 (860,66,280,214)")
+	_check(p.position.y >= Data.FIELD_TOP and p.end.y < Data.FIELD_BOTTOM, "v19: 详情面板在战场可视区内（不碰顶栏/建造栏）")
 	var b0: Rect2 = _ui.selected_branch_rect(0)
 	var b1: Rect2 = _ui.selected_branch_rect(1)
 	var up: Rect2 = _ui.selected_upgrade_rect()
 	var mx: Rect2 = _ui.selected_maxed_rect()
 	var tgt: Rect2 = _ui.selected_target_rect()
 	var sell: Rect2 = _ui.selected_sell_rect()
-	_check(b0.size.y >= 44.0, "v11: 分支按钮高度 ≥44px（%.0f）" % b0.size.y)
-	_eq(b0.size.y, 48.0, "v11: 分支按钮高 48（两行：分支名 + 价格）")
+	_check(b0.size.y >= 44.0, "v19: 分支按钮高度 ≥44px（%.0f）" % b0.size.y)
+	_eq(b0.size.y, 56.0, "v19: 分支按钮高 56（三层直观信息：名称+定位+价格）")
 	for rc in [b0, b1, up, mx, tgt, sell]:
 		_check(p.encloses(rc), "v10: 详情面板子按钮 %s 严格在面板内" % str(rc))
 	_check(not b0.intersects(b1), "v10: 左右分支按钮不重叠")
 	_eq(b1.position.x - b0.end.x, 8.0, "v10: 分支按钮间距 8")
 	_check(not tgt.intersects(sell), "v10: 索敌按钮与出售按钮不重叠")
-	_eq(sell.position.x - tgt.end.x, 10.0, "v10: 索敌与出售间距 10")
+	_eq(sell.position.x - tgt.end.x, 8.0, "v19: 索敌与出售间距 8")
 	_check(sell.end.y <= p.end.y - 8.0, "v10: 出售按钮距面板底边留白 ≥8")
 	_check(b0.end.y < tgt.position.y and b1.end.y < tgt.position.y, "v10: 分支按钮底边 < 底行按钮顶边（%.0f < %.0f）" % [b0.end.y, tgt.position.y])
 	_check(up.end.y < tgt.position.y and mx.end.y < tgt.position.y, "v10: 升级/满级按钮底边 < 底行按钮顶边")
 	_check(not up.intersects(sell) and not up.intersects(tgt) and not mx.intersects(sell) and not mx.intersects(tgt), "v10: 升级/满级区与底行按钮不重叠")
-	_eq(up, Rect2(872, 174, 160, 44), "v11: 升级按钮 (872,174,160,44)")
-	_eq(mx, Rect2(872, 174, 256, 44), "v11: 满级标签 (872,174,256,44)")
-	_eq(tgt, Rect2(872, 232, 148, 30), "v11: 索敌按钮 (872,232,148,30)")
-	_eq(sell, Rect2(1030, 232, 98, 30), "v11: 出售按钮 (1030,232,98,30)")
+	_eq(up, Rect2(872, 172, 256, 52), "v19: 升级按钮铺满 (872,172,256,52)")
+	_eq(mx, Rect2(872, 172, 256, 52), "v19: 满级标签 (872,172,256,52)")
+	_eq(tgt, Rect2(872, 236, 140, 32), "v19: 索敌按钮 (872,236,140,32)")
+	_eq(sell, Rect2(1020, 236, 108, 32), "v19: 出售按钮 (1020,236,108,32)")
 	# Lv.1 分支按钮三分行绘制 + 各种状态多帧无报错
 	for key in Data.TOWER_ORDER:
 		_mock.towers.clear()
@@ -4933,16 +4959,15 @@ func _test_v11_declutter() -> void:
 	var b1: Rect2 = _ui.selected_branch_rect(1)
 	var tgt: Rect2 = _ui.selected_target_rect()
 	var sell: Rect2 = _ui.selected_sell_rect()
-	_eq(p, Rect2(860, 66, 280, 208), "v11: 详情面板收紧为 (860,66,280,208)")
-	_eq(b0, Rect2(872, 172, 124, 48), "v11: 分支 0 (872,172,124,48)")
-	_eq(b1, Rect2(1004, 172, 124, 48), "v11: 分支 1 (1004,172,124,48)")
-	_eq(b0.size.y, 48.0, "v11: 分支按钮高 48（仅两行：分支名 + 价格）")
+	_eq(p.size, Vector2(280, 214), "v19: 塔旁悬浮面板尺寸 280×214")
+	_eq(b0.size, Vector2(124, 56), "v19: 分支 0 尺寸 124×56")
+	_eq(b1.size, Vector2(124, 56), "v19: 分支 1 尺寸 124×56")
 	_check(p.encloses(b0) and p.encloses(b1) and p.encloses(tgt) and p.encloses(sell), "v11: 面板子按钮都在面板内")
 	_check(not b0.intersects(b1) and not tgt.intersects(sell), "v11: 分支互不重叠、底行互不重叠")
 	_check(b0.end.y < tgt.position.y and b0.end.y < sell.position.y, "v11: 分支底边 %.0f < 底行顶边 %.0f（不贴底）" % [b0.end.y, tgt.position.y])
 	_check(sell.end.y <= p.end.y - 10.0, "v11: 底行按钮距面板底边留白 ≥10px")
-	_check(_ui.selected_upgrade_rect() == Rect2(872, 174, 160, 44), "v11: 升级按钮 (872,174,160,44)")
-	_check(_ui.selected_maxed_rect() == Rect2(872, 174, 256, 44), "v11: 满级标签 (872,174,256,44)")
+	_eq(_ui.selected_upgrade_rect().size, Vector2(256, 52), "v19: 升级按钮铺满 256×52")
+	_eq(_ui.selected_maxed_rect().size, Vector2(256, 52), "v19: 满级标签 256×52")
 	# 悬停分支按钮（上方属性区显示对比）与 Lv.2 / Lv.3 绘制帧
 	_ui.fake_mouse = b0.get_center()
 	await _wait_frames(2)
@@ -6158,4 +6183,115 @@ func _test_v18_skill_bar() -> void:
 	_ui.codex_open = false
 	_ui.fake_mouse = Vector2(-1, -1)
 	_ui._clear_feedback_state()
+	await _wait_frames(2)
+
+
+func _test_v19_ux() -> void:
+	print("-- v19：全套 UX 升级（塔旁智能浮卡 / 空手态 / 出售二段确认 / 升级新射程预览 / 引导避技能槽 / 悬停敌人卡）--")
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.gold = 999
+	_mock.towers.clear()
+	_mock.enemies.clear()
+	_ui.tutorial_done = true
+	_ui.tutorial_active = false
+	_ui.selected_tower = {}
+	_ui.selected_build_type = "neutrophil"
+	_ui.fake_mouse = Vector2(-1, -1)
+
+	# 1. 塔旁智能锚定（左塔开右 / 右塔翻左 / 左下塔避开 Q/E 技能槽）
+	var t_left: Dictionary = _spawn_tower("neutrophil", 1, "", Vector2i(3, 5))
+	_ui.selected_tower = t_left
+	var pl: Rect2 = _ui.selected_panel_rect()
+	_check(pl.position.x > float((t_left["pos"] as Vector2).x), "v19: 左侧塔浮卡自动开在塔右侧")
+	_check(pl.position.x - float((t_left["pos"] as Vector2).x) <= 44.0, "v19: 浮卡紧贴塔旁（距离 ≤44px，告别跨屏甩鼠标）")
+
+	var t_right: Dictionary = _spawn_tower("killer_t", 1, "", Vector2i(21, 5))
+	_ui.selected_tower = t_right
+	var pr: Rect2 = _ui.selected_panel_rect()
+	_check(pr.end.x < float((t_right["pos"] as Vector2).x), "v19: 右侧塔浮卡自动翻到塔左侧（不挡器官/不出屏）")
+	_check(pr.position.x >= 10.0 and pr.end.x <= Data.VIEW_SIZE.x - 10.0, "v19: 右侧塔浮卡严格在视口内")
+
+	var t_bl: Dictionary = _spawn_tower("macrophage", 1, "", Vector2i(2, 10))
+	_ui.selected_tower = t_bl
+	var pbl: Rect2 = _ui.selected_panel_rect()
+	_check(not pbl.intersects(_ui.skill_rect(0)) and not pbl.intersects(_ui.skill_rect(1)), "v19: 左下角塔浮卡自动避开 Q/E 技能槽")
+
+	# 2. 新手引导框严格在左下技能槽上方（零重叠）
+	var tut_r: Rect2 = _ui.tutorial_panel_rect()
+	_check(not tut_r.intersects(_ui.skill_rect(0)) and not tut_r.intersects(_ui.skill_rect(1)), "v19: 战斗引导框与 Q/E 技能槽互不重叠")
+
+	# 3. 空手浏览态（clear_build_selection）
+	_ui.selected_build_type = "plasma"
+	_ui.clear_build_selection()
+	_eq(_ui.selected_build_type, "", "v19: clear_build_selection 进入空手浏览态")
+	_ui.select_build("neutrophil")
+	_eq(_ui.selected_build_type, "neutrophil", "v19: 点卡恢复建塔态")
+
+	# 4. 出售机制分流：fresh 塔 1 点即撤回 vs 非 fresh 塔 2 段确认防误卖
+	var t_fresh: Dictionary = _spawn_tower("neutrophil", 1, "", Vector2i(6, 5))
+	t_fresh["fresh"] = true
+	_ui.selected_tower = t_fresh
+	_mock.calls.clear()
+	_check(_ui.handle_click(_ui.selected_sell_rect().get_center()), "v19: fresh 塔点击撤回返回 true")
+	_check(_mock.calls.has("sell_tower"), "v19: fresh 塔一键立即撤回（无需二次确认）")
+	_check(_ui.selected_tower.is_empty(), "v19: fresh 塔撤回后清空选中")
+
+	var t_old: Dictionary = _spawn_tower("killer_t", 2, "rail", Vector2i(7, 5))
+	t_old["fresh"] = false
+	_ui.selected_tower = t_old
+	_mock.calls.clear()
+	_check(_ui.handle_click(_ui.selected_sell_rect().get_center()), "v19: 已开火塔首点出售返回 true")
+	_check(not _mock.calls.has("sell_tower"), "v19: 已开火塔首点不直接卖掉（防手滑）")
+	_check(_ui.is_sell_confirm_armed(), "v19: 首点后进入警示确认态")
+	_eq(_ui.sell_button_label(180, false, true), "确认出售 +180 金", "v19: 确认态文案清晰明确")
+	_check(_ui.handle_click(_ui.selected_sell_rect().get_center()), "v19: 确认态再点返回 true")
+	_check(_mock.calls.has("sell_tower"), "v19: 二次点击正式执行出售")
+	_check(not _ui.is_sell_confirm_armed(), "v19: 出售后清除确认态")
+
+	# 5. 悬停升级/分支按钮返回新射程预览
+	var t_up: Dictionary = _spawn_tower("neutrophil", 1, "", Vector2i(9, 5))
+	_ui.selected_tower = t_up
+	_ui.fake_mouse = _ui.selected_branch_rect(1).get_center()
+	await _wait_frames(2)
+	var prev_info: Dictionary = _ui.hovered_upgrade_preview()
+	_check(not prev_info.is_empty(), "v19: 悬停激光分支返回升级新射程预览")
+	_check(float(prev_info.get("range", 0.0)) > float(prev_info.get("cur_range", 0.0)), "v19: 白细胞→激光新射程大于当前射程")
+	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(1)
+	_check(_ui.hovered_upgrade_preview().is_empty(), "v19: 移出按钮后清空新射程预览")
+
+	# 6. 准备期暂停下点顶栏「召唤下一波」自动解除暂停并开波
+	_mock.state = "ready"
+	_mock.paused = true
+	_mock.calls.clear()
+	_check(_ui.handle_click(_ui.call_wave_rect().get_center()), "v19: 暂停态点召唤下一波返回 true")
+	_eq(_mock.paused, false, "v19: 准备期点召唤自动解除暂停")
+	_check(_mock.calls.has("call_next_wave"), "v19: 自动调用 call_next_wave")
+
+	# 7. 战斗中悬停敌人浮窗（含变异说明）
+	_mock.state = "fighting"
+	_mock.paused = false
+	_ui.selected_tower = {}
+	var en_pos := Vector2(460.0, 300.0)
+	_mock.enemies.append({
+		"id": 901, "kind": "bacteria", "pos": en_pos, "radius": 16.0,
+		"hp": 120.0, "max_hp": 180.0, "shield": 40.0, "shield_max": 60.0,
+		"mutation": "regen", "slow_timer": 1.2, "vulnerable_timer": 0.0,
+		"poison_timer": 0.0, "burn_timer": 0.0, "_dead": false,
+	})
+	_ui.fake_mouse = en_pos
+	await _wait_frames(2)
+	_check(not _ui._hovered_enemy.is_empty(), "v19: 战斗中悬停敌人激活详情浮窗")
+	_ui.fake_mouse = Vector2(-1, -1)
+	await _wait_frames(1)
+	_check(_ui._hovered_enemy.is_empty(), "v19: 鼠标移开敌人浮窗关闭")
+
+	# 恢复干净状态
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.towers.clear()
+	_mock.enemies.clear()
+	_ui.selected_tower = {}
+	_ui.selected_build_type = "neutrophil"
 	await _wait_frames(2)

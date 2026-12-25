@@ -79,6 +79,9 @@ const GOLD_POP_DUR := 0.24        # 顶栏金币弹跳高亮时长（秒）
 const HP_FLASH_DUR := 0.36        # 器官掉血红闪时长（秒）
 const COMBO_FADE_IN := 0.10       # 连击胶囊淡入时长（秒）
 const COMBO_FADE_OUT := 0.16      # 连击归零后淡出时长（秒）
+const SELL_CONFIRM_DUR := 2.6     # v19：已开火/升级塔出售二次确认有效期（秒）
+const PANEL_W := 280.0
+const PANEL_H := 214.0
 const MENU_HOTKEY_HINT := "左键放塔 · 1-6 选塔 · 空格 召唤 · F 倍速 · P 暂停 · H 免疫手册"
 const PAUSE_HOTKEY_HINT := "P / Esc 继续 · F 倍速 · U/I 升级 · S 出售 · T 切目标 · H 手册"
 
@@ -99,6 +102,9 @@ var _panel_anim_t: Dictionary = {"selected": 0.0, "pause": 0.0, "result": 0.0, "
 var _prev_selected_ref = null                    # 上一帧选中的塔引用（用于“选中已放塔”音效去抖）
 var _press_id: String = ""                       # 正在播放按下动效的按钮 id
 var _press_t: float = 0.0
+var _sell_confirm_tid: int = -1                  # v19：待二次确认出售的塔 id
+var _sell_confirm_t: float = 0.0                 # v19：出售二次确认剩余秒数
+var _hovered_enemy: Dictionary = {}              # v19：战场悬停敌人实时查看（不拦截点击）
 
 # ── v6：实时战斗反馈状态 ────────────────────────────────
 var _shake_id: String = ""                       # 正在抖动/红闪的控件 id（card_N / branch_N / upgrade）
@@ -176,6 +182,9 @@ func _clear_feedback_state() -> void:
 	_hp_baseline = -1
 	_combo_alpha = 0.0
 	_combo_display = 0
+	_sell_confirm_tid = -1
+	_sell_confirm_t = 0.0
+	_hovered_enemy = {}
 
 
 ## v17：顶栏右侧 4 图标布局重排 —— 召唤按钮 772..956（留 10px 间距），倍速/暂停/静音/菜单依次 8px 间距
@@ -258,41 +267,59 @@ func mode_rect(index: int) -> Rect2:
 	return Rect2(PREP_MODE_X0 + float(index) * (PREP_MODE_W + PREP_MODE_GAP), PREP_MODE_Y, PREP_MODE_W, 30.0)
 
 
-## 已选塔详情面板：Rect2(860, 66, 280, 208) = (VIEW.x - 292, FIELD_TOP + 10, 280, 208)
-## v11：分支按钮删去第三行后高度收紧（216 → 208），保持不贴底、不溢出
+## v19：已选塔智能就近锚定悬浮面板（280×214）：默认贴在塔右侧（鼠标仅移 ~40px），
+## 右边空间不足则自动翻到塔左侧；垂直居中于塔身并自动避开顶栏、建造栏与左下 Q/E 技能槽。
+## 未选塔或测试 mock 无 pos 时，回退右上角默认位置 (860, 66, 280, 214)。
 func selected_panel_rect() -> Rect2:
-	return Rect2(Data.VIEW_SIZE.x - 292.0, Data.FIELD_TOP + 10.0, 280.0, 208.0)
+	var def_r := Rect2(Data.VIEW_SIZE.x - 292.0, Data.FIELD_TOP + 10.0, PANEL_W, PANEL_H)
+	if selected_tower.is_empty():
+		return def_r
+	var p_v = selected_tower.get("pos", null)
+	if not (p_v is Vector2):
+		return def_r
+	var tp: Vector2 = p_v
+	var gap: float = 36.0
+	var x: float = tp.x + gap
+	if x + PANEL_W > Data.VIEW_SIZE.x - 10.0:
+		x = tp.x - gap - PANEL_W
+	x = clampf(x, 10.0, Data.VIEW_SIZE.x - 10.0 - PANEL_W)
+	var y: float = tp.y - PANEL_H * 0.5
+	var max_y: float = Data.FIELD_BOTTOM - 10.0 - PANEL_H
+	if x < 268.0:
+		max_y = minf(max_y, 512.0 - 10.0 - PANEL_H)
+	y = clampf(y, Data.FIELD_TOP + 10.0, max_y)
+	return Rect2(round(x), round(y), PANEL_W, PANEL_H)
 
 
-## 1 级塔的两个分支按钮（左右并排，各 124×48，间距 8；只展示分支名 + 价格两行）
+## 1 级塔的两个分支按钮（左右并排，各 124×56，间距 8；自带分支定位标签，无需悬停即可看懂）
 func selected_branch_rect(index: int) -> Rect2:
 	var p: Rect2 = selected_panel_rect()
 	var i: int = clampi(index, 0, 1)
-	return Rect2(p.position.x + 12.0 + float(i) * 132.0, p.position.y + 106.0, 124.0, 48.0)
+	return Rect2(p.position.x + 12.0 + float(i) * 132.0, p.position.y + 104.0, 124.0, 56.0)
 
 
-## 2 级塔的升级按钮（160×44）
+## v19：2 级塔升级按钮铺满面板内宽（256×52），消除右侧空白割裂
 func selected_upgrade_rect() -> Rect2:
 	var p: Rect2 = selected_panel_rect()
-	return Rect2(p.position.x + 12.0, p.position.y + 108.0, 160.0, 44.0)
+	return Rect2(p.position.x + 12.0, p.position.y + 106.0, p.size.x - 24.0, 52.0)
 
 
-## 3 级塔的满级禁用标签（整行宽 256×44）
+## 3 级塔的满级禁用标签（整行宽 256×52）
 func selected_maxed_rect() -> Rect2:
 	var p: Rect2 = selected_panel_rect()
-	return Rect2(p.position.x + 12.0, p.position.y + 108.0, p.size.x - 24.0, 44.0)
+	return Rect2(p.position.x + 12.0, p.position.y + 106.0, p.size.x - 24.0, 52.0)
 
 
-## 出售按钮（右下方，98×30）
+## 出售 / 撤回按钮（右下方，108×32；预留宽度完整显示「确认出售 +xxx金」）
 func selected_sell_rect() -> Rect2:
 	var p: Rect2 = selected_panel_rect()
-	return Rect2(p.position.x + p.size.x - 12.0 - 98.0, p.position.y + 166.0, 98.0, 30.0)
+	return Rect2(p.position.x + p.size.x - 12.0 - 108.0, p.position.y + 170.0, 108.0, 32.0)
 
 
-## v6/v11：索敌优先级切换胶囊（面板底行左侧，148×30；与出售按钮间距 10）
+## v6/v19：索敌优先级切换胶囊（面板底行左侧，140×32；与出售按钮间距 8）
 func selected_target_rect() -> Rect2:
 	var p: Rect2 = selected_panel_rect()
-	return Rect2(p.position.x + 12.0, p.position.y + 166.0, 148.0, 30.0)
+	return Rect2(p.position.x + 12.0, p.position.y + 170.0, 140.0, 32.0)
 
 
 ## v6：实时连击胶囊（战场左上，严格位于路线加成胶囊下方；不消费点击）
@@ -458,10 +485,11 @@ func result_menu_rect() -> Rect2:
 
 
 ## 新手引导面板（不消费点击；只有跳过按钮消费）与跳过按钮矩形
+## v19：战斗中上移至 y=408..498，严格避开左下 Q/E 技能槽（y=512..554）
 func tutorial_panel_rect() -> Rect2:
 	if game != null and str(game.state) == "menu":
 		return Rect2(16, 464, 316, 108)
-	return Rect2(16, 462, 316, 90)
+	return Rect2(16, 408, 316, 90)
 
 
 func tutorial_skip_rect() -> Rect2:
@@ -932,8 +960,17 @@ func route_chip_visible() -> bool:
 func select_build(type_key: String) -> void:
 	_menu_view.select_build(type_key)
 
-func sell_button_label(refund: int, is_fresh: bool = false) -> String:
-	return _panel_view.sell_button_label(refund, is_fresh)
+func clear_build_selection() -> void:
+	_menu_view.clear_build_selection()
+
+func hovered_upgrade_preview() -> Dictionary:
+	return _panel_view.hovered_upgrade_preview()
+
+func is_sell_confirm_armed() -> bool:
+	return _panel_view.is_sell_confirm_armed()
+
+func sell_button_label(refund: int, is_fresh: bool = false, confirm_armed: bool = false) -> String:
+	return _panel_view.sell_button_label(refund, is_fresh, confirm_armed)
 
 func sell_hotkey_text() -> String:
 	return _panel_view.sell_hotkey_text()
