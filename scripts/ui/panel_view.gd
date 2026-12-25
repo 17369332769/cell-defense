@@ -67,31 +67,49 @@ func handle_key_target_mode() -> void:
 		u._sfx("select")
 
 
+func is_sell_confirm_armed() -> bool:
+	if u.selected_tower.is_empty():
+		return false
+	var tid: int = int(u.selected_tower.get("id", -1))
+	return tid >= 0 and u._sell_confirm_tid == tid and u._sell_confirm_t > 0.0
+
+
+func _clear_sell_confirm() -> void:
+	u._sell_confirm_tid = -1
+	u._sell_confirm_t = 0.0
+
+
 func _handle_panel_click(pos: Vector2) -> void:
 	if u.selected_tower.is_empty():
 		return
 	if not _selected_is_aura() and u.selected_target_rect().has_point(pos):
+		_clear_sell_confirm()
 		handle_key_target_mode()
 		return
 	var level: int = clampi(int(u.selected_tower.get("level", 1)), 1, Data.MAX_TOWER_LEVEL)
 	if level <= 1:
 		for i in range(2):
 			if u.selected_branch_rect(i).has_point(pos):
+				_clear_sell_confirm()
 				_handle_branch_click(i)
 				return
 	elif level == 2:
 		if u.selected_upgrade_rect().has_point(pos):
+			_clear_sell_confirm()
 			_handle_upgrade_click()
 			return
 	# 3 级升级区域为禁用态：只消费、不操作
 	if u.selected_sell_rect().has_point(pos):
 		_handle_sell_click()
+		return
+	_clear_sell_confirm()
 
 
 ## 1 级塔：选择分支升到 Lv.2
 func _handle_branch_click(branch_index: int) -> void:
 	if u.selected_tower.is_empty():
 		return
+	_clear_sell_confirm()
 	var key: String = _tower_key(u.selected_tower)
 	var def: Dictionary = Data.TOWERS.get(key, Data.TOWERS["neutrophil"])
 	var branches: Array = def.get("branches", [])
@@ -117,6 +135,7 @@ func _handle_branch_click(branch_index: int) -> void:
 func _handle_upgrade_click() -> void:
 	if u.selected_tower.is_empty():
 		return
+	_clear_sell_confirm()
 	if int(u.selected_tower.get("level", 1)) != 2:
 		return
 	var branch_key: String = str(u.selected_tower.get("branch", ""))
@@ -132,9 +151,20 @@ func _handle_upgrade_click() -> void:
 		u.game.emit_sfx("error")
 
 
+## v19：未开火新塔（fresh=true）一键秒撤回；已开火/已升级塔实行原地二段确认防误卖（2.6s 内再点才卖）
 func _handle_sell_click() -> void:
 	if u.selected_tower.is_empty():
 		return
+	var is_fresh: bool = bool(u.selected_tower.get("fresh", false))
+	var tid: int = int(u.selected_tower.get("id", -1))
+	if not is_fresh and tid >= 0:
+		if u._sell_confirm_tid != tid or u._sell_confirm_t <= 0.0:
+			u._sell_confirm_tid = tid
+			u._sell_confirm_t = u.SELL_CONFIRM_DUR
+			u._flash_press("sell")
+			u._sfx("select")
+			return
+	_clear_sell_confirm()
 	u._flash_press("sell")
 	var ok: bool = bool(u.game.sell_tower(u.selected_tower))
 	u.selected_tower = {}
@@ -144,29 +174,36 @@ func _handle_sell_click() -> void:
 		u.game.emit_sfx("error")
 
 
-## 带自定义强调色的四态玻璃按钮（塔卡/分支按钮等需要按塔色/分支色发光时用）
+## 带自定义强调色的立体琉璃按钮（v20：上亮下深液态光泽 + 内倒角 + 左侧荧光能量竖条）
 func _draw_tinted_button(rect: Rect2, state: String, accent: Color, radius: int = 10) -> Rect2:
 	var sc: Dictionary = UI.state_colors(state, "default")
 	var lift: float = float(sc["lift"])
 	var vr := Rect2(rect.position.x, rect.position.y + (lift if state != "disabled" else 0.0), rect.size.x, rect.size.y)
 	var am: float = u._cur_alpha
 	if state == "disabled":
-		u.draw_style_box(u._make_sb(Color(0.11765, 0.14510, 0.23529, 0.62 * am), Color(0.49, 0.54, 0.65, 0.26 * am), radius, 1), vr)
+		u.draw_style_box(u._make_sb(Color(0.065, 0.088, 0.165, 0.66 * am), Color(0.49, 0.56, 0.70, 0.24 * am), radius, 1), vr)
 		return vr
 	if int(sc["glow_size"]) > 0:
-		u.draw_style_box(u._make_sb(Color(0, 0, 0, 0), Color(0, 0, 0, 0), radius, 0, UI.a(sc["glow"], am), int(sc["glow_size"]), Vector2(0, 2)), vr)
-	var bg: Color = sc["bg"]
+		u.draw_style_box(u._make_sb(Color(0, 0, 0, 0), Color(0, 0, 0, 0), radius, 0, UI.a(accent, 0.28 * am), int(sc["glow_size"]), Vector2(0, 2)), vr)
+	var bg: Color = Color(0.042, 0.070, 0.168, 0.94)
 	if state == "normal":
-		bg = bg.lerp(accent, 0.20)
+		bg = bg.lerp(accent, 0.16)
 	elif state == "hover" or state == "selected":
-		bg = bg.lerp(accent, 0.30)
+		bg = bg.lerp(accent, 0.28)
 	else:
-		bg = bg.lerp(accent, 0.16).darkened(0.18)
+		bg = bg.lerp(accent, 0.14).darkened(0.20)
 	var border: Color = sc["border"]
 	if state == "normal":
-		border = border.lerp(accent, 0.65)
-	u.draw_style_box(u._make_sb(Color(bg.r, bg.g, bg.b, 0.93 * am), Color(border.r, border.g, border.b, border.a * am), radius, int(sc["border_w"]), Color(0, 0, 0, 0.30 * am), int(sc["shadow_size"]), Vector2(0, 2)), vr)
-	UI.draw_top_highlight(u, vr, radius, 0.7 * am)
+		border = border.lerp(accent, 0.62)
+	u.draw_style_box(u._make_sb(Color(bg.r, bg.g, bg.b, 0.95 * am), Color(border.r, border.g, border.b, border.a * am), radius, int(sc["border_w"]), Color(0, 0, 0, 0.36 * am), int(sc["shadow_size"]), Vector2(0, 3)), vr)
+	var px: float = maxf(2.5, float(radius) * 0.45)
+	if vr.size.x - px * 2.0 > 8.0 and vr.size.y > 14.0:
+		UI.draw_vgrad_rect(u, Rect2(vr.position.x + px, vr.position.y + 1.5, vr.size.x - px * 2.0, vr.size.y * 0.48), Color(1.0, 1.0, 1.0, (0.12 if state == "hover" else 0.08) * am), Color(1.0, 1.0, 1.0, 0.0))
+		UI.draw_vgrad_rect(u, Rect2(vr.position.x + px, vr.position.y + vr.size.y * 0.56, vr.size.x - px * 2.0, vr.size.y * 0.40), Color(0.0, 0.0, 0.02, 0.0), Color(0.0, 0.0, 0.02, 0.20 * am))
+	u.draw_style_box(u._make_sb(Color(0, 0, 0, 0), Color(1, 1, 1, 0.09 * am), maxi(2, radius - 1), 1), vr.grow(-1.0))
+	# 左侧 3px 分支荧光标识条
+	u.draw_style_box(u._make_sb(Color(accent.r, accent.g, accent.b, 0.88 * am), Color(0, 0, 0, 0), 2, 0), Rect2(vr.position.x + 3.0, vr.position.y + 8.0, 2.6, maxf(6.0, vr.size.y - 16.0)))
+	UI.draw_top_highlight(u, vr, radius, 0.85 * am)
 	return vr
 
 
@@ -197,19 +234,18 @@ func _draw_tower_avatar(center: Vector2, radius: float, key: String, alpha: floa
 		return
 	var tex: Texture2D = UI.tower_art(key)
 	if tex != null:
-		# v8：透明 RGBA 3D 细胞头像 → 深蓝荧光圆形玻璃托底（塔色柔晕 + 细腻描边），不再用方形底框
-		u.draw_circle(center, r * 1.36, u._a(col, 0.09 * alpha))
-		u.draw_circle(center, r * 1.19, u._a(col, 0.15 * alpha))
-		u.draw_circle(center, r * 1.05, Color(0.024, 0.040, 0.105, 0.92 * alpha * u._cur_alpha))
-		# 上半部玻璃反光
-		u.draw_circle(center + Vector2(-r * 0.20, -r * 0.28), r * 0.62, Color(0.50, 0.78, 1.0, 0.06 * alpha * u._cur_alpha))
-		# 贴图按 radius * 2.15 居中绘制：精灵主体约占圆框 86%~92%，6 张塔视觉大小统一
-		var s: float = r * 2.15
+		# v20：精密显微载物皿凹槽（深邃暗玻底 + 内晕荧光 + 3D 活体精灵 + 双层光学镜圈）
+		u.draw_circle(center, r * 1.38, u._a(col, 0.08 * alpha))
+		u.draw_circle(center, r * 1.18, u._a(col, 0.15 * alpha))
+		u.draw_circle(center, r * 1.06, Color(0.014, 0.024, 0.068, 0.95 * alpha * u._cur_alpha))
+		u.draw_circle(center, r * 0.88, u._a(col, 0.10 * alpha))
+		u.draw_circle(center + Vector2(-r * 0.22, -r * 0.30), r * 0.56, Color(0.60, 0.86, 1.0, 0.08 * alpha * u._cur_alpha))
+		var s: float = r * 2.18
 		var trect := Rect2(center.x - s * 0.5, center.y - s * 0.5, s, s)
 		u.draw_texture_rect(tex, trect, false, Color(1.08, 1.08, 1.12, alpha * u._cur_alpha))
-		# 压在贴图前缘的细腻圆框描边，保持圆形轮廓清晰（主题色细环 + 顶部高光弧）
-		u.draw_arc(center, r * 1.03, 0.0, TAU, 32, u._a(col, 0.80 * alpha), 1.5, true)
-		u.draw_arc(center, r * 1.03, PI * 1.08, PI * 1.72, 12, Color(1, 1, 1, 0.30 * alpha * u._cur_alpha), 1.1, true)
+		u.draw_arc(center, r * 1.04, 0.0, TAU, 32, u._a(col, 0.72 * alpha), 1.3, true)
+		u.draw_arc(center, r * 0.96, 0.0, TAU, 32, Color(1, 1, 1, 0.10 * alpha * u._cur_alpha), 0.9, true)
+		u.draw_arc(center, r * 1.04, PI * 1.08, PI * 1.72, 12, Color(1, 1, 1, 0.38 * alpha * u._cur_alpha), 1.2, true)
 	else:
 		# 缺图 / 无缓存环境：回退程序化增强图标
 		_draw_tower_icon(center, r * 0.94, key, alpha)
@@ -372,6 +408,90 @@ func _hovered_branch_index() -> int:
 	if u._hover_id == "branch_1":
 		return 1
 	return -1
+
+
+## v19：返回当前鼠标悬停升级/分支按钮对应的「升级后射程预览信息」（供 renderer 在战场画虚线新射程圈）
+func hovered_upgrade_preview() -> Dictionary:
+	if u.game == null or u.selected_tower.is_empty() or u.pause_menu_open or u.codex_open:
+		return {}
+	var t: Dictionary = u.selected_tower
+	var pos_v = t.get("pos", null)
+	if not (pos_v is Vector2):
+		return {}
+	var key: String = _tower_key(t)
+	var def: Dictionary = Data.TOWERS.get(key, {})
+	if def.is_empty():
+		return {}
+	var level: int = clampi(int(t.get("level", 1)), 1, Data.MAX_TOWER_LEVEL)
+	if level >= Data.MAX_TOWER_LEVEL:
+		return {}
+	var target_branch: String = ""
+	if level <= 1:
+		var hb: int = _hovered_branch_index()
+		var branches: Array = def.get("branches", [])
+		if hb < 0 or hb >= branches.size():
+			return {}
+		target_branch = str(branches[hb].get("key", ""))
+	elif level == 2:
+		if u._hover_id != "upgrade":
+			return {}
+		target_branch = str(t.get("branch", ""))
+	if target_branch == "":
+		return {}
+	var cur_branch: String = str(t.get("branch", "")) if level >= 2 else ""
+	var c0: Dictionary = Data.tower_config(key, level, cur_branch)
+	var c1: Dictionary = Data.tower_config(key, level + 1, target_branch)
+	if c0.is_empty() or c1.is_empty():
+		return {}
+	var base_r0: float = maxf(1.0, float(c0.get("range", def.get("range", 100.0))))
+	var base_r1: float = float(c1.get("range", base_r0))
+	var is_aura: bool = str(def.get("shape", "")) == "aura"
+	var cur_eff_r: float = base_r0
+	if not is_aura and u.game.has_method("tower_effective_stats"):
+		var est: Dictionary = u.game.tower_effective_stats(t)
+		if est.has("range"):
+			cur_eff_r = float(est["range"])
+	var mult: float = (cur_eff_r / base_r0) if not is_aura else 1.0
+	var next_eff_r: float = base_r1 * mult
+	return {
+		"tower_id": int(t.get("id", -1)),
+		"pos": pos_v,
+		"cur_range": cur_eff_r,
+		"range": next_eff_r,
+		"is_aura": is_aura,
+		"branch": target_branch,
+		"color": Color(1.0, 0.86, 0.36) if next_eff_r >= cur_eff_r else Color(1.0, 0.52, 0.44),
+	}
+
+
+static func _branch_short_tag(branch_key: String) -> String:
+	match branch_key:
+		"burst":
+			return "3连发 · 高射速"
+		"laser":
+			return "直线穿透激光"
+		"pool":
+			return "持续腐蚀酸池"
+		"toxin":
+			return "广域减速毒雾"
+		"storm":
+			return "多目标闪电链"
+		"weaken":
+			return "破甲易伤标记"
+		"execute":
+			return "残血高倍斩杀"
+		"rail":
+			return "贯穿射线·克首领"
+		"flame":
+			return "扇形灼烧火浪"
+		"frost":
+			return "广域冰霜减速"
+		"empower":
+			return "光环增伤+射程"
+		"haste":
+			return "光环极限攻速"
+		_:
+			return ""
 
 
 ## 升级价格：优先问 game，再回退到 Data 表。tier 0 → 升 Lv.2，tier 1 → 升 Lv.3。
@@ -622,13 +742,28 @@ func _draw_selected_panel() -> void:
 	# v5：160ms 淡入 + 上滑（只影响视觉，命中矩形仍是 selected_panel_rect() 系）
 	u._cur_alpha = u._hud_view._anim_alpha("selected")
 	u.draw_set_transform(Vector2(0.0, u._hud_view._anim_slide("selected")))
-	UI.draw_panel(u, rect, {"radius": 14, "level": 0, "accent": c.cyan, "alpha": u._cur_alpha})
-
 	var t: Dictionary = u.selected_tower
 	var key: String = _tower_key(t)
 	var def: Dictionary = Data.TOWERS.get(key, Data.TOWERS["neutrophil"])
 	var col: Color = def.color
 	var acc: Color = def.accent
+	# v20：用当前细胞专属主题色渲染精密光学玻璃浮卡（顶部柔和荧光晕染 + 悬浮落影）
+	UI.draw_panel(u, rect, {"radius": 14, "level": 0, "accent": col, "alpha": u._cur_alpha})
+	# v19：塔旁智能锚定视觉牵引细线（从浮卡靠塔一侧连向塔身边缘，一眼锁定归属）
+	var tp_v = t.get("pos", null)
+	if tp_v is Vector2:
+		var tp: Vector2 = tp_v
+		var edge_x: float = rect.position.x if rect.position.x > tp.x else rect.end.x
+		var edge_y: float = clampf(tp.y, rect.position.y + 20.0, rect.end.y - 20.0)
+		var anchor_p := Vector2(edge_x, edge_y)
+		var dvec: Vector2 = anchor_p - tp
+		var dlen: float = dvec.length()
+		if dlen > 26.0:
+			var from_p: Vector2 = tp + (dvec / dlen) * 24.0
+			u.draw_line(from_p, anchor_p, u._a(col, 0.34), 3.4, true)
+			u.draw_line(from_p, anchor_p, u._a(acc, 0.85), 1.4, true)
+			u.draw_circle(anchor_p, 3.2, u._a(acc, 0.92))
+			u.draw_circle(from_p, 2.4, u._a(acc, 0.78))
 	var is_aura: bool = str(def.get("shape", "")) == "aura"
 	var level: int = clampi(int(t.get("level", 1)), 1, Data.MAX_TOWER_LEVEL)
 	var branch_key: String = str(t.get("branch", ""))
@@ -636,16 +771,17 @@ func _draw_selected_panel() -> void:
 	var branches: Array = def.get("branches", [])
 	var kills: int = int(t.get("kills", 0))
 
-	# 顶部塔色装饰线
-	u.draw_rect(Rect2(rect.position.x + 16, rect.position.y, rect.size.x - 32, 2), u._a(col, 0.85))
+	# 顶部塔色流光装饰线 + 标题头微晕底条
+	u.draw_rect(Rect2(rect.position.x + 20, rect.position.y + 1, rect.size.x - 40, 2), u._a(col.lightened(0.20), 0.90))
+	UI.draw_vgrad_rect(u, Rect2(rect.position.x + 6.0, rect.position.y + 3.0, rect.size.x - 12.0, 34.0), u._a(col, 0.12), u._a(col, 0.0))
 
-	# 标题行：头像（素材/程序化回退） + 名称 + 分支徽章 + 等级
+	# 标题行：头像（素材/程序化回退） + 名称 + 分支徽章 + 等级胶囊
 	_draw_tower_avatar(Vector2(rect.position.x + 25, rect.position.y + 21), 12.5, key, 1.0, col, branch_key, level)
 	var name_x: float = rect.position.x + 44.0
 	var name_base: float = rect.position.y + 27.0
 	var tower_name: String = str(def.name)
 	var lv_txt: String = "Lv.%d/%d" % [level, Data.MAX_TOWER_LEVEL]
-	var lv_w: float = u._text_w(lv_txt, 12)
+	var lv_w: float = u._text_w(lv_txt, 11) + 12.0
 	var badge_txt: String = str(branch.get("name", branch_key)) if (level >= 2 and not branch.is_empty()) else ""
 	var badge_w: float = (u._text_w(badge_txt, 11) + 16.0 + 6.0) if badge_txt != "" else 0.0
 	var name_max: float = rect.position.x + rect.size.x - 12.0 - lv_w - 6.0 - name_x - badge_w
@@ -656,8 +792,13 @@ func _draw_selected_panel() -> void:
 	var name_w: float = u._text_w(fit_name, fit_size)
 	if badge_txt != "":
 		_draw_branch_badge(Vector2(name_x + name_w + 8.0, rect.position.y + 12.0), badge_txt, col, acc)
-	u._text_right(rect.position.x + rect.size.x - 12.0, name_base, lv_txt, 12, col, true)
-	u.draw_line(Vector2(rect.position.x + 14, rect.position.y + 38), Vector2(rect.position.x + rect.size.x - 14, rect.position.y + 38), UI.a(c.border, 0.35), 1.0)
+	var lv_pill := Rect2(rect.end.x - 12.0 - lv_w, rect.position.y + 12.0, lv_w, 18.0)
+	u.draw_style_box(u._make_sb(Color(col.r * 0.22 + 0.02, col.g * 0.22 + 0.03, col.b * 0.22 + 0.08, 0.85 * u._cur_alpha), u._a(col, 0.65), 7, 1), lv_pill)
+	u._text_center_mid(lv_pill.position.x + lv_w * 0.5, lv_pill.position.y + 9.0, lv_txt, 11, col.lerp(Color(1, 1, 1, 1), 0.45), true)
+	u.draw_line(Vector2(rect.position.x + 14, rect.position.y + 38), Vector2(rect.position.x + rect.size.x - 14, rect.position.y + 38), UI.a(c.border, 0.30), 1.0)
+	# v20：内凹深玻属性读数槽，让数值对比与实时属性一目了然
+	var stats_well := Rect2(rect.position.x + 10.0, rect.position.y + 41.0, rect.size.x - 20.0, 41.0)
+	u.draw_style_box(u._make_sb(Color(0.015, 0.028, 0.078, 0.72 * u._cur_alpha), Color(col.r, col.g, col.b, 0.18 * u._cur_alpha), 8, 1), stats_well)
 
 	var c1: float = rect.position.x + 14.0
 	var c2: float = rect.position.x + 142.0
@@ -835,10 +976,12 @@ func upgrade_button_label(cost: int) -> String:
 	return "%s (%s)" % [base, upgrade_hotkey_text()]
 
 
-## v17：未开火新塔（fresh=true）100% 原价撤回；默认参数保持向下兼容
-func sell_button_label(refund: int, is_fresh: bool = false) -> String:
+## v17/v19：未开火新塔一键原价撤回；已开火塔二次确认态显示警示红「确认出售 +xxx 金」
+func sell_button_label(refund: int, is_fresh: bool = false, confirm_armed: bool = false) -> String:
 	if is_fresh:
 		return "撤回 (%s) +%d 金" % [sell_hotkey_text(), refund]
+	if confirm_armed:
+		return "确认出售 +%d 金" % refund
 	return "出售 (%s) +%d 金" % [sell_hotkey_text(), refund]
 
 
@@ -858,23 +1001,26 @@ func _draw_branch_button(index: int, key: String, col: Color, acc: Color, t: Dic
 	if u._hud_view._is_shaking(branch_id):
 		u._hud_view._draw_shake_highlight(vr, 10)
 	var cx: float = vr.position.x + vr.size.x * 0.5
-	# v7：右上角紧凑快捷键角标 [U] / [I]（标题区让出角标宽度，确保不与分支名/造价重叠）
+	# v7/v19：分支按钮三层直观信息（名称+[U]/[I] · 定位标签 · 造价），手机/触屏零悬停也能一眼懂！
 	var badge_txt: String = branch_badge_text(index)
 	var badge_w: float = maxf(21.0, u._text_w("[%s]" % badge_txt, 8) + 8.0)
-	# v11：分支按钮精简为两行（分支名 + [U]/[I] 角标 / 价格）；删去第 3 行属性对比小字（悬停时上方属性区已有对比）
 	var pad_x: float = 6.0
-	var badge_rect := Rect2(vr.end.x - badge_w - pad_x, vr.position.y + 5.0, badge_w, 14.0)
+	var badge_rect := Rect2(vr.end.x - badge_w - pad_x, vr.position.y + 4.0, badge_w, 14.0)
 	var title_x0: float = vr.position.x + pad_x
 	var title_x1: float = badge_rect.position.x - 3.0
 	var title_cx: float = (title_x0 + title_x1) * 0.5
 	var title: String = branch_button_title(index, str(b.get("name", bkey)))
 	var title_col: Color = Color(0.62, 0.68, 0.78, 0.85) if not afford else (acc.lerp(Color(1, 1, 1, 1), 0.30) if (hovered or state == "pressed") else Color(0.96, 0.99, 1.0))
-	u._draw_text_fit_center(title_cx, vr.position.y + 17.0, title, 12, title_col, maxf(30.0, title_x1 - title_x0), true)
+	u._draw_text_fit_center(title_cx, vr.position.y + 15.5, title, 12, title_col, maxf(30.0, title_x1 - title_x0), true)
 	u._chip(badge_rect, acc if afford else UI.a(acc, 0.45), false, false, false, 5)
 	u._text_center_mid(badge_rect.position.x + badge_w * 0.5, badge_rect.position.y + badge_rect.size.y * 0.5, "[%s]" % badge_txt, 8, Color(0.94, 0.99, 1.0, 0.95 if afford else 0.55), true)
+	var role_tag: String = _branch_short_tag(bkey)
+	if role_tag != "":
+		var role_col: Color = acc.lerp(Color(1, 1, 1, 1), 0.42) if afford else Color(0.60, 0.66, 0.76, 0.72)
+		u._draw_text_fit_center(cx, vr.position.y + 31.5, role_tag, 9, role_col, vr.size.x - pad_x * 2.0)
 	var cost_txt: String = ("Lv.2 · %d 金" % cost) if cost >= 0 else "Lv.2"
 	var cost_col: Color = UI.C.gold if afford else Color(1.0, 0.42, 0.45, 0.90)
-	u._draw_text_fit_center(cx, vr.position.y + 35.0, cost_txt, 10, cost_col, vr.size.x - pad_x * 2.0)
+	u._draw_text_fit_center(cx, vr.position.y + 47.0, cost_txt, 10, cost_col, vr.size.x - pad_x * 2.0, true)
 
 
 func _draw_upgrade_button(key: String, branch_key: String, t: Dictionary) -> void:
@@ -888,19 +1034,19 @@ func _draw_upgrade_button(key: String, branch_key: String, t: Dictionary) -> voi
 	if u._hud_view._is_shaking("upgrade"):
 		u._hud_view._draw_shake_highlight(vr, 10)
 	var cx: float = vr.position.x + vr.size.x * 0.5
-	var fitted_lbl: Array = u._fit_text(upgrade_button_label(cost), 12, vr.size.x - 12.0)
+	var fitted_lbl: Array = u._fit_text(upgrade_button_label(cost), 13, vr.size.x - 16.0)
 	var ltxt: String = str(fitted_lbl[0])
 	var lfs: int = int(fitted_lbl[1])
-	var micro: String = compact_compare_text(key, 2, branch_key, branch_key, vr.size.x - 12.0) if branch_key != "" else ""
+	var micro: String = compact_compare_text(key, 2, branch_key, branch_key, vr.size.x - 16.0) if branch_key != "" else ""
 	var sc: Dictionary = UI.state_colors(state, "primary" if afford else "default")
 	if afford:
-		u._text_center(cx, vr.position.y + 19.0, ltxt, lfs, sc["text"], true)
+		u._text_center(cx, vr.position.y + 22.0, ltxt, lfs, sc["text"], true)
 		if micro != "":
-			u._draw_text_fit_center(cx, vr.position.y + 37.0, micro, 9, Color(0.88, 1.0, 0.93, 0.92), vr.size.x - 12.0)
+			u._draw_text_fit_center(cx, vr.position.y + 41.0, micro, 10, Color(0.88, 1.0, 0.93, 0.94), vr.size.x - 16.0)
 	else:
-		u._text_center(cx, vr.position.y + 19.0, ltxt, lfs, Color(sc["text"].r, sc["text"].g, sc["text"].b, sc["text"].a * (0.86 if hovered else 0.72)), true)
+		u._text_center(cx, vr.position.y + 22.0, ltxt, lfs, Color(sc["text"].r, sc["text"].g, sc["text"].b, sc["text"].a * (0.86 if hovered else 0.72)), true)
 		if micro != "":
-			u._draw_text_fit_center(cx, vr.position.y + 37.0, micro, 9, UI.a(UI.C.text_sub, 0.80 if not hovered else 0.68), vr.size.x - 12.0)
+			u._draw_text_fit_center(cx, vr.position.y + 41.0, micro, 10, UI.a(UI.C.text_sub, 0.80 if not hovered else 0.68), vr.size.x - 16.0)
 
 
 func _draw_maxed_label(col: Color) -> void:
@@ -917,11 +1063,18 @@ func _draw_sell_button(t: Dictionary) -> void:
 	var hovered: bool = u._hover_id == "sell"
 	var refund: int = int(u.game.tower_sell_value(t))
 	var is_fresh: bool = bool(t.get("fresh", false))
+	var armed: bool = (not is_fresh) and is_sell_confirm_armed()
 	var state: String = u._btn_state("sell", hovered)
-	# v17：fresh 未开火新塔 → 柔和青绿（primary/mint）按钮提示 100% 原价撤回
-	var vr: Rect2 = u._glass_button(rect, state, "primary" if is_fresh else "gold", 9)
-	var fitted_sell: Array = u._fit_text(sell_button_label(refund, is_fresh), 11, vr.size.x - 12.0)
-	var tcol: Color = Color(0.86, 1.0, 0.94, 0.98) if is_fresh else Color(1.0, 0.90, 0.62)
+	# v17/v19：未开火新塔青绿一键撤回；已开火塔首点切换警示红二段确认防误卖
+	var vr: Rect2
+	if armed:
+		vr = _draw_tinted_button(rect, state, Color(1.0, 0.24, 0.28), 9)
+		var pulse: float = 0.55 + 0.45 * sin(u._time * 10.0)
+		u.draw_style_box(u._make_sb(Color(0, 0, 0, 0), Color(1.0, 0.36, 0.40, 0.92 * pulse * u._cur_alpha), 9, 2), vr)
+	else:
+		vr = u._glass_button(rect, state, "primary" if is_fresh else "gold", 9)
+	var fitted_sell: Array = u._fit_text(sell_button_label(refund, is_fresh, armed), 11, vr.size.x - 10.0)
+	var tcol: Color = Color(1.0, 0.94, 0.94, 1.0) if armed else (Color(0.86, 1.0, 0.94, 0.98) if is_fresh else Color(1.0, 0.90, 0.62))
 	u._text_center_mid(vr.position.x + vr.size.x * 0.5, vr.position.y + vr.size.y * 0.5, str(fitted_sell[0]), int(fitted_sell[1]), tcol, true)
 
 

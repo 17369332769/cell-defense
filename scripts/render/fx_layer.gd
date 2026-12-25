@@ -87,6 +87,9 @@ func draw_beams() -> void:
 		var col: Color = bm["col"]
 		var branch: String = str(bm.get("branch", ""))
 		var shape: String = str(bm.get("shape", "single"))
+		var lv_bm: int = clampi(int(bm.get("level", 1)), 1, 3)
+		var lv_sc: float = 0.96 + 0.16 * float(lv_bm - 1)
+		var muzzle_reach: float = 20.5 * lv_sc
 		var from: Vector2 = bm["from"]
 		var targets: Array = bm["targets"]
 		if targets.is_empty():
@@ -101,7 +104,7 @@ func draw_beams() -> void:
 					continue
 				var dir: Vector2 = diff / dist
 				var perp := Vector2(-dir.y, dir.x)
-				var muzzle: Vector2 = from + dir * minf(16.0, dist * 0.35) if dist > 4.0 else from
+				var muzzle: Vector2 = from + dir * minf(muzzle_reach, dist * 0.38) if dist > 4.0 else from
 				b.line(muzzle, p, 14.0, Color(0.45, 0.90, 1.0, 0.10 * a * b_dim))
 				b.line(muzzle, p, 7.0, Color(0.62, 0.96, 1.0, 0.85 * a))
 				b.line(muzzle, p, 2.6, Color(1.0, 1.0, 1.0, 0.95 * a))
@@ -140,7 +143,7 @@ func draw_beams() -> void:
 				var dir: Vector2 = diff / dist
 				var perp := Vector2(-dir.y, dir.x)
 				var rc := Color(0.70, 1.0, 0.88)
-				var muzzle: Vector2 = from + dir * minf(16.0, dist * 0.35) if dist > 4.0 else from
+				var muzzle: Vector2 = from + dir * minf(muzzle_reach + 1.5, dist * 0.38) if dist > 4.0 else from
 				if dense_beams:
 					if dist > 28.0:
 						var cp0: Vector2 = from + dir * 28.0
@@ -194,7 +197,7 @@ func draw_beams() -> void:
 				var sc: Color = col
 				if branch == "execute":
 					sc = col.lerp(Color(1.0, 0.34, 0.38), 0.55)
-				var muzzle: Vector2 = from + dir * minf(16.0, dist * 0.35) if dist > 4.0 else from
+				var muzzle: Vector2 = from + dir * minf(muzzle_reach + 1.5, dist * 0.38) if dist > 4.0 else from
 				b.line(muzzle, p, 16.0 * (0.4 + 0.6 * a), _with_a(sc, 0.09 * a * b_dim))
 				b.line(muzzle, p, 4.2, _with_a(sc.lightened(0.25), 0.90 * a))
 				b.line(muzzle, p, 1.7, Color(1.0, 1.0, 1.0, 0.95 * a))
@@ -248,7 +251,7 @@ func draw_beams() -> void:
 				var d0l: float = d0.length()
 				var start_c: Vector2 = from
 				if d0l > 4.0:
-					start_c = from + d0 / d0l * minf(16.0, d0l * 0.35)
+					start_c = from + d0 / d0l * minf(muzzle_reach, d0l * 0.38)
 				var pts := PackedVector2Array()
 				pts.append(start_c)
 				var prev: Vector2 = start_c
@@ -316,7 +319,7 @@ func draw_beams() -> void:
 				var p0: Vector2 = targets[0]
 				var dist: float = from.distance_to(p0)
 				var dir_s: Vector2 = (p0 - from) / dist if dist > 0.001 else Vector2.RIGHT
-				var m_off_s: float = minf(16.0, dist * 0.35) if dist > 4.0 else 0.0
+				var m_off_s: float = minf(muzzle_reach, dist * 0.38) if dist > 4.0 else 0.0
 				var src_s: Vector2 = from + dir_s * m_off_s
 				var arc_h: float = minf(46.0, dist * 0.28)
 				var cur: Vector2 = src_s.lerp(p0, k) + Vector2(0.0, -sin(k * PI) * arc_h)
@@ -372,14 +375,16 @@ func draw_beams() -> void:
 				var clen: float = diff.length()
 				if clen < 1.0:
 					continue
-				_batch_cone_fx(from, diff.angle(), deg_to_rad(float(bm.get("cone_deg", 60.0)) * 0.5), clen, branch, k, int(bm["seed"]), dense_beams, now, b_dim)
+				var cdir_k: Vector2 = diff / clen
+				var cone_off: float = minf(14.0 * lv_sc, clen * 0.25)
+				_batch_cone_fx(from + cdir_k * cone_off, diff.angle(), deg_to_rad(float(bm.get("cone_deg", 60.0)) * 0.5), maxf(clen - cone_off, 12.0), branch, k, int(bm["seed"]), dense_beams, now, b_dim)
 			"single":
 				var p: Vector2 = targets[0]
 				var diff: Vector2 = p - from
 				var dist: float = diff.length()
 				var dir: Vector2 = diff / dist if dist > 0.001 else Vector2.RIGHT
 				var perp := Vector2(-dir.y, dir.x)
-				var m_off: float = minf(16.0, dist * 0.35) if dist > 4.0 else 0.0
+				var m_off: float = minf(muzzle_reach, dist * 0.38) if dist > 4.0 else 0.0
 				var muzzle: Vector2 = from + dir * m_off
 				var flen: float = maxf(dist - m_off, 1.0)
 				var burst: int = clampi(int(bm.get("burst", 1)), 1, 5)

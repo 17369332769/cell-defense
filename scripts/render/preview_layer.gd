@@ -647,7 +647,13 @@ func draw_preview(state: String) -> void:
 			var gsize: float = V8_TOWER_SPRITE_SIZE * bob
 			var ghalf: float = gsize * 0.5
 			var gfidx: int = int(floor(now * V8_TOWER_FPS))
-			Data.UI_THEME.draw_sheet_frame(r, gtex, Rect2(ctr.x - ghalf, ctr.y - ghalf, gsize, gsize), gfidx, gmod)
+			var grot: float = r._tower_layer.default_lane_angle(ctr) if r.build_type != "dendritic" else 0.0
+			if absf(grot) > 0.0001:
+				r.draw_set_transform(ctr, grot, Vector2.ONE)
+				Data.UI_THEME.draw_sheet_frame(r, gtex, Rect2(-ghalf, -ghalf, gsize, gsize), gfidx, gmod)
+				r.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+			else:
+				Data.UI_THEME.draw_sheet_frame(r, gtex, Rect2(ctr.x - ghalf, ctr.y - ghalf, gsize, gsize), gfidx, gmod)
 		else:
 			r.draw_set_transform(ctr - r._shake, 0.0, Vector2(bob, bob))
 			r._draw_tower_body(r.build_type, "", 1, ghost_aim, col, accent, 0.0, now * 1.7, 0.68)

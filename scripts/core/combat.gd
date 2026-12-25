@@ -324,6 +324,7 @@ func _emit_shot(tower: Dictionary, branch: String, shape: String, targets: Array
 	var payload: Dictionary = {
 		"type": tower.type,
 		"branch": branch,
+		"level": int(tower.get("level", 1)),
 		"shape": shape,
 		"from": tower.pos,
 		"targets": targets,

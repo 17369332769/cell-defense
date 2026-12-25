@@ -120,15 +120,17 @@ func _process(delta: float) -> void:
 	renderer.build_type = ui.selected_build_type
 	renderer.selected_tower = ui.selected_tower
 	renderer.set("allow_paused_hover", can_act)
-	if _touch_mode and can_act and ui.selected_tower.is_empty() and Data.cell_in_bounds(_pending_touch_cell):
+	if ui.has_method("hovered_upgrade_preview"):
+		renderer.set("upgrade_preview_info", ui.hovered_upgrade_preview())
+	if _touch_mode and can_act and ui.selected_tower.is_empty() and ui.selected_build_type != "" and Data.cell_in_bounds(_pending_touch_cell):
 		renderer.mouse_pos = Data.cell_center(_pending_touch_cell)
 		renderer.hover_enabled = true
 		renderer.set("touch_confirm_active", true)
 	else:
-		if not can_act or not ui.selected_tower.is_empty():
+		if not can_act or not ui.selected_tower.is_empty() or ui.selected_build_type == "":
 			_pending_touch_cell = Vector2i(-99, -99)
 		renderer.mouse_pos = mouse
-		renderer.hover_enabled = can_act and ui.selected_tower.is_empty() and not ui.is_over_ui(mouse)
+		renderer.hover_enabled = can_act and ui.selected_tower.is_empty() and ui.selected_build_type != "" and not ui.is_over_ui(mouse)
 		renderer.set("touch_confirm_active", false)
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -160,6 +162,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				ui.close_pause_menu(false)
 			elif not ui.selected_tower.is_empty():
 				ui.selected_tower = {}
+			elif ui.selected_build_type != "" and ui.has_method("clear_build_selection"):
+				ui.clear_build_selection()
 
 func _handle_left_click(pos: Vector2) -> void:
 	if ui.handle_click(pos):
@@ -177,11 +181,13 @@ func _handle_left_click(pos: Vector2) -> void:
 		ui.selected_tower = tower
 		game.emit_sfx("click")
 		return
-	# 防误建：已选中防御塔时点空地仅取消选中、不顺手造新塔
+	# 防误建：已选中防御塔时点空地仅取消选中；空手浏览态（selected_build_type == ""）点空地也不误造
 	if not ui.selected_tower.is_empty():
 		_pending_touch_cell = Vector2i(-99, -99)
 		ui.selected_tower = {}
 		game.emit_sfx("click")
+		return
+	if ui.selected_build_type == "":
 		return
 	# 触屏二段确认：首次轻点空地先预览范围与改道虚线，再次点同一格才真正扣钱放置
 	if _touch_mode:
@@ -230,17 +236,22 @@ func _handle_key(keycode: int) -> void:
 			if idx < Data.TOWER_ORDER.size() and _field_interactive():
 				ui.select_build(Data.TOWER_ORDER[idx])
 		KEY_SPACE:
-			if game.state == "ready" and not game.paused:
+			# v19：准备期即便处于战术暂停，按空格也自动解除暂停并立刻召唤下一波
+			if game.state == "ready":
+				if game.paused:
+					game.paused = false
 				game.call_next_wave()
 		KEY_P:
 			# 战术暂停：不弹菜单框，冻结战斗并允许自由布阵与升级
 			if _in_game():
 				ui.toggle_pause()
 		KEY_ESCAPE:
-			# 逐层退出：已选塔时先取消选中，未选塔时打开菜单/设置弹窗
+			# 逐层退出：已选塔 → 退出建造态（空手浏览）→ 打开菜单/设置弹窗
 			if _in_game():
 				if not ui.selected_tower.is_empty():
 					ui.selected_tower = {}
+				elif ui.selected_build_type != "" and ui.has_method("clear_build_selection"):
+					ui.clear_build_selection()
 				elif ui.has_method("open_pause_menu"):
 					ui.open_pause_menu()
 		KEY_F:
