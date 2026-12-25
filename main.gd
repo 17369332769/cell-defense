@@ -74,6 +74,40 @@ func _on_showcase_closed() -> void:
 	renderer.queue_redraw()
 	ui.queue_redraw()
 
+func _select_next_upgradeable_tower() -> void:
+	if game == null or not (game.towers is Array) or game.towers.is_empty():
+		return
+	var candidates: Array = []
+	for t in game.towers:
+		if not (t is Dictionary):
+			continue
+		var lvl: int = int(t.get("level", 1))
+		if lvl >= Data.MAX_TOWER_LEVEL:
+			continue
+		var min_cost: int = -1
+		if lvl == 1:
+			for br in Data.TOWERS.get(str(t.get("type", "")), {}).get("branches", []):
+				if br is Dictionary:
+					var c1: int = int(game.tower_upgrade_cost(t, str(br.get("key", ""))))
+					if c1 > 0 and (min_cost < 0 or c1 < min_cost):
+						min_cost = c1
+		else:
+			min_cost = int(game.tower_upgrade_cost(t))
+		if min_cost > 0 and int(game.gold) >= min_cost:
+			candidates.append(t)
+	if candidates.is_empty():
+		return
+	var cur_idx: int = -1
+	if not ui.selected_tower.is_empty():
+		var cid: int = int(ui.selected_tower.get("id", -1))
+		for i in range(candidates.size()):
+			if int(candidates[i].get("id", -2)) == cid:
+				cur_idx = i
+				break
+	ui.selected_tower = candidates[(cur_idx + 1) % candidates.size()]
+	game.emit_sfx("select")
+
+
 func _sync_audio_to_ui() -> void:
 	ui.set("muted", audio.muted)
 	var mv = audio.get("music_volume")
@@ -120,6 +154,7 @@ func _process(delta: float) -> void:
 	renderer.build_type = ui.selected_build_type
 	renderer.selected_tower = ui.selected_tower
 	renderer.set("allow_paused_hover", can_act)
+	renderer.set("damage_number_mode", str(ui.get("damage_number_mode")) if ui.get("damage_number_mode") != null else "all")
 	if ui.has_method("hovered_upgrade_preview"):
 		renderer.set("upgrade_preview_info", ui.hovered_upgrade_preview())
 	if _touch_mode and can_act and ui.selected_tower.is_empty() and ui.selected_build_type != "" and Data.cell_in_bounds(_pending_touch_cell):
@@ -259,6 +294,9 @@ func _handle_key(keycode: int) -> void:
 				ui.cycle_speed()
 		KEY_M:
 			audio.toggle_mute()
+		KEY_TAB:
+			if _field_interactive():
+				_select_next_upgradeable_tower()
 		KEY_U:
 			# v4：选中塔快捷升级（Lv.1→第一条分支，Lv.2→沿当前分支升 Lv.3），由 ui.gd 实现
 			if _field_interactive() and not ui.selected_tower.is_empty() and ui.has_method("handle_key_upgrade"):

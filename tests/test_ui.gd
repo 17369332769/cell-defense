@@ -4849,7 +4849,7 @@ func _test_v10_layout_no_overflow() -> void:
 	_ui.open_pause_menu()
 	await _wait_frames(2)
 	var pp: Rect2 = UIScript.PAUSE_PANEL_RECT
-	_eq(pp, Rect2(376, 124, 400, 422), "v10: 暂停面板 (376,124,400,422)")
+	_eq(pp, Rect2(376, 124, 400, 476), "v19: 暂停面板 (376,124,400,476) 含飘字与出波节奏偏好行")
 	var pr1: Rect2 = _ui.pause_resume_rect()
 	var pr2: Rect2 = _ui.pause_restart_rect()
 	var pr3: Rect2 = _ui.pause_back_rect()
@@ -6286,6 +6286,17 @@ func _test_v19_ux() -> void:
 	_ui.fake_mouse = Vector2(-1, -1)
 	await _wait_frames(1)
 	_check(_ui._hovered_enemy.is_empty(), "v19: 鼠标移开敌人浮窗关闭")
+
+	# 8. 暂停菜单内伤害飘字 3 档切换
+	_ui.open_pause_menu()
+	await _wait_frames(1)
+	_check(UIScript.PAUSE_PANEL_RECT.encloses(_ui.pause_dmg_mode_rect(0)) and UIScript.PAUSE_PANEL_RECT.encloses(_ui.pause_wave_mode_rect(2)), "v19: 暂停页飘字/出波偏好按钮均在面板内")
+	_check(_ui.handle_click(_ui.pause_dmg_mode_rect(1).get_center()), "v19: 点选仅重击飘字")
+	_eq(_ui.damage_number_mode, "heavy", "v19: damage_number_mode == heavy")
+	_check(_ui.handle_click(_ui.pause_dmg_mode_rect(2).get_center()), "v19: 点选关闭飘字")
+	_eq(_ui.damage_number_mode, "off", "v19: damage_number_mode == off")
+	_ui.damage_number_mode = "all"
+	_ui.close_pause_menu(true)
 
 	# 恢复干净状态
 	_mock.state = "ready"

@@ -790,8 +790,16 @@ func _draw_call_button() -> void:
 	u._text_center(cx + 4.0, vr.position.y + 22.0, ltxt, lfs, sc["text"], true)
 	var timer: float = float(u.game.ready_timer)
 	var reward: int = u._menu_view._early_call_reward()
-	if reward > 0:
-		var t1: String = "%.1fs 后自动 · " % timer
+	var wmode: String = str(u._menu_view._game_get("wave_auto_mode", "auto"))
+	var brake: String = str(u._menu_view._game_get("auto_wave_brake", ""))
+	if wmode == "manual":
+		var mt: String = "手动开波 · 空格  +%d 金" % reward if reward > 0 else "手动开波 · 按空格出波"
+		u._draw_text_fit_center(cx, vr.position.y + 36.5, mt, 10, Color(0.84, 1.0, 0.91, 0.96), vr.size.x - 16.0)
+	elif wmode == "fast" and brake != "":
+		var bt: String = "首领波已停 · 按空格出波" if brake == "boss" else "低血量已停 · 按空格出波"
+		u._draw_text_fit_center(cx, vr.position.y + 36.5, bt, 10, c.gold, vr.size.x - 16.0)
+	elif reward > 0:
+		var t1: String = ("极速 %.1fs · " % timer) if wmode == "fast" else ("%.1fs 后自动 · " % timer)
 		var t2: String = "奖励 +%d 金" % reward
 		var w1: float = u._text_w(t1, 10)
 		var w2: float = u._text_w(t2, 10)

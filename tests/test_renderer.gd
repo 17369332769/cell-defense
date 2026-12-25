@@ -2986,6 +2986,20 @@ func _v14b_checks() -> void:
 	_check(float(loc_sp_air["offset"].y) < -3.0 and float(loc_sp_air["sh_scale"].x) < 0.90, "enemy loco spore hops above shrunk shadow")
 	var loc_boss: Dictionary = el_mod._compute_loco("boss", "aegis", false, 24.0, Vector2.RIGHT, 0.0, 4.0, 0.0, 1.0, 0, 0.0, 0.0)
 	_check(float(loc_boss["stomp_ripple"]) >= 0.0 and float(loc_boss["stomp_ripple"]) < 1.0, "enemy loco boss aegis emits footstep ripple")
+	# 回归：敌人裂解死亡残影与伤害飘字模式过滤
+	var db_before: int = r._death_bursts.size()
+	r.on_event("kill", {"pos": Vector2(400, 300), "kind": "virus", "reward": 10})
+	_check(r._death_bursts.size() >= db_before + 1 or db_before >= 48, "kill event spawns lysis death burst")
+	r._floaters.clear()
+	r.damage_number_mode = "heavy"
+	r.on_event("hit", {"pos": Vector2(400, 300), "amount": 12.0, "heavy": false, "execute": false})
+	_check(r._floaters.size() == 0, "damage_number_mode=heavy filters light hit floaters")
+	r.on_event("hit", {"pos": Vector2(400, 300), "amount": 60.0, "heavy": true, "execute": false})
+	_check(r._floaters.size() == 1, "damage_number_mode=heavy keeps heavy hit floaters")
+	r.damage_number_mode = "off"
+	r.on_event("hit", {"pos": Vector2(400, 300), "amount": 120.0, "heavy": true, "execute": true})
+	_check(r._floaters.size() == 1, "damage_number_mode=off suppresses all hit floaters")
+	r.damage_number_mode = "all"
 
 
 # ══════════════════════════════════════════════════════════
