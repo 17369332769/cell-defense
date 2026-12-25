@@ -2986,6 +2986,8 @@ func _v14b_checks() -> void:
 	_check(float(loc_sp_air["offset"].y) < -3.0 and float(loc_sp_air["sh_scale"].x) < 0.90, "enemy loco spore hops above shrunk shadow")
 	var loc_boss: Dictionary = el_mod._compute_loco("boss", "aegis", false, 24.0, Vector2.RIGHT, 0.0, 4.0, 0.0, 1.0, 0, 0.0, 0.0)
 	_check(float(loc_boss["stomp_ripple"]) >= 0.0 and float(loc_boss["stomp_ripple"]) < 1.0, "enemy loco boss aegis emits footstep ripple")
+	var loc_sky: Dictionary = el_mod._compute_loco("boss", "sky_lord", false, 24.0, Vector2.RIGHT, 0.0, 20.0, 0.0, 1.0, 0, 0.0, 0.0)
+	_check(absf(angle_difference(float(loc_sky["rot"]), PI * 0.5)) < 0.25, "enemy loco boss sky_lord aligns nose along travel heading")
 	# 回归：敌人裂解死亡残影与伤害飘字模式过滤
 	var db_before: int = r._death_bursts.size()
 	r.on_event("kill", {"pos": Vector2(400, 300), "kind": "virus", "reward": 10})

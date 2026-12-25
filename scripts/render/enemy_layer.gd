@@ -134,7 +134,7 @@ func update_enemy_loco(dt: float) -> void:
 		elif dp.x > 0.08:
 			rdir = 1.0
 		st["roll_dir"] = rdir
-		st["roll"] = wrapf(float(st["roll"]) + (dist_step * rdir) / maxf(radius * 1.08, 8.0), -TAU, TAU)
+		st["roll"] = wrapf(float(st["roll"]) + (dist_step * rdir) / maxf(radius * 0.90, 7.0), -TAU, TAU)
 		var target_blend: float = 1.0 if moved > 0.02 else 0.0
 		st["speed_blend"] = lerpf(float(st["speed_blend"]), target_blend, clampf(dt * 8.0, 0.0, 1.0))
 	if r._enemy_loco.size() > alive.size():
@@ -160,56 +160,56 @@ static func _compute_loco(kind: String, bvar: String, flying: bool, radius: floa
 	if kind == "boss":
 		match bvar:
 			"sky_lord":
-				# 空袭噬菌王：重翼节律振翅悬掠 + 压弯倾斜
-				var wf: float = t * (3.6 if slow > 0.0 else 4.6) + seed
+				# 空袭噬菌王：前螯严格对准行进航向（模型 -Y 为机头 -> +PI/2），4 翼后掠节律振翅悬掠
+				var wf: float = t * (3.6 if slow > 0.0 else 4.8) + seed
 				var flap: float = sin(wf)
 				var flare: float = cos(wf)
-				offset = Vector2(sin(wf * 0.5) * 2.0, -6.5 + flap * 4.4)
-				rot = clampf(hdir.x, -1.0, 1.0) * 0.16 + sin(wf * 0.5) * 0.07
-				scl = Vector2(1.0 + 0.11 * flare, 1.0 - 0.07 * flare)
-				var alt: float = clampf((-offset.y) / 11.0, 0.0, 1.0)
-				sh_scale = Vector2(0.96 - 0.16 * alt, 0.96 - 0.16 * alt)
-				sh_alpha = 0.88 - 0.24 * alt
-				sh_off = Vector2(offset.x * 0.5, 9.0)
+				offset = perp * (sin(wf * 0.5) * 2.4) + Vector2(0.0, -7.5 + flap * 5.0)
+				rot = wrapf(heading + PI * 0.5 + sin(wf * 0.5) * 0.09, -PI, PI)
+				scl = Vector2(1.0 + 0.14 * flare, 1.0 - 0.08 * flare)
+				var alt: float = clampf((-offset.y) / 12.5, 0.0, 1.0)
+				sh_scale = Vector2(0.96 - 0.20 * alt, 0.96 - 0.20 * alt)
+				sh_alpha = 0.88 - 0.26 * alt
+				sh_off = Vector2(offset.x * 0.45, 10.0)
 			"brood":
 				# 增殖母体：厚重蠕动搏动前涌 + 孢子黏液尾迹
 				var ph_b: float = dist * 0.095 + seed
 				var heave: float = sin(ph_b)
-				offset = hdir * (-cos(ph_b) * 2.8 * slow_damp) + Vector2(0.0, -absf(sin(ph_b * 0.5)) * 2.6)
-				rot = sin(ph_b * 0.5) * 0.085
-				scl = Vector2(1.0 + 0.11 * heave, 1.0 - 0.09 * heave)
-				sh_scale = Vector2(1.0 + 0.09 * heave, 1.0 - 0.05 * heave)
+				offset = hdir * (-cos(ph_b) * 3.4 * slow_damp) + Vector2(0.0, -absf(sin(ph_b * 0.5)) * 3.2)
+				rot = sin(ph_b * 0.5) * 0.10
+				scl = Vector2(1.0 + 0.13 * heave, 1.0 - 0.10 * heave)
+				sh_scale = Vector2(1.0 + 0.10 * heave, 1.0 - 0.05 * heave)
 				sh_off = Vector2(offset.x * 0.55, 0.0)
-				wake = 0.72
+				wake = 0.80
 			"apex":
-				# 终极耐药体：掠食巨兽沉重交替大步 + 震地微纹
-				var cyc_a: float = dist * 0.036 + seed * 0.15915
+				# 终极耐药体：掠食巨兽沉重交替大步 + 落脚压扁顿挫 + 震地微纹
+				var cyc_a: float = dist * 0.044 + seed * 0.15915
 				var step_u: float = fposmod(cyc_a, 1.0)
 				var side_a: float = 1.0 if (int(floor(cyc_a)) % 2 == 0) else -1.0
 				var lift_a: float = sin(step_u * PI)
-				var imp_a: float = pow(maxf(0.0, 1.0 - step_u * 3.6), 2.0)
-				offset = hdir * (lift_a * 2.4 * slow_damp) + Vector2(0.0, -lift_a * 4.4 + imp_a * 2.4)
-				rot = side_a * (0.105 * lift_a - 0.035 * imp_a) + clampf(hdir.x, -1.0, 1.0) * 0.05
-				scl = Vector2(1.0 + 0.10 * imp_a - 0.03 * lift_a, 1.0 - 0.10 * imp_a + 0.05 * lift_a)
-				sh_scale = Vector2(1.0 + 0.12 * imp_a - 0.08 * lift_a, 1.0 + 0.10 * imp_a - 0.08 * lift_a)
-				sh_alpha = 1.0 + 0.22 * imp_a - 0.14 * lift_a
-				sh_off = Vector2(offset.x * 0.5, 0.0)
-				if step_u < 0.56:
-					stomp_ripple = step_u / 0.56
+				var imp_a: float = pow(maxf(0.0, 1.0 - step_u * 3.4), 2.0)
+				offset = hdir * (lift_a * 3.2 * slow_damp) + Vector2(side_a * lift_a * 1.8, -lift_a * 6.4 + imp_a * 2.8)
+				rot = side_a * (0.145 * lift_a - 0.05 * imp_a) + clampf(hdir.x, -1.0, 1.0) * 0.06
+				scl = Vector2(1.0 + 0.13 * imp_a - 0.04 * lift_a, 1.0 - 0.12 * imp_a + 0.06 * lift_a)
+				sh_scale = Vector2(1.0 + 0.16 * imp_a - 0.12 * lift_a, 1.0 + 0.14 * imp_a - 0.12 * lift_a)
+				sh_alpha = 1.0 + 0.28 * imp_a - 0.18 * lift_a
+				sh_off = Vector2(offset.x * 0.45, 0.0)
+				if step_u < 0.62:
+					stomp_ripple = step_u / 0.62
 			_:
-				# 重盾超级细菌（及默认 Boss）：巨像重甲踏步 + 震地微纹
-				var cyc_g: float = dist * 0.034 + seed * 0.15915
+				# 重盾超级细菌（及默认 Boss）：巨像重甲交替重踏 + 震地微纹
+				var cyc_g: float = dist * 0.042 + seed * 0.15915
 				var step_g: float = fposmod(cyc_g, 1.0)
 				var side_g: float = 1.0 if (int(floor(cyc_g)) % 2 == 0) else -1.0
 				var lift_g: float = sin(step_g * PI)
-				var imp_g: float = pow(maxf(0.0, 1.0 - step_g * 3.8), 2.0)
-				offset = Vector2(side_g * lift_g * 1.4, -lift_g * 3.8 + imp_g * 2.2)
-				rot = side_g * (0.095 * lift_g - 0.035 * imp_g)
-				scl = Vector2(1.0 + 0.095 * imp_g - 0.03 * lift_g, 1.0 - 0.095 * imp_g + 0.04 * lift_g)
-				sh_scale = Vector2(1.0 + 0.12 * imp_g - 0.07 * lift_g, 1.0 + 0.10 * imp_g - 0.07 * lift_g)
-				sh_alpha = 1.0 + 0.24 * imp_g - 0.14 * lift_g
-				if step_g < 0.54:
-					stomp_ripple = step_g / 0.54
+				var imp_g: float = pow(maxf(0.0, 1.0 - step_g * 3.6), 2.0)
+				offset = Vector2(side_g * lift_g * 2.2, -lift_g * 5.8 + imp_g * 2.6)
+				rot = side_g * (0.14 * lift_g - 0.045 * imp_g)
+				scl = Vector2(1.0 + 0.125 * imp_g - 0.04 * lift_g, 1.0 - 0.115 * imp_g + 0.055 * lift_g)
+				sh_scale = Vector2(1.0 + 0.16 * imp_g - 0.11 * lift_g, 1.0 + 0.14 * imp_g - 0.11 * lift_g)
+				sh_alpha = 1.0 + 0.28 * imp_g - 0.18 * lift_g
+				if step_g < 0.60:
+					stomp_ripple = step_g / 0.60
 	elif flying:
 		if kind == "phage":
 			# 噬菌体：掠食俯冲滑翔 + 航向压弯
@@ -234,14 +234,14 @@ static func _compute_loco(kind: String, bvar: String, flying: bool, radius: floa
 	else:
 		match kind:
 			"virus":
-				# 病毒：棘突抓地顺向滚动 + 滚过棘突时的微弹起伏
+				# 病毒：棘突抓地顺向滚动 + 滚过棘突时清晰颠簸微弹与接地压缩
 				rot = roll_ang
 				var bump: float = absf(sin(roll_ang * 2.5))
-				offset = Vector2(0.0, -bump * 2.1 * slow_damp)
+				offset = Vector2(0.0, -bump * 3.5 * slow_damp)
 				var comp: float = 0.5 - bump
-				scl = Vector2(1.0 + 0.07 * comp, 1.0 - 0.07 * comp)
-				sh_scale = Vector2(1.0 + 0.06 * comp, 1.0 + 0.04 * comp)
-				sh_alpha = 1.0 + 0.08 * comp
+				scl = Vector2(1.0 + 0.10 * comp, 1.0 - 0.10 * comp)
+				sh_scale = Vector2(1.0 + 0.10 * comp, 1.0 + 0.08 * comp)
+				sh_alpha = 1.0 + 0.14 * comp
 			"bacteria":
 				# 耐药杆菌：沿行进方向蠕动伸展—收腹前涌（蚯蚓/毛毛虫式爬行）
 				var ph_ba: float = dist * 0.145 + seed
@@ -289,17 +289,19 @@ static func _compute_loco(kind: String, bvar: String, flying: bool, radius: floa
 				sh_off = offset * 0.55
 				wake = 0.85 if sp_on else 0.55
 			"shield":
-				# 护盾菌：厚重左右摇摆踏步（扛重甲交替落脚）
-				var ph_sh: float = dist * 0.115 + seed
+				# 护盾菌：厚重左右摇摆重踏步（扛甲交替落脚 + 顿挫下压 + 轻踏地纹）
+				var ph_sh: float = dist * 0.125 + seed
 				var wad: float = sin(ph_sh)
 				var lift_sh: float = absf(wad)
-				var imp_sh: float = pow(1.0 - lift_sh, 2.5)
-				offset = Vector2(wad * 1.3, -lift_sh * 3.3 * slow_damp + imp_sh * 1.2)
-				rot = wad * 0.145
-				scl = Vector2(1.0 + 0.09 * imp_sh - 0.04 * lift_sh, 1.0 - 0.09 * imp_sh + 0.05 * lift_sh)
-				sh_scale = Vector2(1.0 + 0.10 * imp_sh - 0.09 * lift_sh, 1.0 + 0.08 * imp_sh - 0.08 * lift_sh)
-				sh_alpha = 1.0 + 0.18 * imp_sh - 0.12 * lift_sh
-				sh_off = Vector2(wad * 0.8, 0.0)
+				var imp_sh: float = pow(1.0 - lift_sh, 2.2)
+				offset = Vector2(wad * 2.2, -lift_sh * 4.5 * slow_damp + imp_sh * 1.6)
+				rot = wad * 0.215
+				scl = Vector2(1.0 + 0.12 * imp_sh - 0.05 * lift_sh, 1.0 - 0.11 * imp_sh + 0.06 * lift_sh)
+				sh_scale = Vector2(1.0 + 0.14 * imp_sh - 0.12 * lift_sh, 1.0 + 0.12 * imp_sh - 0.10 * lift_sh)
+				sh_alpha = 1.0 + 0.24 * imp_sh - 0.16 * lift_sh
+				sh_off = Vector2(wad * 1.2, 0.0)
+				if imp_sh > 0.22:
+					stomp_ripple = clampf((1.0 - imp_sh) * 0.9, 0.0, 0.85)
 			"splitter":
 				# 分裂菌：沿行进方向双叶交替牵拉爬行（有丝分裂拉扯感）
 				var ph_sl: float = dist * 0.132 + seed
@@ -533,12 +535,16 @@ func draw_enemy_shadow_glow(d: Dictionary) -> void:
 	var sh_a: float = float(loco["sh_alpha"])
 	var sh_off: Vector2 = loco["sh_off"]
 	var foot_pos: Vector2 = pos + Vector2(0.0, radius * (0.95 if flying else 0.90) + (14.0 if flying else 0.0)) + sh_off
-	# 1. 重型 Boss 踏地微纹（合批 0 额外 DC）
+	# 1. 重型 Boss / 护盾菌踏地微纹（合批 0 额外 DC）
 	var srp: float = float(loco["stomp_ripple"])
 	if srp >= 0.0 and srp < 1.0 and appear > 0.5:
-		var rrad: float = radius * (0.76 + 0.98 * srp) * appear
-		var rcol: Color = accent.lerp(col, 0.42)
-		b.ring(foot_pos, rrad, Color(rcol.r, rcol.g, rcol.b, (1.0 - srp) * (1.0 - srp) * 0.44 * alpha), false)
+		var rrad: float = radius * ((0.76 + 1.08 * srp) if is_boss else (0.72 + 0.65 * srp)) * appear
+		var rcol: Color = accent.lerp(col, 0.38)
+		var r_amp: float = 0.58 if is_boss else 0.34
+		b.ring(foot_pos, rrad, Color(rcol.r, rcol.g, rcol.b, (1.0 - srp) * (1.0 - srp) * r_amp * alpha), false)
+		if is_boss and srp > 0.14:
+			var srp2: float = clampf((srp - 0.14) / 0.86, 0.0, 1.0)
+			b.ring(foot_pos, radius * (0.62 + 0.78 * srp2) * appear, Color(accent.r, accent.g, accent.b, (1.0 - srp2) * 0.32 * alpha), false)
 	# 2. 爬行 / 游动类生物尾后流体微滴尾迹（合批 0 额外 DC）
 	var wake: float = float(loco["wake"])
 	if wake > 0.01 and appear > 0.5:
@@ -561,8 +567,9 @@ func draw_enemy_shadow_glow(d: Dictionary) -> void:
 		b.ellipse(foot_pos, sr2 * sh_scl.x, sr2 * 0.40 * sh_scl.y, Color(0.0, 0.01, 0.02, clampf(0.38 * sh_a, 0.08, 0.58) * alpha))
 	var g_rad: float = radius * appear
 	if g_rad > 1.0:
-		# 深色高对比背衬柔影：在强荧光地面/毒雾/弹幕中稳住敌人轮廓（合批 0 额外 DC）
-		b.disc(draw_pos, g_rad * (1.34 if is_boss else 1.28) + 2.0, Color(0.015, 0.022, 0.055, 0.52 * alpha))
+		# 深色高对比背衬柔影贴近地面参考中心（仅随本体抬升 30%），让重踏/跳步的离地与落脚反差更强
+		var back_pos: Vector2 = pos.lerp(draw_pos, 0.30 if (is_boss and not flying) else 0.72)
+		b.disc(back_pos, g_rad * (1.34 if is_boss else 1.28) + 2.0, Color(0.015, 0.022, 0.055, 0.52 * alpha))
 		b.disc(draw_pos, g_rad * (1.34 if is_boss else 1.44), Color(col.r, col.g, col.b, (0.12 if is_boss else 0.085) * alpha))
 		b.disc(draw_pos, g_rad * 1.10, Color(accent.r, accent.g, accent.b, 0.065 * alpha))
 

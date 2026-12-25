@@ -365,6 +365,12 @@ func draw_beams() -> void:
 				var hgt: float = sin(k * PI)
 				var sh_r: float = 9.0 - 3.5 * hgt
 				b.ellipse(ground_p, sh_r, sh_r * 0.42, Color(0.0, 0.01, 0.03, (0.34 - 0.16 * hgt) * a))
+				# 吐出初段：从巨噬炮口拉出柔和弹性酸液黏丝 + 喷吐微囊，消除“半路凭空冒绿球”
+				if k < 0.42:
+					var sp_f: float = 1.0 - k / 0.42
+					b.line(src_s, cur, 5.2 * sp_f + 1.4, _with_a(bc, 0.42 * sp_f * a))
+					b.line(src_s, cur, 2.2 * sp_f + 0.8, _with_a(bc.lightened(0.32), 0.75 * sp_f * a))
+					b.disc(src_s, 6.8 * sp_f + 2.0, _with_a(bc.lightened(0.20), 0.56 * sp_f * a))
 				for t_i in range(3):
 					var kk_t: float = maxf(0.0, k - 0.06 * float(t_i + 1))
 					if kk_t <= 0.0:
@@ -493,26 +499,30 @@ func _batch_cone_fx(from: Vector2, ang: float, half: float, length: float, branc
 			var c_out := Color(1.0, 0.30, 0.10)
 			var c_mid := Color(1.0, 0.58, 0.20)
 			var c_in := Color(1.0, 0.88, 0.46)
-			b.poly(_sector_pts(from, ang, half, rad, 12), Color(c_out.r, c_out.g, c_out.b, 0.20 * a * fill_k))
-			b.poly(_sector_pts(from, ang, half * 0.86, rad * 0.84, 10), Color(c_mid.r, c_mid.g, c_mid.b, 0.24 * a * fill_k))
-			b.poly(_sector_pts(from, ang, half * 0.66, rad * 0.60, 8), Color(c_in.r, c_in.g, c_in.b, 0.30 * a * fill_k))
-			b.ring_ribbon(from, rad * 0.96, ang - half, ang + half, 14, 3.0, Color(c_out.r, c_out.g, c_out.b, 0.55 * a))
-			b.ring_ribbon(from, rad * 0.99, ang - half * 0.96, ang + half * 0.96, 14, 1.8, Color(1.0, 0.86, 0.55, 0.55 * a))
-			var flame_n: int = 5 if dense else 7
+			# 去掉最外圈硬封口圆弧，改为多层柔光热浪 + 错落跃动有机火舌 + 前端火星迸溅
+			b.poly(_sector_pts(from, ang, half * 0.96, rad * 0.92, 12), Color(c_out.r, c_out.g, c_out.b, 0.16 * a * fill_k))
+			b.poly(_sector_pts(from, ang, half * 0.82, rad * 0.78, 10), Color(c_mid.r, c_mid.g, c_mid.b, 0.22 * a * fill_k))
+			b.poly(_sector_pts(from, ang, half * 0.62, rad * 0.56, 8), Color(c_in.r, c_in.g, c_in.b, 0.30 * a * fill_k))
+			var flame_n: int = 6 if dense else 9
 			for i in range(flame_n):
 				var f: float = float(i) / float(maxi(flame_n - 1, 1))
-				var ra: float = ang - half * 0.82 + half * 1.64 * f
+				var edge_taper: float = 1.0 - 0.24 * absf(f * 2.0 - 1.0)
+				var ra: float = ang - half * 0.90 + half * 1.80 * f + 0.04 * sin(now * 21.0 + float(i) * 2.3)
 				var rdv := Vector2(cos(ra), sin(ra))
-				var rl: float = rad * (0.68 + 0.28 * sin(now * 17.0 + float(i) * 1.3 + float(seed_i) * 0.7))
-				var r0: float = 9.0 + 3.0 * float(i % 2)
+				var rl: float = rad * edge_taper * (0.74 + 0.30 * sin(now * 17.0 + float(i) * 1.5 + float(seed_i) * 0.7))
+				var r0: float = 8.0 + 3.0 * float(i % 2)
 				var rseg: float = rl - r0
 				if rseg > 2.0:
-					var fsw: float = 2.6 + 1.2 * sin(now * 19.0 + float(i) * 1.9)
-					b.diamond(from + rdv * (r0 + rseg * 0.55), rdv, rseg * 0.55, fsw, Color(1.0, 0.56, 0.18, 0.74 * a))
-					b.diamond(from + rdv * (r0 + rseg * 0.45), rdv, rseg * 0.32, fsw * 0.52, Color(1.0, 0.90, 0.52, 0.72 * a))
-			b.disc(from + fwd * 12.0, 9.0 + 5.0 * a, Color(1.0, 0.60, 0.22, 0.50 * a))
-			b.disc(from + fwd * 12.0, 5.5 + 3.0 * a, Color(1.0, 0.88, 0.50, 0.72 * a))
-			b.disc(from + fwd * 12.0, 2.8, Color(1.0, 0.98, 0.88, 0.9 * a))
+					var fsw: float = 3.2 + 1.5 * sin(now * 19.0 + float(i) * 1.9)
+					b.diamond(from + rdv * (r0 + rseg * 0.56), rdv, rseg * 0.58, fsw, Color(1.0, 0.44, 0.12, 0.76 * a))
+					b.diamond(from + rdv * (r0 + rseg * 0.46), rdv, rseg * 0.36, fsw * 0.56, Color(1.0, 0.86, 0.44, 0.78 * a))
+				# 前端飞散炽热火星
+				if not dense or (i % 2 == 0):
+					var ep: Vector2 = from + rdv * (rl + 5.0 + 7.0 * k)
+					b.disc(ep, 2.2 * (1.0 - 0.4 * k), Color(1.0, 0.78, 0.34, 0.78 * a))
+			b.disc(from + fwd * 11.0, 10.0 + 5.5 * a, Color(1.0, 0.54, 0.18, 0.54 * a))
+			b.disc(from + fwd * 11.0, 5.8 + 3.2 * a, Color(1.0, 0.88, 0.50, 0.76 * a))
+			b.disc(from + fwd * 11.0, 2.8, Color(1.0, 0.98, 0.88, 0.92 * a))
 		"frost":
 			var f_out := Color(0.48, 0.82, 1.0)
 			var f_mid := Color(0.74, 0.93, 1.0)

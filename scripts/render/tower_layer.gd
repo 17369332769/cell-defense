@@ -236,12 +236,13 @@ func update_turret_aim(dt: float) -> void:
 		var has_target: bool = false
 		var just_fired: bool = (fire_f > prev_fire + 0.015) or (fire_f >= FLASH_TIME * 0.85)
 		if just_fired:
-			# 开火瞬间快速贴合精确出弹角，保持炮口与弹道 100% 同步
-			cur_ang = lerp_angle(cur_ang, raw_aim, 0.78)
+			# 开火瞬间 100% 对齐精确出弹角，彻底杜绝杀伤 T 晶矛/激光炮口侧偏
+			cur_ang = raw_aim
 			want_ang = raw_aim
 			has_target = true
 			cur_lock = 1.0
-		elif fire_f > 0.03:
+		elif fire_f > 0.02:
+			cur_ang = lerp_angle(cur_ang, raw_aim, 0.85)
 			want_ang = raw_aim
 			has_target = true
 		elif fighting and not enemies.is_empty():
@@ -474,20 +475,23 @@ func draw_auras(infos: Array) -> Dictionary:
 				var a0: float = off + float(i) * step
 				b.ring_ribbon(pos, rng, a0, a0 + step * 0.55, 3, 1.8, dash_col)
 		var entries: Array = aura_links_cache.get(tid, [])
-		var link_a: float = (0.24 + 0.24 * breath) if hot else (0.09 + 0.07 * breath)
+		var link_a: float = (0.34 + 0.24 * breath) if hot else (0.20 + 0.12 * breath)
 		var link_col: Color = _with_a(acol, link_a)
-		var dot_col: Color = _with_a(acol.lightened(0.25), (0.55 + 0.40 * breath) if hot else (0.28 + 0.24 * breath))
-		var link_w: float = 2.2 if hot else 1.2
-		var dot_r: float = 2.6 if hot else 1.7
-		var dots: int = 3 if hot else 1
+		var dot_col: Color = _with_a(acol.lightened(0.32), (0.72 + 0.26 * breath) if hot else (0.56 + 0.28 * breath))
+		var halo_col: Color = _with_a(acol, (0.24 + 0.12 * breath) if hot else (0.16 + 0.10 * breath))
+		var link_w: float = 2.4 if hot else 1.5
+		var dot_r: float = 2.7 if hot else 2.1
+		var dots: int = 3 if hot else 2
 		for k in range(entries.size()):
 			var ent: Array = entries[k]
 			var oid: int = int(ent[0])
 			var opos: Vector2 = ent[1]
 			b.line(pos, opos, link_w, link_col)
 			for kk in range(dots):
-				var f: float = fposmod(now * 0.7 + float(kk) / float(dots) + float(k) * 0.19, 1.0)
-				b.disc(pos.lerp(opos, f), dot_r, dot_col)
+				var f: float = fposmod(now * 0.75 + float(kk) / float(dots) + float(k) * 0.19, 1.0)
+				var dp_l: Vector2 = pos.lerp(opos, f)
+				b.disc(dp_l, dot_r * 1.75, halo_col)
+				b.disc(dp_l, dot_r, dot_col)
 			if not buff_map.has(oid):
 				buff_map[oid] = acol
 	b.flush(r)
