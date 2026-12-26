@@ -13,6 +13,9 @@ extends SceneTree
 ##       v7 新增：music_boss.wav 存在/时长/接缝/响度/循环与双轨同步；分轨音量钳制与 dB 换算（含 muted/ducking 正交）、
 ##       JSON 持久化往返与损坏回退、Boss 高压交叉淡化 0->1->0 与缺失流回退、
 ##       v8 新增：skill_cryo（Q）/ skill_overdrive（E）可加载、播放、节流、音量 trim 与轻压低 BGM、冷暖听感区分。
+##       v20 新增：muted 随音量持久化（JSON 往返 / 旧文件缺键回退 / 冷启动静音不自动起播）、
+##       Web 首次手势起播 BGM（等待期不自动播放、非按压/回显输入不触发、按键/鼠标/触摸/手柄按下触发、
+##       静音下只解除等待）、两首 BGM 扩长到 40s（A/B 双乐句不同）+ 接缝不超自然斜率 + Boss 打击层动态明显更强。
 ## 注：v2 的 25 + v3 的 3 + v4 的 1 + v5 的 4 + v6 的 2 + v8 的 2 = 37 个音效，加 music.wav、music_boss.wav 共 39 个 wav。
 
 const AudioScript := preload("res://scripts/audio.gd")
@@ -84,8 +87,8 @@ const DUR_RANGES := {
 	"execute": [0.31, 0.37],
 	"skill_cryo": [0.55, 0.75],
 	"skill_overdrive": [0.55, 0.75],
-	"music": [16.0, 24.0],
-	"music_boss": [16.0, 24.0],
+	"music": [32.0, 48.0],
+	"music_boss": [32.0, 48.0],
 }
 ## v4 响度目标表（RMS dBFS）：与 tests/gen_audio.py 的 TARGET_RMS_DB 保持一致。
 ## 实测值（gen_audio.py 输出）全部精确命中目标；测试容差 ±0.5 dB。
@@ -249,6 +252,40 @@ func _frame_rms_dynamics(stream: AudioStreamWAV, frame_sec: float = 0.05, max_se
 	return sqrt(var_sum / float(values.size())) / mean
 
 
+## 循环接缝质量：返回 {seam, p95}。seam 为首尾相邻采样跳变，p95 为全曲相邻采样步长 95 分位；
+## 接缝跳变不超过自然波形斜率（且 <= 0.02 满刻度）即视为无“咔哒”爆音。
+func _seam_stats(stream: AudioStreamWAV) -> Dictionary:
+	var data: PackedByteArray = stream.data
+	var n: int = data.size() / 2
+	var seam_amp: float = absf(float(data.decode_s16(0) - data.decode_s16((n - 1) * 2))) / 32768.0
+	var steps: Array[float] = []
+	var prev: int = data.decode_s16(0)
+	for i in range(1, n):
+		var v: int = data.decode_s16(i * 2)
+		steps.append(absf(float(v - prev)) / 32768.0)
+		prev = v
+	steps.sort()
+	var p95: float = steps[int(steps.size() * 0.95)] if not steps.is_empty() else 0.0
+	return {"seam": seam_amp, "p95": p95}
+
+
+## 前半段与后半段（按偏移半段）的平均逐采样差异：> 0 表示 B 段不是 A 段的原样重复。
+func _halves_mean_abs_diff(stream: AudioStreamWAV) -> float:
+	var data: PackedByteArray = stream.data
+	var n: int = data.size() / 2
+	var half: int = n / 2
+	if half <= 0:
+		return 0.0
+	var sum := 0.0
+	var count := 0
+	var i := 0
+	while i < half:
+		sum += absf(float(data.decode_s16(i * 2) - data.decode_s16((i + half) * 2))) / 32768.0
+		count += 1
+		i += 20
+	return sum / float(maxi(count, 1))
+
+
 ## 组内最大-最小 RMS 差（dB）。
 func _group_spread_db(stats: Dictionary, names: Array) -> float:
 	var lo := 1e9
@@ -389,11 +426,16 @@ func _run() -> void:
 	_check(audio._music_stream != null, "music.wav 加载成功")
 	if audio._music_stream != null:
 		var ml: float = audio._music_stream.get_length()
-		_check(ml >= 16.0 - 0.01 and ml <= 24.0 + 0.01, "music.wav 时长 %.2fs 在 16-24s 区间" % ml)
+		_check(absf(ml - 40.0) <= 0.01, "v20 music.wav 扩长为 40s（实际 %.2fs）" % ml)
+		_check(ml >= 32.0 - 0.01 and ml <= 48.0 + 0.01, "music.wav 时长 %.2fs 在 32-48s 区间" % ml)
 		_check(audio._music_stream.loop_mode == AudioStreamWAV.LOOP_FORWARD, "音乐流设为 LOOP_FORWARD")
 		_check(audio._music_stream.loop_begin == 0 and audio._music_stream.loop_end > 0, "音乐循环区间有效（begin=0, end=%d）" % audio._music_stream.loop_end)
 		var ms := _stream_stats(audio._music_stream)
 		_check(absf(float(ms["rms_db"]) - float(TARGET_RMS_DB["music"])) <= RMS_TOL_DB, "music RMS 命中目标 %.1f dB（实际 %.1f）" % [TARGET_RMS_DB["music"], ms["rms_db"]])
+		var m_seam := _seam_stats(audio._music_stream)
+		_check(float(m_seam["seam"]) <= 0.02 and float(m_seam["seam"]) <= float(m_seam["p95"]), "v20 music 首尾接缝无爆音（跳变 %.5f <= 0.02 且 <= 自然步长 p95 %.5f）" % [m_seam["seam"], m_seam["p95"]])
+		var m_half_diff: float = _halves_mean_abs_diff(audio._music_stream)
+		_check(m_half_diff > 0.002, "v20 music 40s 为 A/B 双乐句（后半段非前半段原样重复，平均差异 %.4f）" % m_half_diff)
 	_check(audio._music_player != null, "音乐播放器已创建")
 	_check(audio._music_player.stream == audio._music_stream, "音乐播放器已绑定音乐流")
 	_check(audio._music_player.playing, "音乐在 _ready() 后自动开始播放")
@@ -403,19 +445,21 @@ func _run() -> void:
 	_check(audio._music_boss_stream != null, "music_boss.wav 加载成功")
 	if audio._music_boss_stream != null:
 		var bl: float = audio._music_boss_stream.get_length()
-		_check(absf(bl - 20.0) <= 0.01, "music_boss.wav 时长 %.2fs 与 music 同长（20.0s）" % bl)
+		_check(absf(bl - 40.0) <= 0.01, "v20 music_boss.wav 扩长为 40s 且与 music 同长（%.2fs）" % bl)
 		_check(audio._music_boss_stream.mix_rate == 22050 and not audio._music_boss_stream.stereo, "music_boss 采样率 22050Hz 16bit 单声道")
 		_check(audio._music_boss_stream.loop_mode == AudioStreamWAV.LOOP_FORWARD and audio._music_boss_stream.loop_begin == 0 and audio._music_stream != null and audio._music_boss_stream.loop_end == audio._music_stream.loop_end, "music_boss 循环配置与 music 一致（LOOP_FORWARD，loop_end=%d）" % audio._music_boss_stream.loop_end)
 		var bs := _stream_stats(audio._music_boss_stream)
 		_check(absf(float(bs["rms_db"]) - float(TARGET_RMS_DB["music_boss"])) <= RMS_TOL_DB, "music_boss RMS 命中目标 %.1f dB（实际 %.1f）" % [TARGET_RMS_DB["music_boss"], bs["rms_db"]])
 		var bd: PackedByteArray = audio._music_boss_stream.data
-		var bn: int = bd.size() / 2
-		var seam_amp: float = absf(float(bd.decode_s16(0) - bd.decode_s16((bn - 1) * 2))) / 32768.0
-		_check(seam_amp <= 0.01, "music_boss 首尾接缝平滑（相邻采样差 %.5f <= 0.01）" % seam_amp)
+		var b_seam := _seam_stats(audio._music_boss_stream)
+		_check(float(b_seam["seam"]) <= 0.02 and float(b_seam["seam"]) <= float(b_seam["p95"]), "v20 music_boss 首尾接缝无爆音（跳变 %.5f <= 0.02 且 <= 自然步长 p95 %.5f）" % [b_seam["seam"], b_seam["p95"]])
 		_check(audio._music_stream == null or bd != audio._music_stream.data, "music_boss.wav 与 music.wav 内容不同（独立变体）")
+		var b_half_diff: float = _halves_mean_abs_diff(audio._music_boss_stream)
+		_check(b_half_diff > 0.002, "v20 music_boss 40s 为 A/B 双乐句（后半段含加密打击与三全音张力层，平均差异 %.4f）" % b_half_diff)
 		var b_dyn: float = _frame_rms_dynamics(audio._music_boss_stream)
 		var m_dyn: float = _frame_rms_dynamics(audio._music_stream) if audio._music_stream != null else 0.0
 		_check(b_dyn > m_dyn * 1.15, "music_boss 律动脉冲动态强于常规音乐（50ms 帧 RMS 变异 %.3f vs %.3f）" % [b_dyn, m_dyn])
+		_check(b_dyn > m_dyn * 1.4, "v20 Boss 专属底鼓/军鼓打击层使节奏动态显著高于常规轨（%.3f >= 1.4 × %.3f）" % [b_dyn, m_dyn])
 	_check(audio._music_boss_player != null, "Boss 音乐播放器已创建")
 	_check(audio._music_boss_player.stream == audio._music_boss_stream, "Boss 音乐播放器已绑定 music_boss 流")
 	_check(audio._music_boss_player.playing, "Boss 音乐与常规音乐同步起播")
@@ -948,6 +992,123 @@ func _run() -> void:
 	audio._boss_mix = 0.0
 	audio._apply_music_volume()
 
+	# ── 10f. v20 muted 持久化 ────────────────────────────
+	audio.settings_path = TMP_SETTINGS_PATH
+	if FileAccess.file_exists(tmp_abs):
+		DirAccess.remove_absolute(tmp_abs)
+	_reset_duck(audio)
+	audio.set_music_volume(1.0, false)
+	audio.set_sfx_volume(1.0, false)
+	if audio.muted:
+		audio.toggle_mute()
+	audio.toggle_mute()
+	_check(audio.muted and FileAccess.file_exists(tmp_abs), "toggle_mute() 自动持久化设置文件")
+	var mute_f := FileAccess.open(TMP_SETTINGS_PATH, FileAccess.READ)
+	var mute_data: Variant = JSON.parse_string(mute_f.get_as_text()) if mute_f != null else null
+	if mute_f != null:
+		mute_f.close()
+	_check(typeof(mute_data) == TYPE_DICTIONARY and mute_data.get("muted") == true and mute_data.has("music_volume") and mute_data.has("sfx_volume"), "设置 JSON 同时保存 muted=true 与两轨音量")
+	# 内存态打乱后由 load_settings() 恢复静音态
+	audio.muted = false
+	audio._music_player.stream_paused = false
+	audio._music_boss_player.stream_paused = false
+	AudioServer.set_bus_mute(master_idx, false)
+	var ok_mute: bool = audio.load_settings()
+	_check(ok_mute and audio.muted and AudioServer.is_bus_mute(master_idx) and audio._music_player.stream_paused and audio._music_boss_player.stream_paused, "load_settings() 恢复 muted=true（Master bus 静音 + 两轨暂停）")
+	audio.toggle_mute()
+	_check(not audio.muted and not AudioServer.is_bus_mute(master_idx) and audio._music_player.playing and not audio._music_player.stream_paused and audio._music_boss_player.playing, "取消静音后恢复两轨播放")
+	var mute_f2 := FileAccess.open(TMP_SETTINGS_PATH, FileAccess.READ)
+	var mute_data2: Variant = JSON.parse_string(mute_f2.get_as_text()) if mute_f2 != null else null
+	if mute_f2 != null:
+		mute_f2.close()
+	_check(typeof(mute_data2) == TYPE_DICTIONARY and mute_data2.get("muted") == false, "取消静音后 JSON muted=false")
+	# 旧版设置文件（只有音量，没有 muted 键）：安全回退未静音且保留音量
+	var old_f := FileAccess.open(TMP_SETTINGS_PATH, FileAccess.WRITE)
+	old_f.store_string('{"music_volume": 0.7, "sfx_volume": 0.8}')
+	old_f.close()
+	audio.muted = true
+	_check(audio.load_settings() and audio.muted == false and absf(audio.music_volume - 0.7) <= 0.001 and absf(audio.sfx_volume - 0.8) <= 0.001, "旧版无 muted 键的文件回退未静音并保留音量")
+	# muted 字段类型非法（非 bool）：安全忽略并回退 false
+	var bad_mute_f := FileAccess.open(TMP_SETTINGS_PATH, FileAccess.WRITE)
+	bad_mute_f.store_string('{"music_volume": 1.0, "sfx_volume": 1.0, "muted": "yes"}')
+	bad_mute_f.close()
+	audio.muted = true
+	_check(audio.load_settings() and audio.muted == false, "muted 非布尔值时安全忽略并回退未静音")
+	audio.set_music_volume(1.0, false)
+	audio.set_sfx_volume(1.0, false)
+	DirAccess.remove_absolute(tmp_abs)
+
+	# ── 10g. v20 Web 首次手势起播 BGM ────────────────────
+	_reset_duck(audio)
+	audio.set_boss_intensity(false)
+	audio._boss_mix = 0.0
+	audio._apply_music_volume()
+	audio._music_player.stop()
+	audio._music_boss_player.stop()
+	audio._web_bgm_pending = true
+	_check(not audio._music_player.playing and not audio._music_boss_player.playing, "模拟 Web 首屏：等待手势期间两轨 BGM 未起播")
+	var motion := InputEventMouseMotion.new()
+	audio._input(motion)
+	var key_up := InputEventKey.new()
+	key_up.pressed = false
+	audio._input(key_up)
+	var key_echo := InputEventKey.new()
+	key_echo.pressed = true
+	key_echo.echo = true
+	audio._input(key_echo)
+	var mouse_up := InputEventMouseButton.new()
+	mouse_up.pressed = false
+	mouse_up.button_index = MOUSE_BUTTON_LEFT
+	audio._input(mouse_up)
+	_check(audio._web_bgm_pending and not audio._music_player.playing and not audio._music_boss_player.playing, "鼠标移动 / 松开按键 / 回显键 / 松开鼠标不触发起播")
+	# 等待期间 _on_music_finished 兜底不强行播放
+	audio._on_music_finished()
+	_check(not audio._music_player.playing and audio._web_bgm_pending, "等待手势期间 _on_music_finished 不抢跑起播")
+	# 首次按键按下 → 立刻起播两轨
+	var key_down := InputEventKey.new()
+	key_down.pressed = true
+	audio._input(key_down)
+	_check(not audio._web_bgm_pending and audio._music_player.playing and audio._music_boss_player.playing, "首次按键按下手势后 Web 立即起播两轨 BGM")
+	_check(audio.notify_user_gesture() == false and audio._music_player.playing, "已解除等待后 notify_user_gesture() 返回 false 且不重复起播")
+	# 鼠标左键按下同样触发
+	audio._music_player.stop()
+	audio._music_boss_player.stop()
+	audio._web_bgm_pending = true
+	var mouse_down := InputEventMouseButton.new()
+	mouse_down.pressed = true
+	mouse_down.button_index = MOUSE_BUTTON_LEFT
+	audio._input(mouse_down)
+	_check(not audio._web_bgm_pending and audio._music_player.playing and audio._music_boss_player.playing, "首次鼠标左键按下手势后 Web 立即起播两轨 BGM")
+	# 触摸按下与手柄按下同样触发
+	audio._music_player.stop()
+	audio._music_boss_player.stop()
+	audio._web_bgm_pending = true
+	var touch := InputEventScreenTouch.new()
+	touch.pressed = true
+	audio._input(touch)
+	_check(not audio._web_bgm_pending and audio._music_player.playing and audio._music_boss_player.playing, "首次触摸按下手势后 Web 立即起播两轨 BGM")
+	audio._music_player.stop()
+	audio._music_boss_player.stop()
+	audio._web_bgm_pending = true
+	var pad := InputEventJoypadButton.new()
+	pad.pressed = true
+	audio._input(pad)
+	_check(not audio._web_bgm_pending and audio._music_player.playing and audio._music_boss_player.playing, "首次手柄按下手势后 Web 立即起播两轨 BGM")
+	# 等待手势期间处于静音：手势只解除等待不起播，取消静音后再起播
+	audio._music_player.stop()
+	audio._music_boss_player.stop()
+	audio._web_bgm_pending = true
+	audio.toggle_mute()
+	_check(audio.muted and audio._web_bgm_pending, "Web 等待手势期间切静音不清除等待状态")
+	_check(audio.notify_user_gesture() == true and not audio._music_player.playing, "静音下首个手势只解除等待不强行出声")
+	audio.toggle_mute()
+	_check(not audio.muted and audio._music_player.playing and audio._music_boss_player.playing, "取消静音后（手势已到达）立即起播两轨 BGM")
+	# 非 Web 平台默认不进入等待态
+	_check(audio._web_bgm_pending == false, "非 Web 平台默认无手势等待（_web_bgm_pending == false）")
+	_reset_duck(audio)
+	if FileAccess.file_exists(tmp_abs):
+		DirAccess.remove_absolute(tmp_abs)
+
 	# ── 11. 缺文件健壮性（音乐非阻塞）───────────────────
 	_check(audio._load_wav("res://audio/__missing__.wav") == null, "缺失音频文件返回 null 而不报错")
 
@@ -964,5 +1125,28 @@ func _run() -> void:
 	await process_frame
 	await process_frame
 
-	print("=== test_audio v8 结束：PASS %d, FAIL %d ===" % [_passed, _failed])
+	# ── 12. v20 冷启动读取已持久化的静音态（真实 _ready 链路）──
+	var cold_f := FileAccess.open(TMP_SETTINGS_PATH, FileAccess.WRITE)
+	cold_f.store_string('{"music_volume": 0.8, "sfx_volume": 0.9, "muted": true}')
+	cold_f.close()
+	var audio2 = AudioScript.new()
+	audio2.settings_path = TMP_SETTINGS_PATH
+	root.add_child(audio2)
+	await process_frame
+	_check(audio2.muted == true and AudioServer.is_bus_mute(master_idx), "冷启动读取 muted=true：Master bus 静音")
+	_check(not audio2._music_player.playing and not audio2._music_boss_player.playing, "冷启动 muted=true：两轨 BGM 不自动起播")
+	_check(absf(audio2.music_volume - 0.8) <= 0.001 and absf(audio2.sfx_volume - 0.9) <= 0.001, "冷启动同时恢复分轨音量（%.2f / %.2f）" % [audio2.music_volume, audio2.sfx_volume])
+	audio2.toggle_mute()
+	_check(not audio2.muted and not AudioServer.is_bus_mute(master_idx) and audio2._music_player.playing and audio2._music_boss_player.playing, "冷启动后取消静音：两轨恢复播放")
+	audio2._music_player.stop()
+	audio2._music_boss_player.stop()
+	for p in audio2._players:
+		p.stop()
+	await create_timer(0.1).timeout
+	audio2.free()
+	if FileAccess.file_exists(tmp_abs):
+		DirAccess.remove_absolute(tmp_abs)
+	await process_frame
+
+	print("=== test_audio v20 结束：PASS %d, FAIL %d ===" % [_passed, _failed])
 	quit(0 if _failed == 0 else 1)

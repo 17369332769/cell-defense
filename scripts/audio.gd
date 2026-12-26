@@ -29,6 +29,14 @@ extends Node
 ##
 ## v8 改动：新增两个主动技能音效 skill_cryo（Q 低温细胞因子脉冲）/ skill_overdrive（E 免疫过载爆发），
 ##   合计 37 个音效；trim 分别 +1.5 / +2.5 dB（最终播放音量 -4.5 / -3.5 dB），并轻压低 BGM。
+##
+## v20 改动：
+##   1. muted 随分轨音量一起写入 audio_settings.json（{"music_volume", "sfx_volume", "muted"}），
+##      toggle_mute() 自动持久化，load_settings() 恢复静音态（Master bus 静音 + 两轨暂停，_ready 时不自动起播）。
+##   2. 网页版首次手势起播 BGM：Web 导出受浏览器自动播放策略限制，_ready 时不启动两轨音乐，
+##      由首个按键/鼠标/触摸/手柄按下手势（_input → notify_user_gesture）再起播；桌面端行为不变。
+##   3. 两首 BGM 由 20s（5 小节）扩长为 40s（10 小节，A/B 双乐句），Boss 高压轨叠加底鼓重拍、
+##      噪声军鼓切分与高八度不谐和声层，与常规轨层次区分更明显。
 
 const Data := preload("res://scripts/data.gd")
 const AUDIO_DIR := "res://audio/"
@@ -110,6 +118,7 @@ var _music_duck_hold_left: float = 0.0  # 触发后剩余保持时间
 var _pitch_index: Dictionary = {}   # sound_name -> 已播放次数（用于确定性音高轮换）
 var _last_player: AudioStreamPlayer = null  # 最近一次 play() 选中的播放器（便于调试/测试）
 var _last_pitch_scale: float = 1.0
+var _web_bgm_pending: bool = false  # 网页版：等待用户首次手势后再起播 BGM
 
 
 func _ready() -> void:
@@ -199,22 +208,57 @@ func _setup_music() -> void:
 		_music_boss_player.stream = _music_boss_stream
 		_music_boss_player.finished.connect(_on_music_finished)
 	_apply_music_volume()
-	if not muted:
-		if _music_stream != null:
-			_music_player.play()
-		if _music_boss_stream != null:
-			_music_boss_player.play()
+	_apply_mute_state()
+	# 网页版浏览器自动播放策略要求先有用户手势，因此 _ready 只装载不起播，等首个手势再开始
+	_web_bgm_pending = OS.has_feature("web")
+	if _web_bgm_pending:
+		return
+	_start_music()
+
+
+## 启动双轨 BGM（已静音或网页版尚在等待首个手势时安全跳过）。
+func _start_music() -> void:
+	if muted or _web_bgm_pending:
+		return
+	if _music_player != null and _music_stream != null and not _music_player.playing:
+		_music_player.play()
+	if _music_boss_player != null and _music_boss_stream != null and not _music_boss_player.playing:
+		_music_boss_player.play()
+
+
+## 网页版首个用户手势到达时调用（_input 自动检测按键/鼠标/触摸/手柄按下）。
+## 解除等待并起播双轨 BGM（若当前静音则只清除等待，取消静音时再起播）；返回是否解除了等待。
+func notify_user_gesture() -> bool:
+	if not _web_bgm_pending:
+		return false
+	_web_bgm_pending = false
+	_start_music()
+	return true
+
+
+## 检测用户手势输入：网页版等待起播期间，任意按下类事件即触发 notify_user_gesture()。
+func _input(event: InputEvent) -> void:
+	if not _web_bgm_pending:
+		return
+	var gesture := false
+	if event is InputEventMouseButton:
+		gesture = event.pressed
+	elif event is InputEventScreenTouch:
+		gesture = event.pressed
+	elif event is InputEventKey:
+		gesture = event.pressed and not event.echo
+	elif event is InputEventJoypadButton:
+		gesture = event.pressed
+	if gesture:
+		notify_user_gesture()
 
 
 func _on_music_finished() -> void:
 	# 兜底：若环境未按 LOOP_FORWARD 循环，则手动重播；重播时保持当前目标音量（可能正在 ducking）
-	if muted or _music_player == null:
+	if muted or _web_bgm_pending or _music_player == null:
 		return
 	_apply_music_volume()
-	if _music_player.stream != null and not _music_player.playing:
-		_music_player.play()
-	if _music_boss_player != null and _music_boss_player.stream != null and not _music_boss_player.playing:
-		_music_boss_player.play()
+	_start_music()
 
 
 ## 统一计算两轨音乐音量：基准 MUSIC_DB + 分轨音量偏移 + ducking + 等功率交叉淡化增益。
@@ -285,22 +329,23 @@ func set_sfx_volume(v: float, persist: bool = true) -> float:
 	return sfx_volume
 
 
-## 把分轨音量写入 settings_path（JSON）；成功返回 true。
+## 把分轨音量与静音状态写入 settings_path（JSON）；成功返回 true。
 func save_settings() -> bool:
 	if settings_path == "":
 		return false
 	var f := FileAccess.open(settings_path, FileAccess.WRITE)
 	if f == null:
 		return false
-	f.store_string(JSON.stringify({"music_volume": music_volume, "sfx_volume": sfx_volume}))
+	f.store_string(JSON.stringify({"music_volume": music_volume, "sfx_volume": sfx_volume, "muted": muted}))
 	f.close()
 	return true
 
 
-## 读取 settings_path 的分轨音量；缺文件或损坏 JSON 时安全回退默认 1.0 并返回 false。
+## 读取 settings_path 的分轨音量与静音状态；缺文件或损坏 JSON 时安全回退默认 1.0 / 1.0 / 未静音并返回 false。
 func load_settings() -> bool:
 	music_volume = clampf(Data.DEFAULT_MUSIC_VOLUME, 0.0, 1.0)
 	sfx_volume = clampf(Data.DEFAULT_SFX_VOLUME, 0.0, 1.0)
+	muted = false
 	var loaded := false
 	if settings_path != "" and FileAccess.file_exists(settings_path):
 		var f := FileAccess.open(settings_path, FileAccess.READ)
@@ -321,12 +366,30 @@ func load_settings() -> bool:
 					if typeof(sv) == TYPE_FLOAT or typeof(sv) == TYPE_INT:
 						sfx_volume = clampf(float(sv), 0.0, 1.0)
 						any_valid = true
+				if d.has("muted") and typeof(d["muted"]) == TYPE_BOOL:
+					muted = bool(d["muted"])
+					any_valid = true
 				loaded = any_valid
+	_apply_mute_state()
 	if _music_player != null:
 		_apply_music_volume()
 	if not _players.is_empty():
 		_update_sfx_players_volume()
 	return loaded
+
+
+## 把 muted 状态应用到 Master bus、音乐暂停状态与音效播放器停止（不改变播放进度/duck 状态）。
+func _apply_mute_state() -> void:
+	if _master_bus_idx >= 0:
+		AudioServer.set_bus_mute(_master_bus_idx, muted)
+	if _music_player != null:
+		_music_player.stream_paused = muted
+	if _music_boss_player != null:
+		_music_boss_player.stream_paused = muted
+	if muted:
+		for player in _players:
+			if player.playing:
+				player.stop()
 
 
 ## 触发/续期 ducking：depth_db 为压低幅度（负值，越负越深），hold_sec 为保持时长。
@@ -417,24 +480,15 @@ func _pick_player() -> AudioStreamPlayer:
 	return chosen
 
 
-## 切换静音并返回新的 muted 值；同时静音 Master bus 与暂停/恢复两轨音乐。
+## 切换静音并返回新的 muted 值；同时静音 Master bus 与暂停/恢复两轨音乐，并持久化到 settings_path。
 ## ducking / boss 交叉淡化状态（当前压低量/保持计时/混合度）保持不变，取消静音后从原处继续。
 func toggle_mute() -> bool:
 	muted = not muted
-	if _master_bus_idx >= 0:
-		AudioServer.set_bus_mute(_master_bus_idx, muted)
-	if _music_player != null:
-		_music_player.stream_paused = muted
-	if _music_boss_player != null:
-		_music_boss_player.stream_paused = muted
+	_apply_mute_state()
 	if not muted:
+		# 取消静音必来自用户手势（点击/按键），网页版也无需再等首个手势
+		_web_bgm_pending = false
 		_apply_music_volume()
-		if _music_player != null and _music_player.stream != null and not _music_player.playing:
-			_music_player.play()
-		if _music_boss_player != null and _music_boss_player.stream != null and not _music_boss_player.playing:
-			_music_boss_player.play()
-	if muted:
-		for player in _players:
-			if player.playing:
-				player.stop()
+		_start_music()
+	save_settings()
 	return muted
