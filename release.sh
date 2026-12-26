@@ -31,7 +31,7 @@ if [ ! -x "$GODOT_BIN" ] && ! command -v "$GODOT_BIN" >/dev/null 2>&1; then
 	exit 1
 fi
 
-# ── 1. 4 套无头测试（退出码 + 输出关键字双重校验，防止测试脚本失败仍 quit(0)）──
+# ── 1. 5 套无头测试（退出码 + 输出关键字双重校验，防止测试脚本失败仍 quit(0)）──
 run_test() {
 	local name="$1" pattern="$2" out rc
 	echo "[release] 测试 test_${name}.gd ..."

@@ -1,7 +1,7 @@
 name: CI
 
 # 在 Ubuntu runner 上安装 Godot 4.8-stable（Linux 无头二进制 + Web 导出模板），
-# 跑 4 套无头测试并导出 Web 版，把 build/ 作为 artifact 上传；
+# 跑 5 套无头测试并导出 Web 版，把 build/ 作为 artifact 上传；
 # main 分支推送时再自动部署到 GitHub Pages（https://17369332769.github.io/cell-defense/）。
 
 on:
@@ -64,7 +64,7 @@ jobs:
           fi
           ls -la "$TDIR"
 
-      - name: 4 套无头测试 + 导出 Web
+      - name: 5 套无头测试 + 导出 Web
         run: ./release.sh --no-sync
 
       - name: 上传 Web 构建产物
