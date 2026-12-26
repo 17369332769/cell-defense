@@ -27,7 +27,7 @@
 | 分层架构 | 33 个脚本 / 21871 行，0 违规 | 通过 |
 
 - 总耗时：`real 35.55s` / `user 16.74s` / `sys 0.99s`
-- 文档口径漂移守卫：`python3 tests/check_docs_drift.py`，19 项校验，`real ~0.05s`（只读、不启动 Godot，未接入 `release.sh`）
+- 文档口径漂移守卫：`python3 tests/check_docs_drift.py`，23 项校验，`real ~0.05s`（只读、不启动 Godot，未接入 `release.sh`）
 
 ### 2. 渲染性能（`TEST_RENDERER_VERBOSE=1`）
 

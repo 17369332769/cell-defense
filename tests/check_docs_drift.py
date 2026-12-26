@@ -6,6 +6,8 @@
 写死的「数量/格式」口径与磁盘实际一致：
   - audio/*.wav 实际数量：总 WAV 数、音效数（总数 - 2 首 BGM）、BGM 是否存在；
   - 全部 WAV 的格式：22050 Hz / 16-bit / 单声道（wave 头实测，不靠文件名猜）；
+  - 两首 BGM 实测时长（wave 帧数 / 采样率）与文档写明秒数一致；
+  - scripts/audio.gd save_settings() 实际写入 JSON 的字段名与 CONTRACTS 契约一致；
   - 无头测试套数：tests/test_*.gd 实际文件 vs release.sh 中 run_test 列表；
   - 字体字形数：fonts/NotoSansSC.otf 的 cmap 覆盖码点数 vs 文档写明的「N 字形」。
 
@@ -25,6 +27,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 AUDIO_DIR = os.path.join(ROOT, "audio")
 TESTS_DIR = os.path.join(ROOT, "tests")
 FONT_PATH = os.path.join(ROOT, "fonts", "NotoSansSC.otf")
+AUDIO_CODE = os.path.join(ROOT, "scripts", "audio.gd")
 
 BGM_NAMES = ("music.wav", "music_boss.wav")
 EXPECTED_RATE = 22050
@@ -63,11 +66,14 @@ def scan_audio():
     total = len(files)
     sfx = total - (len(BGM_NAMES) - len(missing_bgm))
     bad_fmt = []
+    bgm_durations = {}
     for name in files:
         path = os.path.join(AUDIO_DIR, name)
         try:
             with wave.open(path, "rb") as w:
                 fmt = (w.getframerate(), w.getsampwidth() * 8, w.getnchannels())
+                if name in BGM_NAMES:
+                    bgm_durations[name] = w.getnframes() / float(w.getframerate())
             if fmt != (EXPECTED_RATE, EXPECTED_BITS, EXPECTED_CHANNELS):
                 bad_fmt.append((name, fmt))
         except Exception as exc:  # noqa: BLE001 - 损坏/非 PCM 都要报出来
@@ -87,7 +93,31 @@ def scan_audio():
     else:
         ok("全部 %d 个 WAV 实测为 %d Hz / %d-bit / 单声道 PCM" % (
             total, EXPECTED_RATE, EXPECTED_BITS))
-    return total, sfx
+    bgm_sec = 0
+    if bgm_durations and not missing_bgm:
+        vals = list(bgm_durations.values())
+        if max(vals) - min(vals) > 0.01:
+            fail("两首 BGM 时长不一致: %s" % bgm_durations)
+        else:
+            bgm_sec = int(round(vals[0]))
+            ok("两首 BGM 实测时长一致: %d 秒（%.3f s）" % (bgm_sec, vals[0]))
+    return total, sfx, bgm_sec
+
+
+def scan_settings_field_keys():
+    """从 scripts/audio.gd 的 save_settings() 里提取实际写入 JSON 的字段名。"""
+    if not os.path.exists(AUDIO_CODE):
+        fail("缺少音频脚本: %s" % AUDIO_CODE)
+        return set()
+    txt = read(AUDIO_CODE)
+    m = re.search(r"func save_settings\b.*?JSON\.stringify\(\{(.*?)\}\)", txt, flags=re.S)
+    if not m:
+        fail("scripts/audio.gd 中未解析到 save_settings() 的 JSON.stringify 字段")
+        return set()
+    keys = set(re.findall(r'"(\w+)"\s*:', m.group(1)))
+    if not keys:
+        fail("scripts/audio.gd save_settings() 未解析到任何字段名")
+    return keys
 
 
 def scan_suites():
@@ -161,9 +191,10 @@ def check_pattern(text, doc_name, pattern, expected, label, require_at_least_one
 
 
 def main():
-    total_wav, sfx_count = scan_audio()
+    total_wav, sfx_count, bgm_sec = scan_audio()
     suite_count, suite_names = scan_suites()
     glyph_count = scan_font()
+    settings_keys = scan_settings_field_keys()
 
     docs = {k: read(v) for k, v in DOCS.items()}
 
@@ -172,6 +203,8 @@ def main():
     check_pattern(docs["README"], "README.md", r"(\d+)\s*个音频 WAV", total_wav, "N 个音频 WAV")
     check_pattern(docs["README"], "README.md", r"(\d+)\s*个程序合成音效", sfx_count, "N 个程序合成音效")
     check_pattern(docs["README"], "README.md", r"(\d+)\s*音效池", sfx_count, "N 音效池")
+    if bgm_sec > 0:
+        check_pattern(docs["README"], "README.md", r"(\d+)\s*秒", bgm_sec, "N 秒（BGM）")
 
     # release.sh / ci.yml：测试套数
     check_pattern(docs["release"], "release.sh", r"(\d+)\s*套无头", suite_count, "N 套无头")
@@ -184,6 +217,17 @@ def main():
     check_pattern(docs["CONTRACTS"], "docs/CONTRACTS.md", r"(\d+)\s*-bit", EXPECTED_BITS, "N-bit")
     check_pattern(docs["CONTRACTS"], "docs/CONTRACTS.md", r"(\d+)\s*套无头", suite_count, "N 套无头")
     check_pattern(docs["CONTRACTS"], "docs/CONTRACTS.md", r"(\d+)\s*字形", glyph_count, "N 字形")
+    if bgm_sec > 0:
+        check_pattern(docs["CONTRACTS"], "docs/CONTRACTS.md", r"(\d+)\s*秒", bgm_sec, "N 秒（BGM）")
+    settings_row = next((ln for ln in docs["CONTRACTS"].splitlines() if "audio_settings.json" in ln), "")
+    doc_settings_keys = set(re.findall(r'"(\w+)"\s*:', settings_row))
+    if not settings_keys:
+        pass
+    elif doc_settings_keys != settings_keys:
+        fail("docs/CONTRACTS.md audio_settings.json 字段 %s 与 scripts/audio.gd save_settings() 实际 %s 不一致" % (
+            sorted(doc_settings_keys), sorted(settings_keys)))
+    else:
+        ok("docs/CONTRACTS.md audio_settings.json 字段与 audio.gd 一致: %s" % ", ".join(sorted(settings_keys)))
     if "单声道" not in docs["CONTRACTS"]:
         fail("docs/CONTRACTS.md 未写明音频声道数（单声道）")
     else:
