@@ -281,9 +281,11 @@ func _handle_key(keycode: int) -> void:
 			if _in_game():
 				ui.toggle_pause()
 		KEY_ESCAPE:
-			# 逐层退出：已选塔 → 退出建造态（空手浏览）→ 打开菜单/设置弹窗
+			# 逐层退出：伤害榜浮层 → 已选塔 → 退出建造态（空手浏览）→ 打开菜单/设置弹窗
 			if _in_game():
-				if not ui.selected_tower.is_empty():
+				if bool(ui.get("damage_drawer_open")):
+					ui.damage_drawer_open = false
+				elif not ui.selected_tower.is_empty():
 					ui.selected_tower = {}
 				elif ui.selected_build_type != "" and ui.has_method("clear_build_selection"):
 					ui.clear_build_selection()

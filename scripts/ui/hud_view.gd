@@ -58,6 +58,8 @@ func top_icon_tooltip_text(btn_id: String) -> String:
 			return "倍速 ×%d [F]" % int(round(float(u.game.speed)))
 		"pause":
 			return "继续战斗 [P]" if bool(u.game.paused) else "战术暂停 [P]（可自由布阵）"
+		"damage_drawer_toggle":
+			return "收起伤害榜 [D]" if u.damage_drawer_open else "实时伤害榜 [D]"
 		"mute":
 			return "取消静音 [M]" if u.muted else "静音 [M]"
 		"menu_btn":
@@ -77,6 +79,8 @@ func top_icon_tooltip_rect(btn_id: String) -> Rect2:
 			btn = u.speed_rect()
 		"pause":
 			btn = u.pause_rect()
+		"damage_drawer_toggle":
+			btn = u.damage_drawer_toggle_rect()
 		"mute":
 			btn = u.mute_rect()
 		"menu_btn":
@@ -409,54 +413,39 @@ func _draw_hud_well(rect: Rect2, accent: Color = Color(0.31, 0.89, 0.88)) -> voi
 
 func _draw_hud(state: String) -> void:
 	var c: Dictionary = UI.C
-	var pal: Dictionary = Data.PALETTE
-	# v20：顶栏升级为「精密光学仪表舱」—— 垂直深玻渐变 + 悬浮投射暗影 + 模块化内凹数据槽
-	UI.draw_vgrad_rect(u, Rect2(0, 0, Data.VIEW_SIZE.x, Data.TOP_BAR_HEIGHT), Color(0.044, 0.078, 0.175, 0.94), Color(0.020, 0.036, 0.095, 0.96))
-	UI.draw_vgrad_rect(u, Rect2(0, 0, Data.VIEW_SIZE.x, 18.0), Color(0.76, 0.92, 1.0, 0.055), Color(0.76, 0.92, 1.0, 0.0))
-	u.draw_rect(Rect2(0, Data.TOP_BAR_HEIGHT - 1.0, Data.VIEW_SIZE.x, 1.0), UI.a(c.cyan, 0.50))
-	u.draw_rect(Rect2(0, Data.TOP_BAR_HEIGHT - 2.0, Data.VIEW_SIZE.x, 1.0), Color(1, 1, 1, 0.08))
-	UI.draw_vgrad_rect(u, Rect2(0, Data.TOP_BAR_HEIGHT, Data.VIEW_SIZE.x, 10.0), Color(0.0, 0.008, 0.028, 0.42), Color(0.0, 0.008, 0.028, 0.0))
+	# v22：去掉全宽黑条，改为「左上极简状态胶囊 + 右上控制簇」，中间视野完全通透
+	var has_route: bool = route_chip_visible()
+	var status_w: float = 278.0 if has_route else 242.0
+	var status_pill := Rect2(12.0, 9.0, status_w, 38.0)
+	u.draw_style_box(u._make_sb(Color(0.022, 0.042, 0.105, 0.84 * u._cur_alpha), UI.a(c.cyan, 0.34), 19, 1, Color(0.0, 0.01, 0.03, 0.36 * u._cur_alpha), 8, Vector2(0, 3)), status_pill)
+	UI.draw_vgrad_rect(u, Rect2(status_pill.position.x + 12.0, status_pill.position.y + 1.5, status_pill.size.x - 24.0, 14.0), Color(0.76, 0.94, 1.0, 0.06), Color(0.76, 0.94, 1.0, 0.0))
 
-	# 标题 + 副标题（荧光徽标）
-	u._text_bold(Vector2(14, 27), "细胞阵地", 20, c.text, 1)
-	u._text_spaced_left(15, 44, "CELL DEFENSE", 9, UI.a(c.cyan, 0.80), 1.6)
-
-	# 模块化内凹仪表槽：金币 / 器官血量 / 波次 / 得分
-	_draw_hud_well(Rect2(124, 8, 102, 40), c.gold)
-	_draw_coin(Vector2(138, 28), 8.0)
+	# 1) 金币（纯图标 + 数值；有绕行加成时右侧紧贴 +N% 绿标）
+	_draw_coin(Vector2(28.0, 28.0), 7.0)
 	_draw_hud_gold()
+	_draw_status_strip()
 
-	_draw_hud_well(Rect2(232, 8, 142, 40), UI.health_color(clampf(float(u.game.health) / float(Data.MAX_HEALTH), 0.0, 1.0)))
-	_draw_hud_health()
+	var sep1: float = 122.0 if has_route else 86.0
+	u.draw_line(Vector2(sep1, 18.0), Vector2(sep1, 38.0), UI.a(c.cyan, 0.20), 1.0)
 
-	_draw_hud_well(Rect2(380, 8, 120, 40), c.cyan)
+	# 2) 器官血量（心形 + 数值 + 底部迷你血条）
+	_draw_hud_health(sep1 + 10.0)
+
+	var sep2: float = sep1 + 84.0
+	u.draw_line(Vector2(sep2, 18.0), Vector2(sep2, 38.0), UI.a(c.cyan, 0.20), 1.0)
+
+	# 3) 波次（极简 1/20波 + 底部细进度条）
+	var wx: float = sep2 + 10.0
 	var wv: int = int(u.game.wave)
 	var endless: bool = u._menu_view._current_mode() == "endless"
 	if endless:
-		u._text_bold(Vector2(390, 26), "波次 %d · 无尽" % wv, 14, c.cyan, 1)
-		u._text(Vector2(390, 42), "无尽征程" if state == "fighting" else "准备中…", 10, c.text_sub)
+		u._text_bold(Vector2(wx, 33.0), "无尽 %d波" % wv, 13, c.cyan, 1)
 	else:
-		u._text_bold(Vector2(390, 25), "波次 %d/%d" % [wv, Data.TOTAL_WAVES], 14, c.cyan, 1)
-		if state == "fighting":
-			var w_ratio: float = clampf(float(wv) / float(maxi(1, Data.TOTAL_WAVES)), 0.0, 1.0)
-			UI.draw_bar(u, Rect2(390, 32, 98, 8), w_ratio, c.cyan, {"radius": 4, "alpha": u._cur_alpha})
-		else:
-			u._text(Vector2(390, 42), "准备中…", 10, c.text_sub)
+		u._text_bold(Vector2(wx, 30.0), "%d/%d波" % [wv, Data.TOTAL_WAVES], 13, c.cyan, 1)
+		var w_ratio: float = clampf(float(wv) / float(maxi(1, Data.TOTAL_WAVES)), 0.0, 1.0)
+		UI.draw_bar(u, Rect2(wx, 35.5, 56.0, 4.0), w_ratio, c.cyan, {"radius": 2, "alpha": (0.92 if state == "fighting" else 0.45) * u._cur_alpha})
 
-	_draw_hud_well(Rect2(506, 8, 118, 40), c.gold)
-	u._text(Vector2(516, 31), "得分", 11, c.text_sub)
-	var score_txt: String = u._menu_view._fmt_num(int(u.game.score))
-	var score_size: int = 16
-	if u._text_w(score_txt, score_size) > 68.0:
-		score_size = 14
-	if u._text_w(score_txt, score_size) > 68.0:
-		score_size = 12
-	u._text_bold(Vector2(544, 32), score_txt, score_size, c.gold, 1)
-
-	# 当前地图 + 难度胶囊
-	_draw_map_badge(pal)
-
-	# 右侧按钮区：召唤/战斗胶囊 + 36×36 图标按钮
+	# 右上控制簇：召唤/战斗胶囊 + 倍速/暂停/(伤害榜由 _draw_damage_drawer 绘制)/静音/设置
 	if state == "ready":
 		_draw_call_button()
 	else:
@@ -470,7 +459,6 @@ func _draw_hud(state: String) -> void:
 	_draw_icon_button_v5(u.pause_rect(), "pause", "play" if bool(u.game.paused) else "pause", bool(u.game.paused), c.cyan, "")
 	_draw_icon_button_v5(u.mute_rect(), "mute", "mute" if u.muted else "sound", u.muted, c.red, "")
 	_draw_icon_button_v5(u.menu_button_rect(), "menu_btn", "settings", u.pause_menu_open, c.cyan, "")
-	_draw_status_strip()
 
 
 ## 36×36 顶栏图标按钮：玻璃底四态 + active 高亮 + 矢量图标（倍速可叠加 ×N 角标）
@@ -503,45 +491,48 @@ func route_chip_visible() -> bool:
 	return float(rv.get("bonus", 0.0)) > 0.00001
 
 
-## 顶栏下方左侧路线加成胶囊的矩形（隐藏时返回空矩形；连击胶囊仍固定在 max(102, ...)）
+## v22：绕行加成极简绿标收进左上状态胶囊金币右侧（隐藏时返回空矩形，0 遮挡战场）
 func _route_chip_rect() -> Rect2:
 	if not route_chip_visible():
 		return Rect2()
-	var txt: String = route_bonus_text()
-	var fs: int = 11
-	var tw: float = u._text_w(txt, fs)
-	return Rect2(10, 58, tw + 20.0, 19.0)
+	return Rect2(81.0, 19.0, 34.0, 18.0)
 
 
-## 顶栏下方左侧的路线加成 chip（纯展示，不拦截战场点击；无加成时完全隐藏）
+## v22：左上状态胶囊内的绕行加成 +N% 绿标（无加成时完全隐藏）
 func _draw_status_strip() -> void:
 	if u.game == null:
 		return
 	if not route_chip_visible():
 		return
 	var c: Dictionary = UI.C
-	var txt: String = route_bonus_text()
-	var fs: int = 11
+	var rv: Dictionary = _route_values()
+	var bonus_pct: int = int(round(float(rv["bonus"]) * 100.0))
 	var pill: Rect2 = _route_chip_rect()
-	u._chip(pill, c.cyan, false, false, true, 9)
-	u.draw_circle(Vector2(pill.position.x + 10.0, pill.position.y + 9.5), 2.4, c.mint)
-	u._text_left_mid(pill.position.x + 16.0, pill.position.y + 9.5, txt, fs, Color(0.88, 0.97, 1.0, 0.96))
+	u.draw_style_box(u._make_sb(Color(0.035, 0.145, 0.155, 0.85 * u._cur_alpha), UI.a(c.mint, 0.55), 9, 1), pill)
+	u._draw_text_fit_center(pill.position.x + pill.size.x * 0.5, pill.position.y + pill.size.y * 0.5 + 3.2, "+%d%%" % bonus_pct, 9, Color(0.68, 1.0, 0.86, 0.98), pill.size.x - 4.0, true)
 
 
-## v6：顶栏金币弹跳高亮（上涨时轻微提亮 + 琥珀外光）
+## v22：极简纯数字金币（去冗余「金币」文字，保留涨金弹跳发光）
 func _draw_hud_gold() -> void:
 	var c: Dictionary = UI.C
-	var gold_txt: String = "金币 %d" % int(u.game.gold)
+	var gold_txt: String = "%d" % int(u.game.gold)
 	var gold_col: Color = c.gold
+	var gx: float = 40.0
+	var gy: float = 33.5
+	var fs: int = 15
+	if u._text_w(gold_txt, fs) > 38.0:
+		fs = 13
+	if u._text_w(gold_txt, fs) > 38.0:
+		fs = 11
 	if u._gold_pop_t > 0.0:
 		var gp: float = clampf(u._gold_pop_t / u.GOLD_POP_DUR, 0.0, 1.0)
 		gold_col = c.gold.lerp(Color(1.0, 0.97, 0.80), 0.55 * gp)
-		UI.draw_text_glow(u, Vector2(154, 34), gold_txt, 16, Color(gold_col.r, gold_col.g, gold_col.b, u._cur_alpha), Color(1.0, 0.80, 0.32, 0.78 * gp * u._cur_alpha), 5)
-	u._text_bold(Vector2(154, 34), gold_txt, 16, gold_col, 1)
+		UI.draw_text_glow(u, Vector2(gx, gy), gold_txt, fs, Color(gold_col.r, gold_col.g, gold_col.b, u._cur_alpha), Color(1.0, 0.80, 0.32, 0.78 * gp * u._cur_alpha), 5)
+	u._text_bold(Vector2(gx, gy), gold_txt, fs, gold_col, 1)
 
 
-## v6：器官掉血红闪（短暂红色脉动：心形/文字/血条一起染红 + 顶栏红边）
-func _draw_hud_health() -> void:
+## v22：极简器官血量（心形 + 数值 + 底部迷你血条，保留掉血红闪）
+func _draw_hud_health(hx: float = 96.0) -> void:
 	var c: Dictionary = UI.C
 	var hp: int = int(u.game.health)
 	var max_hp: int = Data.MAX_HEALTH
@@ -556,15 +547,15 @@ func _draw_hud_health() -> void:
 		flash = hpk * (0.55 + 0.45 * sin(u._time * 30.0))
 	var flash_col: Color = Color(1.0, 0.24, 0.30)
 	if flash > 0.001:
-		var area := Rect2(236.0, 8.0, 132.0, 42.0)
-		u.draw_style_box(u._make_sb(Color(flash_col.r, flash_col.g, flash_col.b, 0.16 * flash), Color(flash_col.r, flash_col.g, flash_col.b, 0.85 * flash), 8, 1, Color(0, 0, 0, 0), 0), area)
-	_draw_heart(Vector2(250, 26), 8.5 + low_pulse * 1.2 + flash * 1.5, hcol.lerp(flash_col, flash * 0.85))
-	u._text(Vector2(266, 25), "器官 %d/%d" % [hp, max_hp], 13, c.text.lerp(Color(1.0, 0.62, 0.62), flash * 0.9))
-	var hp_bar := Rect2(266, 32, 96, 9)
-	UI.draw_bar(u, hp_bar, ratio, hcol.lerp(Color(1.0, 0.30, 0.35), flash * 0.85), {"radius": 5, "alpha": u._cur_alpha})
+		var area := Rect2(hx - 5.0, 12.0, 74.0, 32.0)
+		u.draw_style_box(u._make_sb(Color(flash_col.r, flash_col.g, flash_col.b, 0.18 * flash), Color(flash_col.r, flash_col.g, flash_col.b, 0.85 * flash), 10, 1, Color(0, 0, 0, 0), 0), area)
+	_draw_heart(Vector2(hx + 7.0, 27.5), 7.2 + low_pulse * 1.1 + flash * 1.4, hcol.lerp(flash_col, flash * 0.85))
+	u._text_bold(Vector2(hx + 20.0, 30.0), "%d/%d" % [hp, max_hp], 13, c.text.lerp(Color(1.0, 0.62, 0.62), flash * 0.9), 1)
+	var hp_bar := Rect2(hx + 20.0, 35.5, 44.0, 4.0)
+	UI.draw_bar(u, hp_bar, ratio, hcol.lerp(Color(1.0, 0.30, 0.35), flash * 0.85), {"radius": 2, "alpha": u._cur_alpha})
 
 
-## v6：顶栏 36×36 图标按钮悬停 Tooltip（按钮正下方，右边缘钳制 <= 1144）
+## v6/v22：顶栏 36×36 图标按钮悬停 Tooltip（按钮正下方，右边缘钳制 <= 1144）
 func _draw_top_tooltip() -> void:
 	var txt: String = top_icon_tooltip_text(u._hover_id)
 	if txt == "":
@@ -579,6 +570,9 @@ func _draw_top_tooltip() -> void:
 		"pause":
 			accent = UI.C.cyan
 			btn = u.pause_rect()
+		"damage_drawer_toggle":
+			accent = UI.C.cyan
+			btn = u.damage_drawer_toggle_rect()
 		"mute":
 			accent = UI.C.red
 			btn = u.mute_rect()
@@ -710,7 +704,7 @@ func _draw_gradient_pill_border(rect: Rect2, radius: float, col_top: Color, col_
 	u.draw_mesh(_grad_pill_mesh, null)
 
 
-## v6：实时连击胶囊（琥珀金/青渐变边框 + 连击数 + 阶梯倍率）
+## v22：实时连击轻量悬浮胶囊（紧随左上状态胶囊右侧，仅 >=3 连击时出现，0 遮挡战场）
 func _draw_combo_badge() -> void:
 	var rect: Rect2 = u.combo_badge_rect()
 	var a: float = u._combo_alpha * u._cur_alpha
@@ -719,21 +713,21 @@ func _draw_combo_badge() -> void:
 	var gold_col: Color = Color(1.0, 0.78, 0.34, 1.0)
 	var cyan_col: Color = Color(0.31, 0.89, 0.92, 1.0)
 	var pulse: float = 0.5 + 0.5 * sin(u._time * 5.0)
-	# 外发光 + 深色玻璃底
-	u.draw_style_box(u._make_sb(Color(0, 0, 0, 0), Color(0, 0, 0, 0), 14, 0, Color(gold_col.r, gold_col.g, gold_col.b, (0.18 + 0.12 * pulse) * a), 12, Vector2(0, 1)), rect)
-	u.draw_style_box(u._make_sb(Color(0.062, 0.055, 0.115, 0.92 * a), Color(0, 0, 0, 0), 14, 0, Color(0, 0, 0, 0.30 * a), 4, Vector2(0, 2)), rect)
-	_draw_gradient_pill_border(rect, 14.0, gold_col, cyan_col, 1.8, 0.95 * a)
-	# 左侧火苗小圆点（连击越高越亮）
-	var dot_c: Vector2 = Vector2(rect.position.x + 16.0, rect.position.y + rect.size.y * 0.5)
-	u.draw_circle(dot_c, 5.6, Color(gold_col.r, gold_col.g, gold_col.b, (0.22 + 0.16 * pulse) * a))
-	u.draw_circle(dot_c, 3.0, Color(1.0, 0.86, 0.48, a))
-	# 文案
-	var txt: String = combo_badge_text()
-	if txt == "":
+	var rad: float = rect.size.y * 0.5
+	u.draw_style_box(u._make_sb(Color(0, 0, 0, 0), Color(0, 0, 0, 0), int(rad), 0, Color(gold_col.r, gold_col.g, gold_col.b, (0.16 + 0.12 * pulse) * a), 9, Vector2(0, 1)), rect)
+	u.draw_style_box(u._make_sb(Color(0.065, 0.052, 0.118, 0.88 * a), Color(0, 0, 0, 0), int(rad), 0), rect)
+	_draw_gradient_pill_border(rect, rad, gold_col, cyan_col, 1.5, 0.95 * a)
+	var cy: float = rect.position.y + rect.size.y * 0.5
+	var dot_c := Vector2(rect.position.x + 12.0, cy)
+	u.draw_circle(dot_c, 4.6, Color(gold_col.r, gold_col.g, gold_col.b, (0.24 + 0.18 * pulse) * a))
+	u.draw_circle(dot_c, 2.5, Color(1.0, 0.88, 0.50, a))
+	var c_val: int = u._combo_display
+	if c_val < 3:
 		return
-	var tx_cx: float = rect.position.x + 24.0 + (rect.size.x - 30.0) * 0.5
-	var tcol: Color = Color(1.0, 0.94, 0.80, a)
-	u._draw_text_fit_center(tx_cx, rect.position.y + rect.size.y * 0.5 + 4.0, txt, 13, tcol, rect.size.x - 40.0, true)
+	var tier: String = Data.combo_tier_label(c_val)
+	var disp: String = "%d连 · %s" % [c_val, tier] if tier != "" else "%d 连击" % c_val
+	var tx_cx: float = rect.position.x + 19.0 + (rect.size.x - 24.0) * 0.5
+	u._draw_text_fit_center(tx_cx, cy + 3.8, disp, 11, Color(1.0, 0.95, 0.82, a), rect.size.x - 26.0, true)
 
 
 func _draw_map_badge(pal: Dictionary) -> void:
@@ -775,71 +769,66 @@ func _draw_call_button() -> void:
 	var hovered: bool = u._hover_id == "call_wave"
 	var pulse: float = 0.5 + 0.5 * sin(u._time * 2.4)
 	var state: String = u._btn_state("call_wave", hovered)
-	var vr: Rect2 = u._glass_button(rect, state, "primary", 13, pulse)
+	var vr: Rect2 = u._glass_button(rect, state, "primary", 19, pulse)
 	var sc: Dictionary = UI.state_colors(state, "primary")
-	u.draw_line(Vector2(vr.position.x + 18, vr.position.y + 3.5), Vector2(vr.position.x + vr.size.x - 18, vr.position.y + 3.5), Color(1, 1, 1, 0.18), 1.5, true)
+	u.draw_line(Vector2(vr.position.x + 18, vr.position.y + 2.5), Vector2(vr.position.x + vr.size.x - 18, vr.position.y + 2.5), Color(1, 1, 1, 0.18), 1.2, true)
 	var cx: float = vr.position.x + vr.size.x * 0.5
 	var next_n: int = int(u.game.wave) + 1
-	# 小播放/召唤图标 + 文案
 	var label: String = "召唤第 %d 波" % next_n
-	var lf: Array = u._fit_text(label, 16, vr.size.x - 44.0)
+	var lf: Array = u._fit_text(label, 14, vr.size.x - 36.0)
 	var ltxt: String = str(lf[0])
 	var lfs: int = int(lf[1])
 	var lw: float = u._text_w(ltxt, lfs)
-	UI.draw_icon(u, "play", Vector2(cx - lw * 0.5 - 9.0, vr.position.y + 16.0), 11.0, Color(sc["text"].r, sc["text"].g, sc["text"].b, u._cur_alpha))
-	u._text_center(cx + 4.0, vr.position.y + 22.0, ltxt, lfs, sc["text"], true)
+	UI.draw_icon(u, "play", Vector2(cx - lw * 0.5 - 8.0, vr.position.y + 14.0), 10.0, Color(sc["text"].r, sc["text"].g, sc["text"].b, u._cur_alpha))
+	u._text_center(cx + 4.0, vr.position.y + 19.0, ltxt, lfs, sc["text"], true)
 	var timer: float = float(u.game.ready_timer)
 	var reward: int = u._menu_view._early_call_reward()
 	var wmode: String = str(u._menu_view._game_get("wave_auto_mode", "auto"))
 	var brake: String = str(u._menu_view._game_get("auto_wave_brake", ""))
 	if wmode == "manual":
-		var mt: String = "手动开波 · 空格  +%d 金" % reward if reward > 0 else "手动开波 · 按空格出波"
-		u._draw_text_fit_center(cx, vr.position.y + 36.5, mt, 10, Color(0.84, 1.0, 0.91, 0.96), vr.size.x - 16.0)
+		var mt: String = "手动 · 空格 +%d金" % reward if reward > 0 else "手动 · 空格出波"
+		u._draw_text_fit_center(cx, vr.position.y + 32.0, mt, 9, Color(0.84, 1.0, 0.91, 0.95), vr.size.x - 16.0)
 	elif wmode == "fast" and brake != "":
-		var bt: String = "首领波已停 · 按空格出波" if brake == "boss" else "低血量已停 · 按空格出波"
-		u._draw_text_fit_center(cx, vr.position.y + 36.5, bt, 10, c.gold, vr.size.x - 16.0)
+		var bt: String = "首领波已停 · 空格" if brake == "boss" else "低血量已停 · 空格"
+		u._draw_text_fit_center(cx, vr.position.y + 32.0, bt, 9, c.gold, vr.size.x - 16.0)
 	elif reward > 0:
-		var t1: String = ("极速 %.1fs · " % timer) if wmode == "fast" else ("%.1fs 后自动 · " % timer)
-		var t2: String = "奖励 +%d 金" % reward
-		var w1: float = u._text_w(t1, 10)
-		var w2: float = u._text_w(t2, 10)
-		if w1 + w2 <= vr.size.x - 20.0:
-			var x0: float = cx - (w1 + w2) * 0.5
-			u._text(Vector2(x0, vr.position.y + 36.5), t1, 10, Color(0.84, 1.0, 0.91, 0.95))
-			u._text_bold(Vector2(x0 + w1, vr.position.y + 36.5), t2, 10, c.gold, 1)
-		else:
-			u._draw_text_fit_center(cx, vr.position.y + 36.5, t1 + t2, 9, Color(0.84, 1.0, 0.91, 0.95), vr.size.x - 20.0)
+		var t1: String = ("极速 %.1fs · " % timer) if wmode == "fast" else ("%.1fs · " % timer)
+		var t2: String = "+%d 金" % reward
+		var w1: float = u._text_w(t1, 9)
+		var w2: float = u._text_w(t2, 9)
+		var x0: float = cx - (w1 + w2) * 0.5
+		u._text(Vector2(x0, vr.position.y + 32.0), t1, 9, Color(0.84, 1.0, 0.91, 0.95))
+		u._text_bold(Vector2(x0 + w1, vr.position.y + 32.0), t2, 9, c.gold, 1)
 	else:
-		u._draw_text_fit_center(cx, vr.position.y + 36.5, "即将开始…", 10, Color(0.84, 1.0, 0.91, 0.95), vr.size.x - 20.0)
+		u._draw_text_fit_center(cx, vr.position.y + 32.0, "即将开始…", 9, Color(0.84, 1.0, 0.91, 0.95), vr.size.x - 16.0)
 
 
 func _draw_fighting_capsule() -> void:
 	var c: Dictionary = UI.C
-	var rect := Rect2(772, 12, 184, 32)
+	var rect: Rect2 = u.call_wave_rect()
 	var pulse: float = 0.5 + 0.5 * sin(u._time * 4.0)
 	var minfo_pre: Dictionary = u._overlay_view._current_mutation_info()
 	var has_m: bool = u._overlay_view.current_mutation_short_text() != ""
 	var mcol: Color = minfo_pre.get("color", c.cyan) if not minfo_pre.is_empty() else c.cyan
-	u._chip(rect, mcol if has_m else c.cyan, has_m, false, true, 16)
+	u._chip(rect, mcol if has_m else c.cyan, has_m, false, true, 19)
 	var remain: int = 0
 	if u.game.has_method("enemy_count_remaining"):
 		remain = int(u.game.enemy_count_remaining())
-	var txt: String = "作战中… · 剩余 %d" % remain
+	var txt: String = "作战中 · 剩 %d" % remain
 	var cx: float = rect.position.x + rect.size.x * 0.5
 	var mtext: String = u._overlay_view.current_mutation_short_text()
 	if mtext == "":
 		var w: float = u._text_w(txt, 13)
 		var tx: float = cx - (w + 14.0) * 0.5 + 14.0
 		var cy: float = rect.position.y + rect.size.y * 0.5
-		u.draw_circle(Vector2(tx - 11.0, cy), 4.0, UI.a(c.cyan, 0.35 + 0.65 * pulse))
+		u.draw_circle(Vector2(tx - 10.0, cy), 3.8, UI.a(c.cyan, 0.35 + 0.65 * pulse))
 		u._text_left_mid(tx, cy, txt, 13, c.text)
 		return
-	# 战斗中带当前变异：胶囊两行显示，避免玩家忘记本波变异株
 	var w2: float = u._text_w(txt, 11)
 	var tx2: float = cx - (w2 + 12.0) * 0.5 + 12.0
-	u.draw_circle(Vector2(tx2 - 9.0, rect.position.y + 10.5), 3.0, UI.a(c.cyan, 0.35 + 0.65 * pulse))
-	u._text_left_mid(tx2, rect.position.y + 10.5, txt, 11, c.text)
-	u._draw_text_fit_center(cx, rect.position.y + 25.5, mtext, 10, mcol.lerp(Color(1, 1, 1, 1), 0.35), rect.size.x - 14.0, true)
+	u.draw_circle(Vector2(tx2 - 8.5, rect.position.y + 13.0), 3.0, UI.a(c.cyan, 0.35 + 0.65 * pulse))
+	u._text_left_mid(tx2, rect.position.y + 13.0, txt, 11, c.text)
+	u._draw_text_fit_center(cx, rect.position.y + 29.5, mtext, 9, mcol.lerp(Color(1, 1, 1, 1), 0.35), rect.size.x - 16.0, true)
 
 
 ## 兼容旧调用名：统一走玻璃按钮样式
@@ -850,17 +839,16 @@ func _draw_small_button(rect: Rect2, label: String, hovered: bool, active: bool,
 	u._text_center_mid(vr.position.x + vr.size.x * 0.5, vr.position.y + vr.size.y * 0.5, label, font_size, tc, true)
 
 
-# ── 底部建造栏（v20：活体细胞标本载物台 —— 深玻渐变底座 + 向上投射柔影 + 专属荧光标本卡）──
+# ── 底部悬浮 Dock（v22：去掉全宽黑条，改为居中轻量光学悬浮坞：2 技能方钮 | 6 紧凑塔卡）──
 
 func _draw_build_bar() -> void:
 	var c: Dictionary = UI.C
-	var top: float = Data.FIELD_BOTTOM
-	# 向上投射的柔和环境阴影，让底部标本台有立体托起感
-	UI.draw_vgrad_rect(u, Rect2(0, top - 12.0, Data.VIEW_SIZE.x, 12.0), Color(0.0, 0.008, 0.025, 0.0), Color(0.0, 0.008, 0.025, 0.44))
-	UI.draw_vgrad_rect(u, Rect2(0, top, Data.VIEW_SIZE.x, Data.BUILD_BAR_HEIGHT), Color(0.034, 0.060, 0.140, 0.96), Color(0.014, 0.026, 0.068, 0.98))
-	UI.draw_vgrad_rect(u, Rect2(0, top, Data.VIEW_SIZE.x, 16.0), Color(0.68, 0.92, 1.0, 0.045), Color(0.68, 0.92, 1.0, 0.0))
-	u.draw_rect(Rect2(0, top, Data.VIEW_SIZE.x, 1.0), UI.a(c.cyan, 0.56))
-	u.draw_rect(Rect2(0, top + 1.0, Data.VIEW_SIZE.x, 1.0), Color(1, 1, 1, 0.10))
+	var dr: Rect2 = u.dock_rect()
+	u.draw_style_box(u._make_sb(Color(0.020, 0.038, 0.098, 0.86 * u._cur_alpha), UI.a(c.cyan, 0.36), 16, 1, Color(0.0, 0.008, 0.028, 0.48 * u._cur_alpha), 14, Vector2(0, 4)), dr)
+	UI.draw_vgrad_rect(u, Rect2(dr.position.x + 12.0, dr.position.y + 1.5, dr.size.x - 24.0, 16.0), Color(0.74, 0.94, 1.0, 0.055), Color(0.74, 0.94, 1.0, 0.0))
+	u.draw_line(Vector2(dr.position.x + 18.0, dr.position.y + 1.2), Vector2(dr.end.x - 18.0, dr.position.y + 1.2), Color(1, 1, 1, 0.14), 1.0, true)
+	# 技能方钮与 6 张塔卡之间的细分隔线
+	u.draw_line(Vector2(386.5, dr.position.y + 12.0), Vector2(386.5, dr.end.y - 12.0), UI.a(c.cyan, 0.24), 1.0)
 	for i in range(Data.TOWER_ORDER.size()):
 		_draw_card(i)
 
@@ -881,7 +869,6 @@ func _draw_card(index: int) -> void:
 	var cost: int = int(def.cost)
 	var afford: bool = int(u.game.gold) >= cost
 
-	# hover / 选中轻微上浮（仅视觉矩形，点击命中仍用 card_rect）
 	var lift: float = 0.0
 	if is_sel:
 		lift = Theme_style_lift("selected")
@@ -893,54 +880,48 @@ func _draw_card(index: int) -> void:
 		state = "selected"
 	var pulse: float = round((0.5 + 0.5 * sin(u._time * 3.6)) * 16.0) / 16.0
 	if state == "disabled":
-		UI.draw_panel(u, vr, {"radius": 12, "level": 1, "accent": UI.a(col, 0.40), "alpha": 0.68 * u._cur_alpha, "shadow": false, "corners": false})
+		UI.draw_panel(u, vr, {"radius": 10, "level": 1, "accent": UI.a(col, 0.36), "alpha": 0.64 * u._cur_alpha, "shadow": false, "corners": false})
 	elif state == "selected":
-		u.draw_style_box(u._make_sb(Color(0, 0, 0, 0), Color(0, 0, 0, 0), 12, 0, u._a(col, 0.24 + 0.12 * pulse), 14), vr)
-		UI.draw_panel(u, vr, {"radius": 12, "level": 2, "accent": col, "alpha": u._cur_alpha, "corners": false})
+		u.draw_style_box(u._make_sb(Color(0, 0, 0, 0), Color(0, 0, 0, 0), 10, 0, u._a(col, 0.24 + 0.12 * pulse), 10), vr)
+		UI.draw_panel(u, vr, {"radius": 10, "level": 2, "accent": col, "alpha": u._cur_alpha, "corners": false})
 	elif state == "pressed":
-		UI.draw_panel(u, vr, {"radius": 12, "level": 0, "accent": col, "alpha": 0.88 * u._cur_alpha, "glow": false, "corners": false})
+		UI.draw_panel(u, vr, {"radius": 10, "level": 0, "accent": col, "alpha": 0.88 * u._cur_alpha, "glow": false, "corners": false})
 	elif state == "hover":
-		UI.draw_panel(u, vr, {"radius": 12, "level": 0, "accent": col, "alpha": u._cur_alpha, "corners": false})
+		UI.draw_panel(u, vr, {"radius": 10, "level": 0, "accent": col, "alpha": u._cur_alpha, "corners": false})
 	else:
-		UI.draw_panel(u, vr, {"radius": 12, "level": 0, "accent": UI.a(col, 0.50), "alpha": 0.94 * u._cur_alpha, "glow": false, "corners": false})
+		UI.draw_panel(u, vr, {"radius": 10, "level": 0, "accent": UI.a(col, 0.45), "alpha": 0.90 * u._cur_alpha, "glow": false, "corners": false})
 
-	# 每张细胞卡专属荧光微晕（顶部柔和晕染，告别千篇一律死蓝）
 	if afford:
-		var wash_a: float = (0.18 if is_sel else (0.12 if is_hover else 0.065)) * u._cur_alpha
-		UI.draw_vgrad_rect(u, Rect2(vr.position.x + 5.0, vr.position.y + 2.0, vr.size.x - 10.0, vr.size.y * 0.55), Color(col.r, col.g, col.b, wash_a), Color(col.r, col.g, col.b, 0.0))
+		var wash_a: float = (0.18 if is_sel else (0.12 if is_hover else 0.06)) * u._cur_alpha
+		UI.draw_vgrad_rect(u, Rect2(vr.position.x + 4.0, vr.position.y + 2.0, vr.size.x - 8.0, vr.size.y * 0.55), Color(col.r, col.g, col.b, wash_a), Color(col.r, col.g, col.b, 0.0))
 
-	# 选中态顶部发光能量条（精致替代左侧硬竖条）
 	if is_sel:
-		var bar_w: float = vr.size.x - 42.0
-		var bar_r := Rect2(vr.position.x + (vr.size.x - bar_w) * 0.5, vr.position.y + 1.5, bar_w, 3.0)
-		u.draw_style_box(u._make_sb(u._a(col.lightened(0.28), 0.96), Color(0, 0, 0, 0), 2, 0, u._a(col, 0.55), 6, Vector2.ZERO), bar_r)
+		var bar_w: float = vr.size.x - 24.0
+		var bar_r := Rect2(vr.position.x + (vr.size.x - bar_w) * 0.5, vr.position.y + 1.5, bar_w, 2.5)
+		u.draw_style_box(u._make_sb(u._a(col.lightened(0.28), 0.96), Color(0, 0, 0, 0), 2, 0, u._a(col, 0.55), 5, Vector2.ZERO), bar_r)
 
-	var dim: float = 1.0 if afford else 0.55
-	u._panel_view._draw_tower_avatar(Vector2(vr.position.x + 31, vr.position.y + 39), 16.0, key, dim, col)
+	var cx: float = vr.position.x + vr.size.x * 0.5
+	var dim: float = 1.0 if afford else 0.52
+	# 中央大细胞头像（无冗余文字说明，视觉直观清爽）
+	u._panel_view._draw_tower_avatar(Vector2(cx, vr.position.y + 25.0), 13.0, key, dim, col)
 	if not afford:
-		u.draw_style_box(u._make_sb(Color(0.015, 0.025, 0.065, 0.30), Color(0, 0, 0, 0), 12, 0), vr)
+		u.draw_style_box(u._make_sb(Color(0.015, 0.025, 0.065, 0.28), Color(0, 0, 0, 0), 10, 0), vr)
 
-	# 热键徽章 1..6（左上微暗圆角小键帽）
-	var badge := Rect2(vr.position.x + 5, vr.position.y + 5, 16, 16)
-	u.draw_style_box(u._make_sb(Color(0.015, 0.030, 0.080, 0.92), u._a(col, 0.65 if afford else 0.30), 5, 1), badge)
-	u._text_center_mid(badge.position.x + 8.0, badge.position.y + 8.0, str(index + 1), 9, Color(0.95, 0.99, 1.0, 0.95 if afford else 0.48), true)
+	# 左上小键帽 1..6
+	var badge := Rect2(vr.position.x + 3.5, vr.position.y + 3.5, 13.0, 13.0)
+	u.draw_style_box(u._make_sb(Color(0.015, 0.030, 0.080, 0.90), u._a(col, 0.58 if afford else 0.28), 4, 1), badge)
+	u._text_center_mid(badge.position.x + 6.5, badge.position.y + 6.5, str(index + 1), 8, Color(0.95, 0.99, 1.0, 0.94 if afford else 0.45), true)
 
-	var tx: float = vr.position.x + 55.0
-	var name_col: Color = Color(c.text.r, c.text.g, c.text.b, 0.98 if afford else 0.50)
-	# 金币精致小胶囊（右上角，清晰易扫读）
-	var cost_txt: String = "%d 金" % cost
-	var cost_w: float = u._text_w(cost_txt, 10) + 12.0
-	var cost_pill := Rect2(vr.end.x - cost_w - 7.0, vr.position.y + 12.0, cost_w, 18.0)
-	var pill_acc: Color = c.gold if afford else Color(1.0, 0.36, 0.40)
-	u.draw_style_box(u._make_sb(Color(pill_acc.r * 0.22 + 0.02, pill_acc.g * 0.20 + 0.02, pill_acc.b * 0.14 + 0.04, 0.84 if afford else 0.62), Color(pill_acc.r, pill_acc.g, pill_acc.b, 0.58 if afford else 0.45), 6, 1), cost_pill)
-	u._text_center_mid(cost_pill.position.x + cost_w * 0.5, cost_pill.position.y + 9.0, cost_txt, 10, c.gold if afford else Color(1.0, 0.48, 0.50, 0.92), true)
+	# 右上紧凑价格（直接金/红数字，省去笨重胶囊底）
+	var cost_col: Color = c.gold if afford else Color(1.0, 0.44, 0.48, 0.92)
+	u._text_right(vr.end.x - 4.0, vr.position.y + 12.5, "%d金" % cost, 9, cost_col, true)
 
-	var name_max: float = cost_pill.position.x - 4.0 - tx
-	u._draw_text_fit(Vector2(tx, vr.position.y + 26.0), str(def.name), 13, name_col, maxf(36.0, name_max), true)
-	u._draw_text_fit(Vector2(tx, vr.position.y + 49.0), str(def.desc), 10, UI.a(c.text_sub, 0.95 if afford else 0.50), vr.end.x - tx - 8.0)
-	# v6：缺金抖动红边高光
+	# 底部居中短塔名（悬停弹出完整属性卡）
+	var name_col: Color = Color(c.text.r, c.text.g, c.text.b, 0.96 if afford else 0.48)
+	u._draw_text_fit_center(cx, vr.position.y + 49.5, str(def.name), 10, name_col, vr.size.x - 8.0, true)
+
 	if _is_shaking(card_id):
-		_draw_shake_highlight(vr, 12)
+		_draw_shake_highlight(vr, 10)
 
 
 ## v6：缺金抖动的水平偏移量（正弦衰减；t 从 SHAKE_DUR 递减到 0）
@@ -1001,7 +982,7 @@ func _draw_build_tooltip(index: int) -> void:
 	var tw: float = 230.0
 	var th: float = 96.0
 	var tx: float = clampf(card.position.x + card.size.x * 0.5 - tw * 0.5, 8.0, Data.VIEW_SIZE.x - tw - 8.0)
-	var ty: float = Data.FIELD_BOTTOM - 104.0
+	var ty: float = u.dock_rect().position.y - 104.0
 	var rect := Rect2(tx, ty, tw, th)
 	var cxc: float = card.position.x + card.size.x * 0.5
 	if cxc > tx + 16.0 and cxc < tx + tw - 16.0:
@@ -1074,23 +1055,20 @@ func _draw_skill_bar() -> void:
 
 func _draw_skill_icon(center: Vector2, key: String, col: Color, acc: Color, alpha: float) -> void:
 	if key == "cryo_pulse":
-		# 冰晶六芒星：三条过心轴 + 端点小分叉
 		for k in range(3):
 			var ang: float = float(k) * PI / 3.0
-			var dir := Vector2(cos(ang), sin(ang)) * 6.0
-			u.draw_line(center - dir, center + dir, Color(acc.r, acc.g, acc.b, 0.95 * alpha), 1.6, true)
+			var dir := Vector2(cos(ang), sin(ang)) * 6.5
+			u.draw_line(center - dir, center + dir, Color(acc.r, acc.g, acc.b, 0.96 * alpha), 1.6, true)
 			for sgn in [-1.0, 1.0]:
 				var tip: Vector2 = center + dir * float(sgn)
-				var bdir := Vector2(cos(ang + 2.35 * float(sgn)), sin(ang + 2.35 * float(sgn))) * 2.3
-				u.draw_line(tip, tip + bdir, Color(acc.r, acc.g, acc.b, 0.85 * alpha), 1.1, true)
-		u.draw_circle(center, 1.8, Color(1.0, 1.0, 1.0, 0.85 * alpha))
+				var bdir := Vector2(cos(ang + 2.35 * float(sgn)), sin(ang + 2.35 * float(sgn))) * 2.5
+				u.draw_line(tip, tip + bdir, Color(acc.r, acc.g, acc.b, 0.88 * alpha), 1.1, true)
+		u.draw_circle(center, 1.8, Color(1.0, 1.0, 1.0, 0.88 * alpha))
 	else:
-		# 免疫过载：闪电加速标
 		u.draw_colored_polygon(PackedVector2Array([
-			center + Vector2(1.6, -6.2), center + Vector2(-3.6, 0.6), center + Vector2(-0.3, 0.6),
-			center + Vector2(-1.8, 6.2), center + Vector2(3.8, -0.8), center + Vector2(0.4, -0.8),
-		]), Color(acc.r, acc.g, acc.b, 0.95 * alpha))
-
+			center + Vector2(1.8, -6.8), center + Vector2(-4.0, 0.6), center + Vector2(-0.3, 0.6),
+			center + Vector2(-2.0, 6.8), center + Vector2(4.2, -0.8), center + Vector2(0.4, -0.8),
+		]), Color(acc.r, acc.g, acc.b, 0.96 * alpha))
 
 
 func _draw_skill_slot(index: int, key: String) -> void:
@@ -1110,76 +1088,62 @@ func _draw_skill_slot(index: int, key: String) -> void:
 	var dur_max: float = maxf(0.1, float(st.get("duration_max", def.get("duration", 1.0))))
 	var can: bool = bool(st.get("can_cast", false)) and not paused_now
 
-	# 抖动偏移（缺冷却/未就绪点击失败反馈）
 	var sh: float = _shake_offset(btn_id)
 	var vr := Rect2(rect.position.x + sh, rect.position.y, rect.size.x, rect.size.y)
 	if state == "pressed":
 		vr.position.y += UI.PRESS_SINK
 	elif hovered:
-		vr.position.y -= 1.0
+		vr.position.y -= 1.5
 
-	# ── 四态底框 ──
-	var main_col: Color = Color(0.95, 0.99, 1.0, 0.98)
-	var sub_col: Color = Color(0.80, 0.90, 1.0, 0.92)
-	var hot_col: Color = Color(acc.r, acc.g, acc.b, 0.95)
+	# v22：54×56 极简技能方钮（大图标 + 角落 Q/E + 底部简短标签/倒计时，去掉冗余说明字）
+	var short_name: String = "脉冲" if key == "cryo_pulse" else "过载"
+	var sub_txt: String = short_name
+	var sub_col: Color = Color(0.84, 0.92, 1.0, 0.92)
+	var hot_col: Color = Color(acc.r, acc.g, acc.b, 0.94)
 	var icon_alpha: float = 1.0
-	var sub_txt: String = ""
 	if active:
-		# 1) 激活持续中：主题色呼吸边框 + 底部发光剩余时间条
 		var pulse: float = 0.5 + 0.5 * sin(u._time * 6.0)
-		u.draw_style_box(u._make_sb(Color(col.r * 0.28 + 0.03, col.g * 0.28 + 0.04, col.b * 0.28 + 0.08, 0.92), Color(acc.r, acc.g, acc.b, 0.72 + 0.28 * pulse), 10, 2, Color(col.r, col.g, col.b, 0.26 + 0.18 * pulse), 10, Vector2(0, 1)), vr)
+		u.draw_style_box(u._make_sb(Color(col.r * 0.28 + 0.03, col.g * 0.28 + 0.04, col.b * 0.28 + 0.08, 0.92), Color(acc.r, acc.g, acc.b, 0.75 + 0.25 * pulse), 10, 2, Color(col.r, col.g, col.b, 0.24 + 0.16 * pulse), 8, Vector2(0, 1)), vr)
 		var rr: float = clampf(dur_left / dur_max, 0.0, 1.0)
-		var track := Rect2(vr.position.x + 8.0, vr.end.y - 7.0, vr.size.x - 16.0, 4.0)
+		var track := Rect2(vr.position.x + 6.0, vr.end.y - 4.5, vr.size.x - 12.0, 2.5)
 		u.draw_style_box(u._make_sb(Color(0.03, 0.05, 0.12, 0.86), Color(0, 0, 0, 0), 2, 0), track)
-		u.draw_style_box(u._make_sb(Color(acc.r, acc.g, acc.b, 0.95), Color(0, 0, 0, 0), 2, 0, Color(col.r, col.g, col.b, 0.45), 5, Vector2.ZERO), Rect2(track.position.x, track.position.y, maxf(3.0, track.size.x * rr), track.size.y))
-		sub_txt = "激活 %.1fs" % maxf(0.0, dur_left)
+		u.draw_style_box(u._make_sb(Color(acc.r, acc.g, acc.b, 0.95), Color(0, 0, 0, 0), 2, 0), Rect2(track.position.x, track.position.y, maxf(3.0, track.size.x * rr), track.size.y))
+		sub_txt = "%.1fs" % maxf(0.0, dur_left)
 		sub_col = Color(acc.r, acc.g, acc.b, 0.98)
 	elif cd > 0.0:
-		# 3) 冷却中：暗蓝压暗底 + 底部冷却恢复进度条 + 清晰倒计时
-		u.draw_style_box(u._make_sb(Color(0.045, 0.062, 0.115, 0.88), Color(col.r * 0.55, col.g * 0.55, col.b * 0.55, 0.45), 10, 1), vr)
+		u.draw_style_box(u._make_sb(Color(0.038, 0.054, 0.105, 0.86), Color(col.r * 0.48, col.g * 0.48, col.b * 0.48, 0.42), 10, 1), vr)
 		var rr2: float = clampf(cd / cd_max, 0.0, 1.0)
-		var track2 := Rect2(vr.position.x + 8.0, vr.end.y - 7.0, vr.size.x - 16.0, 4.0)
+		var track2 := Rect2(vr.position.x + 6.0, vr.end.y - 4.5, vr.size.x - 12.0, 2.5)
 		u.draw_style_box(u._make_sb(Color(0.03, 0.05, 0.12, 0.86), Color(0, 0, 0, 0), 2, 0), track2)
 		var recovered: float = 1.0 - rr2
 		if recovered > 0.001:
-			u.draw_style_box(u._make_sb(Color(col.r * 0.75, col.g * 0.75, col.b * 0.75, 0.85), Color(0, 0, 0, 0), 2, 0), Rect2(track2.position.x, track2.position.y, maxf(2.0, track2.size.x * recovered), track2.size.y))
-		main_col = Color(0.70, 0.77, 0.88, 0.80)
-		sub_col = Color(1.0, 0.86, 0.62, 0.96)
-		hot_col = Color(acc.r, acc.g, acc.b, 0.55)
-		icon_alpha = 0.45
+			u.draw_style_box(u._make_sb(Color(col.r * 0.78, col.g * 0.78, col.b * 0.78, 0.85), Color(0, 0, 0, 0), 2, 0), Rect2(track2.position.x, track2.position.y, maxf(2.0, track2.size.x * recovered), track2.size.y))
 		sub_txt = "%ds" % int(ceil(cd))
-	elif can:
-		# 2) 就绪可放：深邃光学玻璃底 + 上部冷光反光 + 主题细亮边框 + 内倒角
-		u.draw_style_box(u._make_sb(Color(0.028, 0.048, 0.118, 0.92), Color(col.r, col.g, col.b, 0.88 if hovered else 0.62), 10, 1, Color(col.r, col.g, col.b, 0.28 if hovered else 0.10), 10 if hovered else 5, Vector2(0, 2)), vr)
-		UI.draw_vgrad_rect(u, Rect2(vr.position.x + 4.0, vr.position.y + 1.5, vr.size.x - 8.0, vr.size.y * 0.48), Color(col.r, col.g, col.b, 0.12 if hovered else 0.07), Color(col.r, col.g, col.b, 0.0))
-		u.draw_style_box(u._make_sb(Color(0, 0, 0, 0), Color(1, 1, 1, 0.09), 9, 1), vr.grow(-1.0))
-		u.draw_line(Vector2(vr.position.x + 9.0, vr.position.y + 1.3), Vector2(vr.end.x - 9.0, vr.position.y + 1.3), Color(1, 1, 1, 0.22), 1.0, true)
-		sub_col = Color(acc.r, acc.g, acc.b, 0.96)
-		sub_txt = "就绪"
-	else:
-		# 4) 待战/暂不可用：柔和低对比半透态
-		u.draw_style_box(u._make_sb(Color(0.045, 0.062, 0.115, 0.60), Color(col.r * 0.65, col.g * 0.65, col.b * 0.65, 0.30), 10, 1), vr)
-		main_col = Color(0.78, 0.85, 0.95, 0.62)
-		sub_col = Color(0.66, 0.74, 0.86, 0.72)
-		hot_col = Color(acc.r, acc.g, acc.b, 0.45)
+		sub_col = Color(1.0, 0.86, 0.58, 0.98)
+		hot_col = Color(acc.r, acc.g, acc.b, 0.50)
 		icon_alpha = 0.40
-		sub_txt = "暂停中" if paused_now else "战斗中可用"
+	elif can:
+		u.draw_style_box(u._make_sb(Color(0.028, 0.050, 0.122, 0.92), Color(col.r, col.g, col.b, 0.88 if hovered else 0.62), 10, 1, Color(col.r, col.g, col.b, 0.24 if hovered else 0.10), 8 if hovered else 4, Vector2(0, 2)), vr)
+		UI.draw_vgrad_rect(u, Rect2(vr.position.x + 4.0, vr.position.y + 1.5, vr.size.x - 8.0, vr.size.y * 0.48), Color(col.r, col.g, col.b, 0.14 if hovered else 0.08), Color(col.r, col.g, col.b, 0.0))
+		sub_col = Color(acc.r, acc.g, acc.b, 0.98)
+	else:
+		u.draw_style_box(u._make_sb(Color(0.042, 0.060, 0.112, 0.64), Color(col.r * 0.58, col.g * 0.58, col.b * 0.58, 0.30), 10, 1), vr)
+		sub_col = Color(0.68, 0.76, 0.88, 0.68)
+		hot_col = Color(acc.r, acc.g, acc.b, 0.45)
+		icon_alpha = 0.44
 
-	# 图标圆底 + 矢量图标
-	var ic := Vector2(vr.position.x + 19.0, vr.position.y + 21.0)
-	u.draw_circle(ic, 11.5, Color(col.r * 0.28 + 0.03, col.g * 0.28 + 0.03, col.b * 0.28 + 0.07, 0.80 * icon_alpha))
-	u.draw_arc(ic, 11.0, 0.0, TAU, 24, Color(col.r, col.g, col.b, 0.68 * icon_alpha), 1.3, true)
+	var cx: float = vr.position.x + vr.size.x * 0.5
+	var ic := Vector2(cx, vr.position.y + 23.0)
+	u.draw_circle(ic, 11.5, Color(col.r * 0.28 + 0.03, col.g * 0.28 + 0.03, col.b * 0.28 + 0.07, 0.82 * icon_alpha))
+	u.draw_arc(ic, 11.0, 0.0, TAU, 24, Color(col.r, col.g, col.b, 0.72 * icon_alpha), 1.3, true)
 	_draw_skill_icon(ic, key, col, acc, icon_alpha)
 
-	# 文案：技能名 + 副行 + 右上快捷键角标
-	var tx: float = vr.position.x + 35.0
-	var hk: String = "[%s]" % str(def.get("hotkey", "Q" if index == 0 else "E"))
-	var hkw: float = u._text_w(hk, 8)
-	u._draw_text_fit(Vector2(tx, vr.position.y + 17.0), str(def.get("name", key)), 11, main_col, maxf(30.0, vr.end.x - tx - hkw - 8.0), true)
-	u._text_right(vr.end.x - 6.0, vr.position.y + 15.0, hk, 8, hot_col, true)
-	u._draw_text_fit(Vector2(tx, vr.position.y + 32.0), sub_txt, 9, sub_col, maxf(30.0, vr.end.x - tx - 6.0), true)
+	var hk: String = str(def.get("hotkey", "Q" if index == 0 else "E"))
+	var kb := Rect2(vr.position.x + 3.5, vr.position.y + 3.5, 13.0, 13.0)
+	u.draw_style_box(u._make_sb(Color(0.015, 0.030, 0.080, 0.90), Color(col.r, col.g, col.b, 0.52 if can or active else 0.25), 4, 1), kb)
+	u._text_center_mid(kb.position.x + 6.5, kb.position.y + 6.5, hk, 8, hot_col, true)
+	u._draw_text_fit_center(cx, vr.position.y + 47.0, sub_txt, 10 if cd > 0.0 else 9, sub_col, vr.size.x - 8.0, true)
 
-	# 失败抖动红边高光
 	if _is_shaking(btn_id):
 		_draw_shake_highlight(vr, 10)
 
@@ -1194,32 +1158,15 @@ func _draw_skill_tooltip(index: int, key: String) -> void:
 	var fs: int = 10
 	var w: float = minf(u._text_w(txt, fs) + 22.0, 560.0)
 	var h: float = 24.0
-	var x: float = clampf(rect.position.x + rect.size.x * 0.5 - w * 0.5, 8.0, Data.VIEW_SIZE.x - 8.0 - w)
-	var y: float = rect.position.y - 34.0
+	var x: float = clampf(rect.position.x + rect.size.x * 0.5 - w * 0.5, 10.0, Data.VIEW_SIZE.x - 10.0 - w)
+	var y: float = u.dock_rect().position.y - 32.0
 	var tr := Rect2(x, y, w, h)
 	u.draw_style_box(u._make_sb(Color(0.030, 0.052, 0.100, 0.97), Color(col.r, col.g, col.b, 0.82), 8, 1, Color(0, 0, 0, 0.30), 5, Vector2(0, 2)), tr)
 	u._draw_text_fit_center(tr.position.x + w * 0.5, tr.position.y + h * 0.5 + fs * 0.35, txt, fs, Color(0.95, 0.98, 1.0, 0.98), w - 14.0, true)
 
 
-## v19：战场悬停病原体轻量详情卡（显示名称、血盾、变异机制与当前减益，完全不拦截点击）
-## v19：右下局内可折叠实时伤害统计抽屉（不遮建造栏/技能槽/战术暂停胶囊）
-func _draw_damage_drawer() -> void:
-	if u.game == null:
-		return
-	var c: Dictionary = UI.C
-	var tr: Rect2 = u.damage_drawer_toggle_rect()
-	var thov: bool = u._hover_id == "damage_drawer_toggle"
-	u._chip(tr, c.cyan, u.damage_drawer_open, thov, u.damage_drawer_open or thov, 9)
-	var cy: float = tr.position.y + tr.size.y * 0.5
-	var tag: String = "▲" if not u.damage_drawer_open else "▼"
-	u._text_left_mid(tr.position.x + 10.0, cy, "%s 伤害榜" % tag, 11, Color(0.92, 0.98, 1.0, 0.96) if (u.damage_drawer_open or thov) else UI.a(c.text_sub, 0.92), true)
-	u._text_right(tr.end.x - 8.0, cy + 3.5, "[D]", 9, UI.a(c.cyan, 0.90 if (u.damage_drawer_open or thov) else 0.72), true)
-	if not u.damage_drawer_open:
-		return
-	var dr: Rect2 = u.damage_drawer_rect()
-	u._glass_panel(dr, {"radius": 11, "level": 1, "accent": c.cyan, "glow": false})
-	UI.draw_vgrad_rect(u, Rect2(dr.position.x + 5.0, dr.position.y + 3.0, dr.size.x - 10.0, 26.0), UI.a(c.cyan, 0.12), UI.a(c.cyan, 0.0))
-	# 实时汇总 damage_by_tower
+## v21：汇总当前局内各塔伤害行与总伤（供展开浮层动态高度与入口共用）
+func _damage_drawer_summary() -> Dictionary:
 	var stats_d = u._menu_view._game_get("stats", {})
 	var raw_map = stats_d.get("damage_by_tower", {}) if (stats_d is Dictionary) else {}
 	var rows: Array = []
@@ -1231,17 +1178,59 @@ func _draw_damage_drawer() -> void:
 				total_dmg += dv
 				rows.append({"type": str(k), "dmg": dv})
 	rows.sort_custom(func(a, b): return float(a["dmg"]) > float(b["dmg"]))
-	u._text_bold(Vector2(dr.position.x + 12.0, dr.position.y + 20.0), "实时输出构成", 11, Color(0.92, 0.98, 1.0, 0.98), 1)
+	return {"rows": rows, "total": total_dmg}
+
+
+func _damage_drawer_row_count() -> int:
+	if u.game == null:
+		return 0
+	var rows: Array = _damage_drawer_summary()["rows"]
+	return mini(rows.size(), 6)
+
+
+## v22：右上 36×36 伤害榜迷你图标按钮 + 展开态轻量化下拉半透浮层
+func _draw_damage_drawer() -> void:
+	if u.game == null:
+		return
+	var c: Dictionary = UI.C
+	var tr: Rect2 = u.damage_drawer_toggle_rect()
+	var thov: bool = u._hover_id == "damage_drawer_toggle"
+	var tstate: String = u._btn_state("damage_drawer_toggle", thov)
+	UI.draw_icon_button(u, tr, tstate, u.damage_drawer_open, {"accent": c.cyan, "radius": 10, "alpha": u._cur_alpha})
+	var eff_state: String = "hover" if (u.damage_drawer_open and tstate == "normal") else tstate
+	var lift: float = float(UI.state_colors(eff_state, "default")["lift"])
+	var vr := Rect2(tr.position.x, tr.position.y + lift, tr.size.x, tr.size.y)
+	var active: bool = u.damage_drawer_open or thov
+	# 居中 3 根迷你柱状图矢量图标（与顶栏其余图标视觉统一）
+	var cx: float = vr.position.x + vr.size.x * 0.5
+	var base_y: float = vr.position.y + vr.size.y * 0.5 + 7.5
+	var bar_cols: Array = [c.cyan, c.gold, c.mint]
+	var bar_hs: Array = [9.5, 14.5, 6.5]
+	for bi in range(3):
+		var bx: float = cx - 8.5 + float(bi) * 6.2
+		var bh: float = float(bar_hs[bi])
+		var bc: Color = bar_cols[bi] if active else Color(0.86, 0.94, 1.0, 0.88)
+		u.draw_style_box(u._make_sb(Color(bc.r, bc.g, bc.b, (0.96 if active else 0.86) * u._cur_alpha), Color(0, 0, 0, 0), 2, 0), Rect2(bx, base_y - bh, 4.4, bh))
+
+	if not u.damage_drawer_open:
+		return
+	var sum: Dictionary = _damage_drawer_summary()
+	var rows: Array = sum["rows"]
+	var total_dmg: float = float(sum["total"])
+	var dr: Rect2 = u.damage_drawer_rect()
+	u._glass_panel(dr, {"radius": 10, "level": 1, "accent": c.cyan, "alpha": 0.88 * u._cur_alpha, "glow": false})
+	UI.draw_vgrad_rect(u, Rect2(dr.position.x + 4.0, dr.position.y + 2.0, dr.size.x - 8.0, 22.0), UI.a(c.cyan, 0.12), UI.a(c.cyan, 0.0))
+	u._text_bold(Vector2(dr.position.x + 10.0, dr.position.y + 18.0), "实时输出构成", 10, Color(0.92, 0.98, 1.0, 0.98), 1)
 	var tot_txt: String = "总伤 %s" % (_fmt_compact_dmg(total_dmg))
-	u._text_right(dr.end.x - 11.0, dr.position.y + 20.0, tot_txt, 10, c.gold, true)
-	u.draw_line(Vector2(dr.position.x + 10.0, dr.position.y + 28.0), Vector2(dr.end.x - 10.0, dr.position.y + 28.0), UI.a(c.cyan, 0.22), 1.0)
+	u._text_right(dr.end.x - 10.0, dr.position.y + 18.0, tot_txt, 9, c.gold, true)
+	u.draw_line(Vector2(dr.position.x + 9.0, dr.position.y + 25.0), Vector2(dr.end.x - 9.0, dr.position.y + 25.0), UI.a(c.cyan, 0.22), 1.0)
 	if rows.is_empty():
-		u._draw_text_fit_center(dr.position.x + dr.size.x * 0.5, dr.position.y + dr.size.y * 0.5 + 12.0, "开战后实时统计各细胞输出", 11, UI.a(c.text_dim, 0.90), dr.size.x - 20.0)
+		u._draw_text_fit_center(dr.position.x + dr.size.x * 0.5, dr.position.y + dr.size.y * 0.5 + 10.0, "开战后实时统计各细胞输出", 10, UI.a(c.text_dim, 0.92), dr.size.x - 18.0)
 		return
 	var max_dmg: float = maxf(1.0, float(rows[0]["dmg"]))
 	var shown: int = mini(rows.size(), 6)
-	var row_h: float = 22.0
-	var y0: float = dr.position.y + 34.0
+	var row_h: float = 20.0
+	var y0: float = dr.position.y + 30.0
 	for i in range(shown):
 		var item: Dictionary = rows[i]
 		var tk: String = str(item["type"])
@@ -1251,12 +1240,12 @@ func _draw_damage_drawer() -> void:
 		var tcol: Color = td.get("color", c.cyan) if (td.get("color", null) is Color) else c.cyan
 		var ry: float = y0 + float(i) * row_h
 		var pct: int = int(round((dv / maxf(1.0, total_dmg)) * 100.0))
-		u.draw_circle(Vector2(dr.position.x + 15.0, ry + 7.5), 3.4, tcol)
-		u._draw_text_fit(Vector2(dr.position.x + 23.0, ry + 11.0), tname, 10, Color(0.92, 0.97, 1.0, 0.96), 62.0, true)
-		var bar_r := Rect2(dr.position.x + 86.0, ry + 3.5, 68.0, 8.0)
+		u.draw_circle(Vector2(dr.position.x + 14.0, ry + 7.0), 3.1, tcol)
+		u._draw_text_fit(Vector2(dr.position.x + 21.0, ry + 10.5), tname, 10, Color(0.92, 0.97, 1.0, 0.96), 58.0, true)
+		var bar_r := Rect2(dr.position.x + 81.0, ry + 3.0, 66.0, 7.5)
 		UI.draw_bar(u, bar_r, dv / max_dmg, tcol, {"radius": 4, "alpha": u._cur_alpha})
 		var vt: String = "%s %d%%" % [_fmt_compact_dmg(dv), pct]
-		u._text_right(dr.end.x - 10.0, ry + 11.0, vt, 9, Color(0.84, 0.93, 1.0, 0.92), true)
+		u._text_right(dr.end.x - 9.0, ry + 10.5, vt, 9, Color(0.84, 0.93, 1.0, 0.92), true)
 
 
 func _fmt_compact_dmg(v: float) -> String:

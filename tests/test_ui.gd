@@ -530,14 +530,17 @@ func _test_helpers() -> void:
 
 func _test_layout() -> void:
 	print("-- 布局自检 --")
-	# 6 张建造卡
+	# 6 张建造卡（v22：底部居中轻量悬浮 Dock 255..897 —— 2 技能方钮 | 6 张紧凑塔卡 78×56）
+	var dock: Rect2 = _ui.dock_rect()
+	_eq(dock, Rect2(255, 572, 642, 68), "v22: 底部悬浮 Dock 居中 (255,572,642,68)")
+	_eq(dock.position.x + dock.end.x, 1152.0, "v22: 底部悬浮 Dock 水平居中")
 	var c0: Rect2 = _ui.card_rect(0)
 	var c5: Rect2 = _ui.card_rect(5)
-	_eq(c0.size, Vector2(168, 72), "建造卡片尺寸 168×72")
-	_eq(c0.position.y, 568.0, "建造卡片 y = 568")
-	_eq(c0.position.x, 57.0, "建造卡片 x0 = 57（居中）")
-	_eq(c0.position.x + c5.end.x, 1152.0, "6 张建造卡片水平居中")
-	_eq(_ui.card_rect(1).position.x - c0.end.x, 6.0, "建造卡片间距 6")
+	_eq(c0.size, Vector2(78, 56), "建造卡片尺寸 78×56")
+	_eq(c0.position.y, 578.0, "建造卡片 y = 578")
+	_eq(c0.position.x, 394.0, "建造卡片 x0 = 394")
+	_eq(c5.end.x, 887.0, "最右建造卡片右缘 = 887")
+	_eq(_ui.card_rect(1).position.x - c0.end.x, 5.0, "建造卡片间距 5")
 	var cards_ok: bool = true
 	for i in range(Data.TOWER_ORDER.size()):
 		var r: Rect2 = _ui.card_rect(i)
@@ -1041,8 +1044,8 @@ func _test_ready() -> void:
 	# 底部空白与卡片间隙：消费但不切塔
 	_ui.selected_build_type = "neutrophil"
 	_mock.sfx.clear()
-	_check(_ui.handle_click(Vector2(20, 600)), "ready: 底部空白点击返回 true")
-	_check(_ui.handle_click(Vector2(_ui.card_rect(0).end.x + 3.0, 600)), "ready: 卡片间隙点击返回 true")
+	_check(_ui.handle_click(Vector2(152, 600)), "ready: 底部空白点击返回 true")
+	_check(_ui.handle_click(Vector2(_ui.card_rect(0).end.x + 2.5, 600)), "ready: 卡片间隙点击返回 true")
 	_eq(_ui.selected_build_type, "neutrophil", "ready: 底部空白/间隙不改变选塔")
 	_eq(_mock.sfx, [], "ready: 底部空白/间隙无音效")
 
@@ -2742,7 +2745,7 @@ func _test_v5_logic() -> void:
 	_check(UIScript.PREP_PANEL_RECT.encloses(_ui.prep_map_card_rect()), "v15 单图大卡在备战面板内")
 	_check(_ui.prep_prev_map_rect().end.x < _ui.prep_map_card_rect().position.x and _ui.prep_map_card_rect().end.x < _ui.prep_next_map_rect().position.x, "v15 左右箭头位于单图大卡两侧")
 	for i in range(Data.TOWER_ORDER.size()):
-		_check(_ui.card_rect(i).size == Vector2(168, 72), "建造卡 %d 168×72" % i)
+		_check(_ui.card_rect(i).size == Vector2(78, 56), "建造卡 %d 78×56" % i)
 		_check(_ui.card_rect(i).end.x <= 1152.0, "建造卡 %d 不溢出 1152" % i)
 		if i > 0:
 			_check(not _ui.card_rect(i).intersects(_ui.card_rect(i - 1)), "建造卡 %d 与上一张不重叠" % i)
@@ -3514,15 +3517,10 @@ func _test_v6_ui() -> void:
 	_check(not tr.intersects(_ui.selected_upgrade_rect()) and not tr.intersects(_ui.selected_maxed_rect()), "目标按钮不与升级/满级区重叠")
 
 	var cr: Rect2 = _ui.combo_badge_rect()
-	_eq(cr.position.x, 14.0, "连击胶囊 x = 14")
-	_eq(cr.size, Vector2(176, 28), "连击胶囊 176×28")
-	var route_chip_end_y: float = _ui._route_chip_rect().end.y
-	_eq(cr.position.y, maxf(102.0, route_chip_end_y + 8.0), "连击胶囊 y = max(102, 路线胶囊底边 + 8)")
-	_check(cr.position.y > route_chip_end_y, "连击胶囊严格位于路线胶囊下方")
+	_eq(cr, Rect2(298, 13, 112, 30), "v22: 连击轻量悬浮胶囊位于顶栏状态胶囊右侧 (298,13,112,30)")
+	_check(cr.end.y <= Data.FIELD_TOP, "v21: 连击微胶囊严格在顶栏内，不遮挡战场")
 	_check(not cr.intersects(_ui._route_chip_rect()), "连击胶囊不与路线胶囊重叠")
-	_check(cr.position.y > 56.0, "连击胶囊在顶栏下方")
-	_check(cr.end.x < 316.0, "连击胶囊不侵入波次预告区 (x>=316)")
-	_check(cr.end.x < 346.0, "连击胶囊不侵入 Boss 警告区 (x>=346)")
+	_check(not cr.intersects(Rect2(0.0, Data.FIELD_TOP, Data.VIEW_SIZE.x, Data.FIELD_BOTTOM - Data.FIELD_TOP)), "v21: 连击微胶囊与战场区域零重叠")
 	_check(not cr.intersects(_ui.selected_panel_rect()), "连击胶囊不与详情面板重叠")
 	_check(cr.end.y < _ui.tutorial_panel_rect().position.y, "连击胶囊在引导面板上方")
 
@@ -3761,7 +3759,8 @@ func _test_v6_ui() -> void:
 	_ui._process(0.08)
 	_check(_ui._combo_alpha > 0.0 and _ui._combo_alpha < 1.0, "连击归零后快速淡出中")
 	_eq(_ui.combo_badge_text(), "20 连击 · 得分 ×1.5", "淡出期间保留上次连击文案")
-	_check(_ui.handle_click(_ui.combo_badge_rect().get_center()) == false, "连击胶囊区域不消费点击")
+	_check(_ui.combo_badge_rect().end.y <= Data.FIELD_TOP, "v21: 连击微胶囊位于顶栏内不占战场")
+	_check(_ui.handle_click(Vector2(60, 116)) == false, "v21: 原左上连击区彻底释放给战场不消费点击")
 	_ui._process(0.3)
 	_eq(_ui._combo_alpha, 0.0, "连击胶囊淡出完成")
 	_eq(_ui.combo_badge_visible(), false, "淡出后不显示连击胶囊")
@@ -4350,7 +4349,7 @@ func _test_v8_avatars() -> void:
 	_check(_ui.has_method("_draw_enemy_avatar"), "新增 _draw_enemy_avatar 辅助绘制函数")
 	_eq(Data.ENEMY_ORDER.size(), 9, "Data.ENEMY_ORDER 含 9 种敌人")
 	_check(Data.ENEMY_ORDER.has("boss"), "ENEMY_ORDER 含 boss")
-	_eq(_ui.card_rect(0), Rect2(57, 568, 168, 72), "v8 后建造卡 0 矩形不变")
+	_eq(_ui.card_rect(0), Rect2(394, 578, 78, 56), "v22 建造卡 0 矩形 (394,578,78,56)")
 	_eq(_ui.selected_panel_rect(), Rect2(860, 66, 280, 214), "v19 后详情面板默认矩形 (860,66,280,214)")
 	_eq(_ui.codex_panel_rect(), Rect2(136, 62, 880, 524), "v8 后手册面板矩形不变")
 	_eq(_ui.pause_resume_rect(), Rect2(426, 270, 300, 48), "v8 后暂停按钮矩形不变")
@@ -4681,8 +4680,9 @@ func _test_v10_layout_no_overflow() -> void:
 	_check(not speed_r.intersects(pause_r) and not speed_r.intersects(call_r) and not speed_r.intersects(mute_r), "v10: 倍速按钮与召唤/暂停/静音均无重叠")
 	_check(call_r.end.x <= speed_r.position.x, "v10: 召唤按钮不压住倍速按钮")
 	_check(speed_r.end.x <= pause_r.position.x and pause_r.end.x <= mute_r.position.x, "v10: 顶栏按钮从左到右排列")
-	_eq(pause_r.position.x - speed_r.end.x, 6.0, "v17: 倍速与暂停间距 6px（给菜单按钮腾位）")
-	_eq(mute_r.position.x - pause_r.end.x, 6.0, "v17: 暂停与静音间距 6px")
+	_eq(pause_r.position.x - speed_r.end.x, 4.0, "v22: 倍速与暂停间距 4px")
+	_eq(_ui.damage_drawer_toggle_rect().position.x - pause_r.end.x, 4.0, "v22: 暂停与伤害榜按钮间距 4px")
+	_eq(mute_r.position.x - _ui.damage_drawer_toggle_rect().end.x, 4.0, "v22: 伤害榜与静音间距 4px")
 	_check(speed_r.position.y >= 0.0 and speed_r.end.y <= Data.TOP_BAR_HEIGHT, "v10: 倍速按钮在顶栏内")
 	_check(mute_r.end.x <= 1140.0, "v10: 最右静音按钮不超出 1140")
 	var max_extra_w: float = 0.0
@@ -4716,7 +4716,7 @@ func _test_v10_layout_no_overflow() -> void:
 	var sell_fit: Array = _ui._fit_text(_ui.sell_button_label(9999), 11, 98.0 - 12.0)
 	_check(_ui._text_w(str(sell_fit[0]), int(sell_fit[1])) <= 86.0, "v10: 高额返金出售按钮文字缩放后不溢出")
 	_check(_ui._text_w("免疫手册", 11) + _ui._text_w("[H]", 9) + 28.0 + 8.0 + 6.0 <= 136.0, "v10: 手册按钮文字与 [H] 角标留足间距")
-	_eq(_ui.card_rect(0), Rect2(57, 568, 168, 72), "v10: 建造栏 6 卡几何不变")
+	_eq(_ui.card_rect(0), Rect2(394, 578, 78, 56), "v22: 建造栏 6 卡几何 (394,578,78,56)")
 
 	# ── 2. 结算页：舒展层次与严格防撞车 ───────────────
 	var rp: Rect2 = UIScript.RESULT_PANEL_RECT
@@ -5054,17 +5054,18 @@ func _test_v11_declutter() -> void:
 	_eq(_ui.route_chip_visible(), false, "v11: 无绕行加成时路线胶囊隐藏")
 	_eq(_ui._route_chip_rect(), Rect2(), "v11: 隐藏时路线胶囊矩形为空（无空壳）")
 	_eq(_ui.is_over_ui(Vector2(60, 66)), false, "v11: 路线胶囊原位置不拦截点击")
-	_eq(_ui.combo_badge_rect(), Rect2(14, 102, 176, 28), "v11: 隐藏后连击胶囊仍固定在 (14,102,176,28)")
-	# 有加成时显示
+	_eq(_ui.combo_badge_rect(), Rect2(298, 13, 112, 30), "v22: 隐藏后连击胶囊仍在顶栏 (298,13,112,30)")
+	# 有加成时显示（v22：收进左上状态胶囊金币右侧 +N% 绿标，彻底不遮挡战场）
 	_mock.route_ratio = 1.35
 	_mock.route_gold_bonus = 0.09
 	await _wait_frames(3)
 	_eq(_ui.route_chip_visible(), true, "v11: 绕行加成 >0 时路线胶囊显示")
 	var rchip: Rect2 = _ui._route_chip_rect()
-	_check(rchip.size.x > 0.0 and rchip.size.y == 19.0 and rchip.position == Vector2(10, 58), "v11: 显示时路线胶囊矩形 (10,58,宽,19)")
-	_eq(_ui.combo_badge_rect(), Rect2(14, 102, 176, 28), "v11: 显示路线胶囊时连击胶囊仍在 (14,102,176,28)")
+	_eq(rchip, Rect2(81, 19, 34, 18), "v22: 显示时路线微标位于顶栏金币右侧 (81,19,34,18)")
+	_check(rchip.end.y <= Data.FIELD_TOP, "v21: 路线微胶囊严格在顶栏内，0 遮挡战场")
+	_eq(_ui.combo_badge_rect(), Rect2(298, 13, 112, 30), "v22: 显示路线微标时连击胶囊仍在 (298,13,112,30)")
 	_check(not _ui.combo_badge_rect().intersects(rchip), "v11: 连击胶囊不与路线胶囊重叠")
-	_eq(_ui.is_over_ui(rchip.get_center()), false, "v11: 路线胶囊仍为纯展示不拦截点击")
+	_eq(_ui.is_over_ui(Vector2(60, 66)), false, "v21: 战场左上角格网完全不被路线胶囊拦截")
 	_mock.route_ratio = 0.0
 	_mock.route_gold_bonus = 0.0
 	await _wait_frames(2)
@@ -5655,24 +5656,26 @@ func _test_v17_tactical_pause_and_boss_bar() -> void:
 	_mock.calls.clear()
 	_mock.sfx.clear()
 
-	# ── 1. 顶栏 4 图标 + 菜单按钮几何 ──
+	# ── 1. 顶栏右侧控制簇：召唤胶囊 + 5 图标（倍速/暂停/伤害榜/静音/设置）──
 	var cr: Rect2 = _ui.call_wave_rect()
 	var sr: Rect2 = _ui.speed_rect()
 	var pr: Rect2 = _ui.pause_rect()
+	var dtr: Rect2 = _ui.damage_drawer_toggle_rect()
 	var mr: Rect2 = _ui.mute_rect()
 	var mnr: Rect2 = _ui.menu_button_rect()
-	_eq(cr, Rect2(772, 6, 184, 44), "v17: call_wave_rect == (772,6,184,44)")
-	_eq(sr, Rect2(966, 10, 48, 36), "v17: speed_rect == (966,10,48,36)")
-	_eq(pr, Rect2(1020, 10, 36, 36), "v17: pause_rect == (1020,10,36,36)")
-	_eq(mr, Rect2(1062, 10, 36, 36), "v17: mute_rect == (1062,10,36,36)")
-	_eq(mnr, Rect2(1104, 10, 36, 36), "v17: menu_button_rect == (1104,10,36,36)")
-	_eq(sr.position.x - cr.end.x, 10.0, "v17: 召唤按钮与倍速间距 10")
-	_check(not cr.intersects(sr) and not sr.intersects(pr) and not pr.intersects(mr) and not mr.intersects(mnr), "v17: 顶栏 5 个右侧控件互不重叠")
-	_check(sr.end.x <= pr.position.x and pr.end.x <= mr.position.x and mr.end.x <= mnr.position.x, "v17: 4 图标按钮从左到右排列")
-	for rc in [cr, sr, pr, mr, mnr]:
+	_eq(cr, Rect2(756, 9, 168, 38), "v22: call_wave_rect == (756,9,168,38)")
+	_eq(sr, Rect2(932, 10, 48, 36), "v22: speed_rect == (932,10,48,36)")
+	_eq(pr, Rect2(984, 10, 36, 36), "v22: pause_rect == (984,10,36,36)")
+	_eq(dtr, Rect2(1024, 10, 36, 36), "v22: damage_drawer_toggle_rect == (1024,10,36,36)")
+	_eq(mr, Rect2(1064, 10, 36, 36), "v22: mute_rect == (1064,10,36,36)")
+	_eq(mnr, Rect2(1104, 10, 36, 36), "v22: menu_button_rect == (1104,10,36,36)")
+	_eq(sr.position.x - cr.end.x, 8.0, "v22: 召唤按钮与倍速间距 8")
+	_check(not cr.intersects(sr) and not sr.intersects(pr) and not pr.intersects(dtr) and not dtr.intersects(mr) and not mr.intersects(mnr), "v22: 顶栏右侧 6 个控件互不重叠")
+	_check(sr.end.x <= pr.position.x and pr.end.x <= dtr.position.x and dtr.end.x <= mr.position.x and mr.end.x <= mnr.position.x, "v22: 5 图标按钮从左到右排列")
+	for rc in [cr, sr, pr, dtr, mr, mnr]:
 		_check(rc.position.y >= 0.0 and rc.end.y <= Data.TOP_BAR_HEIGHT, "v17: 顶栏控件 %s 在顶栏内" % str(rc))
 	_check(mnr.end.x <= 1140.0, "v17: 最右菜单按钮不超出 1140")
-	_check(cr.position.x > 765.0, "v17: 召唤按钮左缘 772 不压地图胶囊最大右缘 ~765")
+	_check(cr.position.x > _ui.combo_badge_rect().end.x + 200.0, "v22: 顶部中央留出大片通透视野")
 	_eq(_ui.hover_at(mnr.get_center()), "menu_btn", "v17: hover_at(菜单按钮) == menu_btn")
 	_eq(_ui.top_icon_tooltip_text("menu_btn"), "菜单 / 设置 [Esc]", "v17: 菜单按钮 Tooltip 文案")
 	_check(_ui.top_icon_tooltip_rect("menu_btn").end.x <= 1144.0, "v17: 菜单 Tooltip 右缘 <= 1144")
@@ -5978,21 +5981,23 @@ func _test_v18_skill_bar() -> void:
 	_eq(Data.SKILL_ORDER, ["cryo_pulse", "overdrive"], "v18: Data.SKILL_ORDER == [cryo_pulse, overdrive]")
 	_check(_ui.has_method("skill_rect") and _ui.has_method("trigger_skill"), "v18: 门面暴露 skill_rect / trigger_skill")
 
-	# ── 1. 技能槽几何：在屏幕内、互不重叠、不遮建塔卡/战术暂停胶囊/选塔面板 ──
+	# ── 1. 技能槽几何（v22：底部居中轻量 Dock 左侧 2 枚方钮，彻底退出战场零遮挡）──
 	var r0: Rect2 = _ui.skill_rect(0)
 	var r1: Rect2 = _ui.skill_rect(1)
-	_eq(r0, Rect2(12, 512, 116, 42), "v18: skill_rect(0) == (12,512,116,42)")
-	_eq(r1, Rect2(136, 512, 116, 42), "v18: skill_rect(1) == (136,512,116,42)")
+	var field_rect := Rect2(0.0, Data.FIELD_TOP, Data.VIEW_SIZE.x, Data.FIELD_BOTTOM - Data.FIELD_TOP)
+	_eq(r0, Rect2(265, 578, 54, 56), "v22: skill_rect(0) == (265,578,54,56)")
+	_eq(r1, Rect2(325, 578, 54, 56), "v22: skill_rect(1) == (325,578,54,56)")
 	_check(not r0.intersects(r1), "v18: 两枚技能槽互不重叠")
-	_eq(r1.position.x - r0.end.x, 8.0, "v18: 两技能槽间距 8")
+	_eq(r1.position.x - r0.end.x, 6.0, "v22: 两技能方钮水平间距 6")
 	for rc in [r0, r1]:
-		_check(rc.position.x >= 0.0 and rc.end.x <= 1152.0 and rc.position.y >= Data.FIELD_TOP and rc.end.y <= Data.FIELD_BOTTOM, "v18: 技能槽 %s 在战场可视区内" % str(rc))
-		_check(rc.end.y <= 554.0 and rc.end.y < Data.FIELD_BOTTOM, "v18: 技能槽底边 %0.0f 在建造栏(560)上方" % rc.end.y)
+		_check(_ui.dock_rect().encloses(rc), "v22: 技能方钮 %s 严格在底部 Dock 内" % str(rc))
+		_check(not rc.intersects(field_rect), "v21: 技能槽 %s 与战场区域零重叠" % str(rc))
 		for i in range(Data.TOWER_ORDER.size()):
 			_check(not rc.intersects(_ui.card_rect(i)), "v18: 技能槽不遮挡建造卡 %d" % i)
+		_check(not rc.intersects(_ui.damage_drawer_toggle_rect()), "v21: 技能槽不与伤害榜入口重叠")
 		_check(not rc.intersects(_ui.selected_panel_rect()), "v18: 技能槽不遮挡右侧选塔面板")
 		_check(not rc.intersects(Rect2(380.0, 530.0, 392.0, 24.0)), "v18: 技能槽不与底部中央战术暂停提示胶囊重叠")
-	_check(r1.end.x <= 252.0, "v18: 技能槽最右 252 不侵入画面中部")
+	_check(r1.end.x < _ui.card_rect(0).position.x, "v22: 技能方钮位于 6 张塔卡左侧")
 
 	# ── 2. ready 状态：悬停/命中/点击消费但不释放、有反馈；渲染待战态与 Tooltip ──
 	_eq(_ui.hover_at(r0.get_center()), "skill_0", "v18 ready: hover_at(skill 0) == skill_0")
@@ -6298,13 +6303,33 @@ func _test_v19_ux() -> void:
 	_ui.damage_number_mode = "all"
 	_ui.close_pause_menu(true)
 
-	# 9. 局内实时伤害统计折叠抽屉 & 偏好设置本地持久化
+	# 9. 局内实时伤害统计折叠抽屉（v22：右上 36×36 迷你图标按钮 + 下拉自适应半透浮层 + 点战场自动收起）
+	var d_tog: Rect2 = _ui.damage_drawer_toggle_rect()
+	var field_r21 := Rect2(0.0, Data.FIELD_TOP, Data.VIEW_SIZE.x, Data.FIELD_BOTTOM - Data.FIELD_TOP)
 	_check(not _ui.damage_drawer_open, "v19: 实时伤害榜默认收起")
-	_check(_ui.damage_drawer_toggle_rect().end.y < UIScript.CARD_Y, "v19: 伤害榜按钮不压建造栏")
-	_check(_ui.handle_click(_ui.damage_drawer_toggle_rect().get_center()), "v19: 点选伤害榜按钮展开")
+	_eq(d_tog, Rect2(1024, 10, 36, 36), "v22: 伤害榜迷你图标收进顶栏右上 (1024,10,36,36)")
+	_check(not d_tog.intersects(field_r21), "v21: 伤害榜收起态入口与战场零重叠")
+	_eq(_ui.top_icon_tooltip_text("damage_drawer_toggle"), "实时伤害榜 [D]", "v22: 伤害榜按钮 Tooltip 文案")
+	_check(_ui.handle_click(d_tog.get_center()), "v19: 点选伤害榜按钮展开")
 	_check(_ui.damage_drawer_open, "v19: damage_drawer_open == true")
-	_check(_ui.is_over_ui(_ui.damage_drawer_rect().get_center()), "v19: 展开伤害榜命中 is_over_ui")
-	_check(_ui.handle_click(_ui.damage_drawer_toggle_rect().get_center()), "v19: 再次点击收起伤害榜")
+	var dr_empty: Rect2 = _ui.damage_drawer_rect()
+	_check(dr_empty.position.y >= d_tog.end.y and dr_empty.end.y < Data.FIELD_BOTTOM, "v22: 展开伤害榜紧贴顶栏右上按钮下方")
+	_check(dr_empty.size.y <= 80.0, "v21: 无伤害记录时展开浮层紧凑收缩 (h=%0.0f)" % dr_empty.size.y)
+	_check(_ui.is_over_ui(dr_empty.get_center()), "v19: 展开伤害榜命中 is_over_ui")
+	# 有 2 种塔输出 vs 6 种塔输出时，浮层高度动态伸缩
+	_mock.stats["damage_by_tower"] = {"neutrophil": 120.0, "plasma": 80.0}
+	var dr_two: Rect2 = _ui.damage_drawer_rect()
+	_mock.stats["damage_by_tower"] = {"neutrophil": 120.0, "macrophage": 110.0, "plasma": 80.0, "killer_t": 70.0, "nk": 50.0, "dendritic": 10.0}
+	var dr_six: Rect2 = _ui.damage_drawer_rect()
+	_check(dr_two.size.y < dr_six.size.y and dr_six.size.y < 165.0, "v21: 展开浮层按输出塔数自适应收缩 (2行=%0.0f < 6行=%0.0f)" % [dr_two.size.y, dr_six.size.y])
+	_mock.stats["damage_by_tower"] = {}
+	# 点战场区域：自动收起伤害榜且返回 false 把点击透传给战场
+	_eq(_ui.handle_click(Vector2(320, 260)), false, "v21: 展开伤害榜时点战场透传点击返回 false")
+	_check(not _ui.damage_drawer_open, "v21: 点战场后伤害榜自动收起")
+	# 再次通过按钮开关校验
+	_check(_ui.handle_click(d_tog.get_center()), "v21: 再次点入口卡展开")
+	_check(_ui.damage_drawer_open, "v21: damage_drawer_open == true")
+	_check(_ui.handle_click(d_tog.get_center()), "v19: 再次点击收起伤害榜")
 	_check(not _ui.damage_drawer_open, "v19: damage_drawer_open == false")
 	var tmp_prefs: String = "user://test_v19_ui_prefs.json"
 	_ui.prefs_path = tmp_prefs

@@ -462,7 +462,9 @@ func handle_click(pos: Vector2) -> bool:
 		u._panel_view._handle_panel_click(pos)
 		return true
 
-	# 7. 战场区域：交给 main 处理放置 / 选塔
+	# 7. 战场区域：点战场空白/格子时自动收起展开的伤害榜浮层，并把点击透传给 main
+	if u.damage_drawer_open:
+		u.damage_drawer_open = false
 	return false
 
 
@@ -869,7 +871,7 @@ func _draw() -> void:
 			var idx: int = int(u._hover_id.substr(5))
 			if idx >= 0 and idx < Data.TOWER_ORDER.size():
 				u._hud_view._draw_build_tooltip(idx)
-		if not u.pause_menu_open and (u._hover_id == "speed" or u._hover_id == "pause" or u._hover_id == "mute" or u._hover_id == "menu_btn"):
+		if not u.pause_menu_open and (u._hover_id == "speed" or u._hover_id == "pause" or u._hover_id == "damage_drawer_toggle" or u._hover_id == "mute" or u._hover_id == "menu_btn"):
 			u._hud_view._draw_top_tooltip()
 		if u._toast_t > 0.0 and not u.pause_menu_open:
 			u._hud_view._draw_gold_toast()

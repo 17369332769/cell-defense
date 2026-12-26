@@ -245,16 +245,14 @@ func draw_background(theme: Dictionary, accent: Color, _map: Dictionary, map_key
 	if tex != null:
 		var ts: Vector2 = tex.get_size()
 		if ts.x > 1.0 and ts.y > 1.0:
-			var dst := Rect2(0.0, Data.FIELD_TOP, VIEW_W, Data.FIELD_BOTTOM - Data.FIELD_TOP)
+			# v22：全屏无边铺满显微背景，去掉硬切黑边与横贯霓虹条，配合悬浮顶/底胶囊更通透
+			var dst := Rect2(0.0, 0.0, VIEW_W, VIEW_H)
 			r.draw_texture_rect_region(tex, dst, r._cover_src_rect(ts, dst.size))
 			r.draw_rect(dst, Color(deep.r, deep.g, deep.b, r._map_veil_alpha(map_key)))
 			r.draw_circle(center, 430.0, _with_a(UITheme.C.cyan.lerp(bloom, 0.55), 0.030))
 			r.draw_circle(center, 250.0, _with_a(UITheme.C.cyan, 0.020))
-			var edge_a: float = 0.85
-			r.draw_rect(Rect2(0.0, 0.0, VIEW_W, Data.FIELD_TOP), Color(deep.r, deep.g, deep.b, edge_a))
-			r.draw_rect(Rect2(0.0, Data.FIELD_BOTTOM, VIEW_W, VIEW_H - Data.FIELD_BOTTOM), Color(deep.r, deep.g, deep.b, edge_a))
-			r.draw_rect(Rect2(0.0, Data.FIELD_TOP, VIEW_W, 3.0), _with_a(UITheme.C.cyan, 0.16))
-			r.draw_rect(Rect2(0.0, Data.FIELD_BOTTOM - 3.0, VIEW_W, 3.0), _with_a(UITheme.C.pink, 0.14))
+			UITheme.draw_vgrad_rect(r, Rect2(0.0, 0.0, VIEW_W, 48.0), Color(deep.r, deep.g, deep.b, 0.42), Color(deep.r, deep.g, deep.b, 0.0))
+			UITheme.draw_vgrad_rect(r, Rect2(0.0, VIEW_H - 64.0, VIEW_W, 64.0), Color(deep.r, deep.g, deep.b, 0.0), Color(deep.r, deep.g, deep.b, 0.48))
 			art_drawn = true
 			r._bg_tex_source = "art"
 

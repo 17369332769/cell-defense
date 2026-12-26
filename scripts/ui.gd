@@ -21,9 +21,12 @@ signal sfx_volume_changed(value: float)
 signal showcase_requested
 
 # ── 布局常量（绘制与点击命中共用同一套，避免错位）──────
-const CARD_SIZE := Vector2(168, 72)
-const CARD_GAP := 6.0
-const CARD_Y := 568.0
+# v22：底部居中轻量悬浮 Dock（255..897，总宽 642×68）—— 2 枚技能方钮 | 6 张紧凑塔卡
+const DOCK_RECT := Rect2(255, 572, 642, 68)
+const CARD_SIZE := Vector2(78, 56)
+const CARD_GAP := 5.0
+const CARD_X0 := 394.0
+const CARD_Y := 578.0
 # v15 方案 A：极简主屏（单主按钮 + 两枚次按钮）+ 备战配置弹窗
 const MENU_START_RECT := Rect2(446, 326, 260, 56)
 const MAP_CARD_SIZE := Vector2(246, 110)   # 旧常量保留（外部可能引用），主屏不再画 4 图墙
@@ -247,42 +250,51 @@ func _clear_feedback_state() -> void:
 	_hovered_enemy = {}
 
 
-## v17：顶栏右侧 4 图标布局重排 —— 召唤按钮 772..956（留 10px 间距），倍速/暂停/静音/菜单依次 8px 间距
+## v22：顶部右侧悬浮控制簇 —— 召唤胶囊 756..924 + 倍速/暂停/伤害榜/静音/设置 紧凑排列（间距 4px）
 func call_wave_rect() -> Rect2:
-	return Rect2(772.0, 6.0, 184.0, 44.0)
+	return Rect2(756.0, 9.0, 168.0, 38.0)
 
 
-## v10/v17：倍速按钮 48×36（966..1014）
+## v22：倍速按钮 48×36（932..980）
 func speed_rect() -> Rect2:
-	return Rect2(966.0, 10.0, 48.0, UI.ICON_BUTTON_SIZE)
+	return Rect2(932.0, 10.0, 48.0, UI.ICON_BUTTON_SIZE)
 
 
 func pause_rect() -> Rect2:
-	return Rect2(1020.0, 10.0, UI.ICON_BUTTON_SIZE, UI.ICON_BUTTON_SIZE)
+	return Rect2(984.0, 10.0, UI.ICON_BUTTON_SIZE, UI.ICON_BUTTON_SIZE)
+
+
+## v22：顶栏右上「伤害榜 [D]」迷你图标按钮（36×36，不再在底栏占大卡）
+func damage_drawer_toggle_rect() -> Rect2:
+	return Rect2(1024.0, 10.0, UI.ICON_BUTTON_SIZE, UI.ICON_BUTTON_SIZE)
 
 
 func mute_rect() -> Rect2:
-	return Rect2(1062.0, 10.0, UI.ICON_BUTTON_SIZE, UI.ICON_BUTTON_SIZE)
+	return Rect2(1064.0, 10.0, UI.ICON_BUTTON_SIZE, UI.ICON_BUTTON_SIZE)
 
 
-## v17：顶栏最右侧「菜单 / 设置」按钮（Esc）
+## v22：顶栏最右侧「菜单 / 设置」按钮（Esc）
 func menu_button_rect() -> Rect2:
 	return Rect2(1104.0, 10.0, UI.ICON_BUTTON_SIZE, UI.ICON_BUTTON_SIZE)
 
 
-## v18：左下主动技能槽（Q 低温脉冲 / E 免疫过载；位于建造栏左上方 y=512..554，不遮建造栏/选塔面板/战术暂停胶囊）
+## v22：底部居中 Dock 左侧主动技能方钮（54×56，间距 6，彻底退出战场区域）
 func skill_rect(index: int) -> Rect2:
 	var i: int = clampi(index, 0, maxi(0, Data.SKILL_ORDER.size() - 1))
-	return Rect2(12.0 + float(i) * 124.0, 512.0, 116.0, 42.0)
+	return Rect2(265.0 + float(i) * 60.0, CARD_Y, 54.0, CARD_SIZE.y)
 
 
-## v19：右下局内实时伤害统计折叠按钮与展开面板（严格避开技能槽/建造栏/战术暂停胶囊）
-func damage_drawer_toggle_rect() -> Rect2:
-	return Rect2(1044.0, 524.0, 96.0, 30.0)
+## v22：底部居中轻量悬浮 Dock 整体外框（测试与绘制共用）
+func dock_rect() -> Rect2:
+	return DOCK_RECT
 
 
+## v22：展开态轻量化实时伤害浮层（紧贴右上控制簇下方、按实际有输出的塔行数自适应收缩）
 func damage_drawer_rect() -> Rect2:
-	return Rect2(916.0, 344.0, 224.0, 174.0)
+	var rows: int = _hud_view._damage_drawer_row_count() if _hud_view != null else 0
+	var h: float = 72.0 if rows <= 0 else (38.0 + float(rows) * 20.0)
+	var w: float = 218.0
+	return Rect2(1140.0 - w, 54.0, w, h)
 
 
 ## v10：倍速按钮内「图标 + ×N」整体宽度（测试用；须严格小于 speed_rect().size.x - 6）
@@ -291,10 +303,7 @@ func icon_button_extra_width(extra_label: String) -> float:
 
 
 func card_rect(index: int) -> Rect2:
-	var count: int = Data.TOWER_ORDER.size()
-	var total_w: float = float(count) * CARD_SIZE.x + float(maxi(0, count - 1)) * CARD_GAP
-	var x0: float = (Data.VIEW_SIZE.x - total_w) * 0.5
-	return Rect2(x0 + float(index) * (CARD_SIZE.x + CARD_GAP), CARD_Y, CARD_SIZE.x, CARD_SIZE.y)
+	return Rect2(CARD_X0 + float(index) * (CARD_SIZE.x + CARD_GAP), CARD_Y, CARD_SIZE.x, CARD_SIZE.y)
 
 
 # ── v15：备战配置弹窗公开几何 ─────────────────────────────
@@ -354,8 +363,6 @@ func selected_panel_rect() -> Rect2:
 	x = clampf(x, 10.0, Data.VIEW_SIZE.x - 10.0 - PANEL_W)
 	var y: float = tp.y - PANEL_H * 0.5
 	var max_y: float = Data.FIELD_BOTTOM - 10.0 - PANEL_H
-	if x < 268.0:
-		max_y = minf(max_y, 512.0 - 10.0 - PANEL_H)
 	y = clampf(y, Data.FIELD_TOP + 10.0, max_y)
 	return Rect2(round(x), round(y), PANEL_W, PANEL_H)
 
@@ -391,10 +398,9 @@ func selected_target_rect() -> Rect2:
 	return Rect2(p.position.x + 12.0, p.position.y + 170.0, 140.0, 32.0)
 
 
-## v6：实时连击胶囊（战场左上，严格位于路线加成胶囊下方；不消费点击）
+## v22：实时连击轻量悬浮胶囊（紧随顶部左上状态胶囊右侧 y=13..43，不连击完全隐藏，0 遮挡战场）
 func combo_badge_rect() -> Rect2:
-	var route_end_y: float = _route_chip_rect().end.y
-	return Rect2(14.0, maxf(102.0, route_end_y + 8.0), 176.0, 28.0)
+	return Rect2(298.0, 13.0, 112.0, 30.0)
 
 
 func is_codex_open() -> bool:
