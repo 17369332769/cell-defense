@@ -39,10 +39,11 @@ run_test() {
 	out="$("$GODOT_BIN" --headless --path "$ROOT" --script "res://tests/test_${name}.gd" 2>&1)"
 	rc=$?
 	set -e
-	echo "$out" | tail -3
-	if [ "$rc" -ne 0 ] || ! echo "$out" | grep -qE "$pattern"; then
+	# 用 here-string 而非管道：大输出下 echo | tail / grep -q 会触发 SIGPIPE，在 set -o pipefail 下误判失败
+	tail -3 <<< "$out"
+	if [ "$rc" -ne 0 ] || ! grep -qE "$pattern" <<< "$out"; then
 		echo "[release] ✗ test_${name}.gd 失败（退出码 ${rc}，期望输出匹配 /$pattern/）" >&2
-		echo "$out" | grep -E "FAIL|fails=[1-9]|failed" | head -20 >&2 || true
+		grep -m 20 -E "FAIL|fails=[1-9]|failed" <<< "$out" >&2 || true
 		exit 1
 	fi
 	echo "[release] ✓ test_${name}.gd"
