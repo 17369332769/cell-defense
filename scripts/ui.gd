@@ -155,7 +155,6 @@ var _tutorial_loaded_path: String = ""
 
 var _sb_cache: Dictionary = {}
 var _tw_ui_cache: Dictionary = {}
-var _ui_font_cache: Font = null
 
 # ── 拆分视图模块（Phase 2：scripts/ui/*）───────────────
 var _menu_view
@@ -678,13 +677,9 @@ func _make_sb(bg: Color, border: Color, radius: int = 8, border_w: int = 1, shad
 
 
 
-## 优先用项目内置的中文字体（网页版没有系统字体）；加载失败回退引擎默认字体。
-func _ui_font() -> Font:
-	if _ui_font_cache == null:
-		_ui_font_cache = load("res://fonts/NotoSansSC.otf") as Font
-		if _ui_font_cache == null:
-			_ui_font_cache = ThemeDB.fallback_font
-	return _ui_font_cache
+## 统一走 UITheme 字体缓存入口（常规 / 真粗体 / 字距变体；Web 缺失时自动回退引擎默认字体）。
+func _ui_font(bold: bool = false, size: int = 16, spacing: float = 0.0, heavy: bool = false) -> Font:
+	return UI.font(bold, size, spacing, heavy)
 
 
 func _text(pos: Vector2, text: String, size: int, color: Color) -> void:
@@ -692,26 +687,27 @@ func _text(pos: Vector2, text: String, size: int, color: Color) -> void:
 	draw_string(_ui_font(), pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, col)
 
 
+## 真粗体绘制：使用 UITheme 按字号分级的 FontVariation（variation_embolden）替代 1px outline 伪粗体；
+## 保留原签名（ol >= 2 对应特粗大标题），小字号更清晰、减少一次 draw_string_outline 调用。
 func _text_bold(pos: Vector2, text: String, size: int, color: Color, ol: int = 1) -> void:
-	var font: Font = _ui_font()
+	var font: Font = UI.font_bold(size, ol >= 2)
 	var col: Color = Color(color.r, color.g, color.b, color.a * _cur_alpha)
-	draw_string_outline(font, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, ol, col)
 	draw_string(font, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, col)
 
 
-func _text_w(text: String, size: int) -> float:
-	var k: String = "%s|%d" % [text, size]
+func _text_w(text: String, size: int, bold: bool = false) -> float:
+	var k: String = "%s|%d|%d" % [text, size, 1 if bold else 0]
 	if _tw_ui_cache.has(k):
 		return float(_tw_ui_cache[k])
 	if _tw_ui_cache.size() >= 512:
 		_tw_ui_cache.clear()
-	var w: float = _ui_font().get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+	var w: float = _ui_font(bold, size).get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
 	_tw_ui_cache[k] = w
 	return w
 
 
 func _text_center(cx: float, baseline_y: float, text: String, size: int, color: Color, bold: bool = false) -> void:
-	var w: float = _text_w(text, size)
+	var w: float = _text_w(text, size, bold)
 	if bold:
 		_text_bold(Vector2(cx - w * 0.5, baseline_y), text, size, color)
 	else:
@@ -723,7 +719,7 @@ func _text_center_mid(cx: float, cy: float, text: String, size: int, color: Colo
 
 
 func _text_right(right_x: float, baseline_y: float, text: String, size: int, color: Color, bold: bool = false) -> void:
-	var w: float = _text_w(text, size)
+	var w: float = _text_w(text, size, bold)
 	if bold:
 		_text_bold(Vector2(right_x - w, baseline_y), text, size, color)
 	else:
@@ -739,20 +735,20 @@ func _text_left_mid(x: float, cy: float, text: String, size: int, color: Color, 
 
 
 ## 按最大宽度自适应：先逐级缩小字号（最小 8），仍超宽则截断加省略号。返回 [文本, 字号]。
-func _fit_text(text: String, size: int, max_w: float) -> Array:
+func _fit_text(text: String, size: int, max_w: float, bold: bool = false) -> Array:
 	var fs: int = maxi(8, size)
-	while fs > 8 and _text_w(text, fs) > max_w:
+	while fs > 8 and _text_w(text, fs, bold) > max_w:
 		fs -= 1
 	var out: String = text
-	if _text_w(out, fs) > max_w:
-		while out.length() > 1 and _text_w(out + "…", fs) > max_w:
+	if _text_w(out, fs, bold) > max_w:
+		while out.length() > 1 and _text_w(out + "…", fs, bold) > max_w:
 			out = out.substr(0, out.length() - 1)
 		out += "…"
 	return [out, fs]
 
 
 func _draw_text_fit(pos: Vector2, text: String, size: int, color: Color, max_w: float, bold: bool = false) -> void:
-	var fitted: Array = _fit_text(text, size, max_w)
+	var fitted: Array = _fit_text(text, size, max_w, bold)
 	var out: String = str(fitted[0])
 	var fs: int = int(fitted[1])
 	if bold:
@@ -762,29 +758,19 @@ func _draw_text_fit(pos: Vector2, text: String, size: int, color: Color, max_w: 
 
 
 func _draw_text_fit_center(cx: float, baseline_y: float, text: String, size: int, color: Color, max_w: float, bold: bool = false) -> void:
-	var fitted: Array = _fit_text(text, size, max_w)
+	var fitted: Array = _fit_text(text, size, max_w, bold)
 	var out: String = str(fitted[0])
 	var fs: int = int(fitted[1])
 	_text_center(cx, baseline_y, out, fs, color, bold)
 
 
 func _spaced_width(text: String, size: int, spacing: float) -> float:
-	var font: Font = _ui_font()
-	var total: float = 0.0
-	for i in range(text.length()):
-		total += font.get_string_size(text[i], HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
-	total += spacing * maxf(0.0, float(text.length() - 1))
-	return total
+	return UI.text_width(text, size, spacing)
 
 
 func _text_spaced_left(x: float, baseline_y: float, text: String, size: int, color: Color, spacing: float = 2.0) -> void:
-	var font: Font = _ui_font()
-	var cx: float = x
-	for i in range(text.length()):
-		var ch: String = text[i]
-		var w: float = font.get_string_size(ch, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
-		draw_string(font, Vector2(cx, baseline_y), ch, HORIZONTAL_ALIGNMENT_LEFT, -1, size, color)
-		cx += w + spacing
+	var col: Color = Color(color.r, color.g, color.b, color.a * _cur_alpha)
+	draw_string(_ui_font(false, size, spacing), Vector2(x, baseline_y), text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, col)
 
 
 func _text_spaced_center(cx: float, baseline_y: float, text: String, size: int, color: Color, spacing: float = 2.0) -> void:
@@ -813,7 +799,7 @@ func _chip(rect: Rect2, accent: Color, selected: bool = false, hovered: bool = f
 ## 统一小标签/badge 组件（敌人能力标签、变异标签、分支徽章、状态胶囊共用）
 func _badge(pos: Vector2, text: String, accent: Color, font_size: int = 11, selected: bool = false, glow: bool = false, pad_x: float = 8.0, height: float = -1.0) -> Rect2:
 	var h: float = height if height > 0.0 else float(font_size) + 7.0
-	var w: float = _text_w(text, font_size) + pad_x * 2.0
+	var w: float = _text_w(text, font_size, true) + pad_x * 2.0
 	var rect := Rect2(pos.x, pos.y, w, h)
 	_chip(rect, accent, selected, false, glow, int(h * 0.5))
 	_text_center_mid(rect.position.x + w * 0.5, rect.position.y + h * 0.5, text, font_size, Color(accent.r, accent.g, accent.b, 1.0).lerp(Color(1, 1, 1, 1), 0.55), true)

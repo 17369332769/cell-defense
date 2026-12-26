@@ -73,8 +73,15 @@ const PANEL_SLIDE := 10.0       # 面板上滑像素
 
 const ART_ROOT := "res://assets/art/"
 const FONT_PATH := "res://fonts/NotoSansSC.otf"
+# 真粗体 FreeType 矢量加粗分级（按字号微调 variation_embolden，小字不糊笔、大字更有分量）
+const FONT_EMBOLDEN_SM := 0.36    # ≤ 12px：微字/角标轻加粗，防止中文笔画粘连
+const FONT_EMBOLDEN_MD := 0.50    # 13–19px：正文/按钮/HUD 数值标准粗体
+const FONT_EMBOLDEN_LG := 0.60    # ≥ 20px：面板标题/结算数字加粗
+const FONT_EMBOLDEN_HEAVY := 0.72 # 特粗（对应原 ol >= 2 的 Boss 警报/胜负标题）
+const _FONT_VAR_CACHE_MAX := 128
 
 static var _font_cache: Font = null
+static var _font_var_cache: Dictionary = {}
 static var _art_cache: Dictionary = {}
 
 
@@ -454,7 +461,7 @@ static func draw_bar(ci: CanvasItem, rect: Rect2, ratio: float, fill: Color, opt
 
 # ── 字体 / 文字工具 ──────────────────────────────────────
 
-static func font() -> Font:
+static func _base_font() -> Font:
 	if _font_cache == null:
 		_font_cache = load(FONT_PATH) as Font
 		if _font_cache == null:
@@ -462,16 +469,66 @@ static func font() -> Font:
 	return _font_cache
 
 
-static func text_width(text: String, size: int, spacing: float = 0.0) -> float:
-	var w: float = font().get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
-	if spacing != 0.0:
-		w += spacing * float(maxi(text.length() - 1, 0))
-	return w
+## 按字号分级返回真粗体 variation_embolden 强度（小字克制不糊、大字厚重醒目）
+static func bold_embolden_for_size(size: int, heavy: bool = false) -> float:
+	if heavy:
+		return FONT_EMBOLDEN_HEAVY
+	if size <= 12:
+		return FONT_EMBOLDEN_SM
+	if size < 20:
+		return FONT_EMBOLDEN_MD
+	return FONT_EMBOLDEN_LG
 
 
-## 发光标题：阴影 + 两层青色外发光 + 亮色字面 + 顶部高光叠层。返回基线起点 x。
+## 统一字体入口（带缓存）：常规 / 真粗体（FontVariation.variation_embolden）/ 字距变体（spacing_glyph）。
+## 无参调用 UI.font() 返回基础常规字体，完全兼容旧接口。
+static func font(bold: bool = false, size: int = 16, spacing: float = 0.0, heavy: bool = false) -> Font:
+	var base: Font = _base_font()
+	var embolden: float = bold_embolden_for_size(size, heavy) if bold else 0.0
+	var sp_px: int = int(round(spacing))
+	if embolden <= 0.0 and sp_px == 0:
+		return base
+	var key: String = "%d|%d" % [int(round(embolden * 100.0)), sp_px]
+	if _font_var_cache.has(key):
+		var cached: FontVariation = _font_var_cache[key]
+		if cached != null and cached.base_font == base:
+			return cached
+	if _font_var_cache.size() >= _FONT_VAR_CACHE_MAX:
+		_font_var_cache.clear()
+	var fv := FontVariation.new()
+	fv.base_font = base
+	if embolden > 0.0:
+		fv.variation_embolden = embolden
+	if sp_px != 0:
+		fv.spacing_glyph = sp_px
+	_font_var_cache[key] = fv
+	return fv
+
+
+static func font_regular() -> Font:
+	return _base_font()
+
+
+static func font_bold(size: int = 16, heavy: bool = false) -> Font:
+	return font(true, size, 0.0, heavy)
+
+
+static func font_for(size: int = 16, bold: bool = false, spacing: float = 0.0, heavy: bool = false) -> Font:
+	return font(bold, size, spacing, heavy)
+
+
+static func clear_font_cache() -> void:
+	_font_cache = null
+	_font_var_cache.clear()
+
+
+static func text_width(text: String, size: int, spacing: float = 0.0, bold: bool = false) -> float:
+	return font(bold, size, spacing).get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+
+
+## 发光标题：阴影 + 两层青色外发光 + 真粗体亮色字面 + 顶部高光叠层。
 static func draw_title(ci: CanvasItem, cx: float, baseline_y: float, text: String, size: int = 50, t: float = 0.0) -> void:
-	var f: Font = font()
+	var f: Font = font_bold(size)
 	var tw: float = f.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
 	var x: float = cx - tw * 0.5
 	var pulse: float = 0.5 + 0.5 * sin(t * 1.8)
@@ -484,28 +541,24 @@ static func draw_title(ci: CanvasItem, cx: float, baseline_y: float, text: Strin
 	ci.draw_string(f, Vector2(x, baseline_y - 1.0), text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, Color(1.0, 1.0, 1.0, 0.16))
 
 
-## 带字距的居中文字（副标题/小标签）
-static func draw_spaced_center(ci: CanvasItem, cx: float, baseline_y: float, text: String, size: int, color: Color, spacing: float = 2.0) -> void:
-	var f: Font = font()
-	var w: float = text_width(text, size, spacing)
-	var x: float = cx - w * 0.5
-	for i in range(text.length()):
-		var ch: String = text.substr(i, 1)
-		ci.draw_string(f, Vector2(x, baseline_y), ch, HORIZONTAL_ALIGNMENT_LEFT, -1, size, color)
-		x += f.get_string_size(ch, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x + spacing
+## 带字距的居中文字（副标题/小标签；经 FontVariation.spacing_glyph 单次绘制，保留字偶距与精确居中）
+static func draw_spaced_center(ci: CanvasItem, cx: float, baseline_y: float, text: String, size: int, color: Color, spacing: float = 2.0, bold: bool = false) -> void:
+	var f: Font = font(bold, size, spacing)
+	var w: float = f.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+	ci.draw_string(f, Vector2(cx - w * 0.5, baseline_y), text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, color)
 
 
 ## 发光文字（标题/大数字）：一层柔和描边 + 字面
-static func draw_text_glow(ci: CanvasItem, pos: Vector2, text: String, size: int, color: Color, glow: Color, glow_w: int = 5) -> void:
-	var f: Font = font()
+static func draw_text_glow(ci: CanvasItem, pos: Vector2, text: String, size: int, color: Color, glow: Color, glow_w: int = 5, bold: bool = false) -> void:
+	var f: Font = font(bold, size)
 	ci.draw_string_outline(f, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, glow_w, glow)
 	ci.draw_string(f, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, color)
 
 
 ## 居中发光文字
-static func draw_text_center_glow(ci: CanvasItem, cx: float, baseline_y: float, text: String, size: int, color: Color, glow: Color, glow_w: int = 5) -> void:
-	var tw: float = text_width(text, size)
-	draw_text_glow(ci, Vector2(cx - tw * 0.5, baseline_y), text, size, color, glow, glow_w)
+static func draw_text_center_glow(ci: CanvasItem, cx: float, baseline_y: float, text: String, size: int, color: Color, glow: Color, glow_w: int = 5, bold: bool = false) -> void:
+	var tw: float = text_width(text, size, 0.0, bold)
+	draw_text_glow(ci, Vector2(cx - tw * 0.5, baseline_y), text, size, color, glow, glow_w, bold)
 
 
 # ── 矢量小图标（线性、圆头，与 A 风格一致）──────────────────
