@@ -2,7 +2,7 @@
 
 微观免疫题材 2D **迷宫塔防**（灵感来自《坚守阵地》，自成一派的“显微镜下的细胞战场”风格），使用 **Godot 4.8** 开发。视觉采用 **「显微荧光」** 美术方向（深靛蓝/暗紫组织背景 + Blender 3D 预渲染荧光细胞 6 帧循环动画 + 玻璃质感霓虹 HUD + Additive 加法发光层），音频全部程序化生成，支持 **Web PWA 桌面安装** 与离线启动加载。
 
-> **文档导航**：项目概览见本文 · 工程分层与扩内容清单见 [`ARCHITECTURE.md`](ARCHITECTURE.md) · 跨层事件/存档/素材契约见 [`docs/CONTRACTS.md`](docs/CONTRACTS.md) · 版本迭代记录见 [`CHANGELOG.md`](CHANGELOG.md)。
+> **文档导航**：项目概览见本文 · 工程分层与扩内容清单见 [`ARCHITECTURE.md`](ARCHITECTURE.md) · 跨层事件/存档/素材契约见 [`docs/CONTRACTS.md`](docs/CONTRACTS.md) · 渲染性能基线见 [`docs/PERF_BASELINE.md`](docs/PERF_BASELINE.md) · 版本迭代记录见 [`CHANGELOG.md`](CHANGELOG.md)。
 
 ## 运行与试玩
 
@@ -41,7 +41,7 @@
   - **NK 细胞**（110 金）：`烈焰`（灼烧扇面）/ `冰霜`（大范围强减速扇面）
   - **树突细胞**（100 金）：光环强化附近友方塔（`强化` 增伤增程 / `急速` 提攻速）
 - **9 种病原体 + 6 种波次变异**：病毒、细菌、孢子、鞭毛菌（冲刺）、护盾菌（护盾）、分裂菌（分裂）、飞沫 & 噬菌体（飞行无视迷宫）、超级细菌（4 档首领）；第 3 波起按波次确定性附加 **甲壳硬化 / 隔热膜 / 迅捷 / 狂化 / 再生 / 增殖** 变异。
-- **性能与视听**：GPU 形状图集顶点合批 + 静态 Mesh 缓存 + O(1) 光环缓存（WebGL2 满帧运行）；35 个程序合成音效 + 常规/Boss 双轨平滑交叉淡化背景音乐（支持独立音量滑条）。
+- **性能与视听**：GPU 形状图集顶点合批 + 静态 Mesh 缓存 + O(1) 光环缓存（WebGL2 满帧运行）；37 个程序合成音效 + 常规/Boss 双轨平滑交叉淡化背景音乐（支持独立音量滑条）。
 
 ## 模块化代码结构
 
@@ -54,7 +54,7 @@
 | `scripts/game.gd` + `scripts/core/` | 玩法门面 + 4 个无渲染核心模块（`pathfinding` / `combat` / `wave_director` / `save_store`） |
 | `scripts/renderer.gd` + `scripts/render/` | 渲染门面 + 10 个渲染子模块（合批器、缓存、地图、预览、塔、敌、兜底、事件、特效、叠加层） |
 | `scripts/ui.gd` + `scripts/ui/` + `scripts/ui_theme.gd` | 界面门面 + 5 个视图模块（极简主屏/备战窗、HUD、选塔面板、暂停/结算/引导浮层、免疫手册）+ 设计令牌 |
-| `scripts/audio.gd` | 35 音效池 + 双轨 BGM（常规轨 & Boss 变奏轨）+ 独立音量持久化 |
+| `scripts/audio.gd` | 37 音效池 + 双轨 BGM（常规轨 & Boss 变奏轨）+ 独立音量持久化 |
 | `scripts/showcase.gd` | 内置特效演武场（懒加载真实 `Game + Renderer`，关闭零开销） |
 | `assets/` & `audio/` | Blender 3D 荧光精灵/进化/障碍/背景资源、PWA 专属图标与程序合成 WAV 音频 |
 | `tests/` | 5 套无头回归测试（5,360+ 断言）+ 递归中文字体覆盖校验 + 单向分层架构守卫 + 音频生成脚本 |
@@ -74,8 +74,11 @@ python3 tests/check_architecture.py --strict
 # 单独校验全目录中文字形覆盖
 python3 tests/check_font_coverage.py
 
-# 重新生成全部 37 个音频 WAV（确定性可复现）
+# 重新生成全部 39 个音频 WAV（37 音效 + 2 首 BGM，确定性可复现）
 python3 tests/gen_audio.py
+
+# 校验 README / CONTRACTS / release.sh / ci.yml 的数量口径与磁盘实际一致（只读）
+python3 tests/check_docs_drift.py
 
 # 本地导出 Web PWA（不推送、不同步线上）
 GODOT_BIN=/opt/homebrew/bin/godot ./release.sh --no-sync

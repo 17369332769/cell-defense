@@ -37,7 +37,7 @@
 ## 2. 音频信号契约（`game.sfx`）
 
 - `game.gd` 声明 `signal sfx(sound_name: String)`，`main.gd` 直连 `audio.play(sound_name)`；
-- 音频文件全部位于 `audio/*.wav`（35 个音效 + `music.wav` + `music_boss.wav`，共 37 个），由 `python3 tests/gen_audio.py` 确定性生成；
+- 音频文件全部位于 `audio/*.wav`（37 个音效 + `music.wav` + `music_boss.wav`，共 39 个），全部为 22050 Hz / 16-bit / 单声道 PCM WAV，由 `python3 tests/gen_audio.py` 确定性生成；
 - 缺失音频文件时 `audio.gd` 必须安全返回 `null` 而不报错。
 
 ---
@@ -49,7 +49,7 @@
 | 路径 | 负责模块 | 格式与结构 |
 |---|---|---|
 | `user://highscores.json` | `scripts/core/save_store.gd`（可被 `game.highscores_path` 覆盖） | JSON 字典，键为 `"<map_id>|<difficulty_key>|<mode>"`，值为 `{"score": int, "wave": int, "stars": int}` |
-| `user://audio_settings.json` | `scripts/audio.gd`（常量 `Data.AUDIO_SETTINGS_PATH`） | JSON 字典，`{"music_volume": float, "sfx_volume": float, "muted": bool}`（0.0 ~ 1.0） |
+| `user://audio_settings.json` | `scripts/audio.gd`（常量 `Data.AUDIO_SETTINGS_PATH`） | JSON 字典，当前写入 `{"music_volume": float, "sfx_volume": float}`（0.0 ~ 1.0），缺文件/缺键/损坏 JSON 时安全回退默认值；`muted` 为运行期状态（`toggle_mute()`），当前不写入该文件 |
 | `user://tutorial.cfg` | `scripts/ui.gd` / `scripts/ui/overlay_view.gd`（可被 `ui.tutorial_path` 覆盖） | ConfigFile，记录新手三步引导是否完成/跳过 |
 
 ---
@@ -84,7 +84,8 @@
 
 | 门禁 | 命令 | 通过标准 |
 |---|---|---|
-| 全 5 套无头测试 | `GODOT_BIN=/opt/homebrew/bin/godot ./release.sh --tests-only` | 5 套全部 `0 failed` / `0 SCRIPT ERROR` |
-| 递归中文字体覆盖 | `python3 tests/check_font_coverage.py` | 扫描 `scripts/**/*.gd` 全部中文字面量 100% 命中 `NotoSansSC.otf` |
+| 全 5 套无头测试（`test_game` / `test_ui` / `test_renderer` / `test_audio` / `test_showcase`） | `GODOT_BIN=/opt/homebrew/bin/godot ./release.sh --tests-only` | 5 套全部 `0 failed` / `0 SCRIPT ERROR` |
+| 递归中文字体覆盖 | `python3 tests/check_font_coverage.py` | 扫描 `scripts/**/*.gd` 全部中文字面量 100% 命中 `NotoSansSC.otf`（当前 cmap 覆盖 4132 字形） |
 | 单向分层架构守卫 | `python3 tests/check_architecture.py --strict` | 0 跨层逆向依赖，非豁免业务脚本全部 ≤ 1,500 行 |
+| 文档口径漂移守卫（只读，手动运行） | `python3 tests/check_docs_drift.py` | README / CONTRACTS / release.sh / ci.yml 中的 WAV 数（39）、音效数（37）、测试套数（5）、字形数（4132）与磁盘实际一致 |
 | 实机视觉验收 | 改动渲染或 UI 时用 `godot --path . --script <capture.gd>` 拍图 | 真实窗口 0 报错、无遮挡/缺层/错位 |
