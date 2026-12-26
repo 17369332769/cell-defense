@@ -2,6 +2,8 @@ extends RefCounted
 ## 细胞阵地 —— 战斗 HUD 视图（顶栏 / 建造栏 / 战斗反馈 / 塔与敌人头像）。
 const Data := preload("res://scripts/data.gd")
 const UI := preload("res://scripts/ui_theme.gd")
+const STATE_IDLE_PULSE_STEP := 0.066    # ~15Hz：选中卡片呼吸光
+const SKILL_COOLDOWN_REDRAW_STEP := 0.1 # v23：技能冷却/激活期 HUD 重绘降频到 ~10Hz
 
 var u  # host UI (scripts/ui.gd Node2D)
 var _ui_dirty_sig: String = ""
@@ -98,10 +100,9 @@ func top_icon_tooltip_rect(btn_id: String) -> Rect2:
 # ── v7：免疫手册公开 API 与几何 ─────────────────────────
 
 func _ui_needs_redraw(delta: float, state: String) -> bool:
-	# 非战斗态（菜单/结算/暂停/手册/教程）或任何反馈动画进行中：每帧即时重绘
+	# v23：菜单 / 结算态空闲时停掉逐帧空转重绘（仅交互、面板入场动画或数据签名变化时重绘）
 	if state != "fighting" and state != "ready":
-		_ui_dirty_sig = ""
-		return true
+		return _ui_needs_redraw_idle(state)
 	if bool(u.game.paused) or u.codex_open or u._overlay_view._tutorial_visible_for_state():
 		_ui_dirty_sig = ""
 		return true
@@ -120,14 +121,19 @@ func _ui_needs_redraw(delta: float, state: String) -> bool:
 	var sel_lvl: int = int(u.selected_tower.get("level", 0)) if sel_id >= 0 else 0
 	var sel_dmg: int = int(u.selected_tower.get("damage_dealt", 0.0)) if sel_id >= 0 else 0
 	var rem: int = u.game.enemy_count_remaining() if u.game.has_method("enemy_count_remaining") else u.game.enemies.size()
-	# v18：技能冷却 / 激活期间持续重绘，保证倒计时与进度条丝滑更新
+	# v23：技能冷却/激活期间不再每帧 60Hz 重绘，改为把状态纳入签名 + ~10Hz 降频刷新倒计时与进度条
 	var skill_sig: String = ""
+	var skill_busy: bool = false
 	for skey in Data.SKILL_ORDER:
 		var sst: Dictionary = u._menu_view._skill_state(str(skey))
-		if float(sst.get("cooldown", 0.0)) > 0.0 or bool(sst.get("active", false)):
-			_ui_dirty_sig = ""
-			return true
-		skill_sig += "%s:%s," % [str(skey), "1" if bool(sst.get("can_cast", false)) else "0"]
+		var cd: float = maxf(0.0, float(sst.get("cooldown", 0.0)))
+		var active: bool = bool(sst.get("active", false))
+		if cd > 0.0 or active:
+			skill_busy = true
+		skill_sig += "%s:%d:%d:%d,%s," % [
+			str(skey), 1 if bool(sst.get("can_cast", false)) else 0,
+			1 if active else 0, int(ceil(cd)), "a" if active else ""
+		]
 	var sig: String = "%s|%d|%d|%d|%d|%d|%s|%d|%d|%d|%s|%.1f|%s|%s" % [
 		state, int(u.game.gold), int(u.game.health), int(u.game.wave), int(u.game.score), rem,
 		u.selected_build_type, sel_id, sel_lvl, sel_dmg, u._hover_id, float(u.game.speed), str(u.muted), skill_sig
@@ -136,12 +142,75 @@ func _ui_needs_redraw(delta: float, state: String) -> bool:
 		_ui_dirty_sig = sig
 		_ui_pulse_acc = 0.0
 		return true
-	# 画面状态未变时以 ~15Hz 驱动选中卡片微弱呼吸光，省去 75% 无用 HUD 重绘 CPU
+	# 画面状态未变：普通 ~15Hz 呼吸光；技能冷却/激活期降频到 ~10Hz
 	_ui_pulse_acc += delta
-	if _ui_pulse_acc >= 0.066:
+	var step: float = SKILL_COOLDOWN_REDRAW_STEP if skill_busy else STATE_IDLE_PULSE_STEP
+	if _ui_pulse_acc >= step - 0.000001:
 		_ui_pulse_acc = 0.0
 		return true
 	return false
+
+
+## v23：菜单 / 结算态空闲停转判定 —— 仅反馈/面板动画进行中或可见状态签名变化才返回 true。
+func _ui_needs_redraw_idle(state: String) -> bool:
+	var anim_running: bool = (
+		u._press_t > 0.0 or u._shake_t > 0.0 or u._toast_t > 0.0 or
+		u._gold_pop_t > 0.0 or u._hp_flash_t > 0.0 or u._boss_warn_t > 0.0 or
+		u._combo_alpha > 0.001 or u._sell_confirm_t > 0.0
+	)
+	if not anim_running:
+		if state == "menu":
+			if u.menu_prep_open and float(u._panel_anim_t.get("prep", UI.DUR_PANEL)) < UI.DUR_PANEL:
+				anim_running = true
+		elif state == "won" or state == "lost":
+			if float(u._panel_anim_t.get("result", UI.DUR_PANEL)) < UI.DUR_PANEL:
+				anim_running = true
+		if u._overlay_view._tutorial_visible_for_state() and float(u._panel_anim_t.get("tutorial", UI.DUR_PANEL)) < UI.DUR_PANEL:
+			anim_running = true
+	if anim_running:
+		_ui_dirty_sig = ""
+		return true
+	var sig: String = _idle_ui_sig(state)
+	if sig != _ui_dirty_sig:
+		_ui_dirty_sig = sig
+		return true
+	return false
+
+
+## v23：菜单 / 结算态可见状态签名（不含 _time 环境脉冲，静止时保持完全不变）。
+func _idle_ui_sig(state: String) -> String:
+	var tut_visible: bool = u._overlay_view._tutorial_visible_for_state()
+	var parts: Array = [
+		"idle", state, str(u._hover_id), str(u.menu_prep_open),
+		"1" if u.codex_open else "0", str(u.codex_tab),
+		"1" if tut_visible else "0", str(u.tutorial_step),
+		str(u.damage_number_mode),
+	]
+	if state == "menu":
+		parts.append(str(u._menu_view._current_map_index()))
+		parts.append(str(u._menu_view._current_difficulty_index()))
+		parts.append(u._menu_view._current_mode())
+		var has_save: bool = u._menu_view._has_run_autosave()
+		parts.append("save" if has_save else "-")
+		if has_save and u.game.has_method("get_run_autosave_summary"):
+			var sm = u.game.get_run_autosave_summary()
+			if sm is Dictionary:
+				parts.append("%d:%d:%d:%s" % [int(sm.get("wave", 0)), int(sm.get("health", 0)), int(sm.get("gold", 0)), str(sm.get("map_name", ""))])
+	else:
+		parts.append(str(u.result_tab))
+		parts.append(str(u._menu_view._game_get("result", {})))
+		parts.append(str(u._menu_view._game_get("stats", {})))
+		parts.append("%s:%s:%s:%s:%s" % [
+			str(u._menu_view._game_get("score", 0)),
+			str(u._menu_view._game_get("rating_stars", 0)),
+			str(u._menu_view._game_get("rating_grade", "")),
+			str(u._menu_view._game_get("wave", 0)),
+			str(u._menu_view._game_get("health", 0)),
+		])
+		parts.append(str(u._menu_view._current_map_index()))
+		parts.append(str(u._menu_view._current_difficulty_index()))
+		parts.append(u._menu_view._current_mode())
+	return "|".join(parts)
 
 
 ## v6：监测金币/器官血量变化触发顶栏弹跳/红闪，并推进连击胶囊淡入淡出

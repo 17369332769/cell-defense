@@ -417,6 +417,86 @@ func _initialize() -> void:
 	renderer.hover_enabled = false
 	mock.set_map(0)
 	print("[test] init ok, maps=", Data.MAPS.size(), " towers=", Data.TOWERS.size(), " enemies=", Data.ENEMIES.size(), " route_len=", mock.route.size())
+	_test_v23_idle_and_target_throttle()
+
+
+## v23：菜单/结算空闲停转重绘 + 视觉层炮口追踪索敌节流（独立实例，不干扰主场景帧序列）。
+func _test_v23_idle_and_target_throttle() -> void:
+	var tm = MockGame.new()
+	tm.state = "menu"
+	tm.set_map(0)
+	var tr = RendererScript.new()
+	tr.game = tm
+	# ── 1. 菜单静止停转重绘 ──
+	tr._process(0.016)
+	var base_menu: int = tr._redraw_count
+	_check(base_menu == 1, "v23/render 菜单首帧重绘一次（count=%d）" % base_menu)
+	for _i in range(30):
+		tr._process(0.016)
+	_check(tr._redraw_count == base_menu, "v23/render 菜单静止 30 帧 0 次新重绘（count=%d）" % tr._redraw_count)
+	tm.set_map(1)
+	tr._process(0.016)
+	_check(tr._redraw_count == base_menu + 1, "v23/render 菜单选图变化触发一次重绘")
+	for _i in range(10):
+		tr._process(0.016)
+	_check(tr._redraw_count == base_menu + 1, "v23/render 菜单选图后重新静止")
+	# ── 2. 结算静止停转 + 残留特效期间继续重绘 ──
+	tm.state = "won"
+	tr._process(0.016)
+	_check(tr._redraw_count == base_menu + 2, "v23/render 进入结算触发一次重绘")
+	var won_base: int = tr._redraw_count
+	for _i in range(30):
+		tr._process(0.016)
+	_check(tr._redraw_count == won_base, "v23/render 结算静止 30 帧 0 次新重绘")
+	tr.on_event("hit", {"pos": Vector2(500, 320), "amount": 20.0, "color": Color(0.6, 0.9, 1.0)})
+	var fx_frames: int = 0
+	for _i in range(120):
+		var rb: int = tr._redraw_count
+		tr._process(0.016)
+		if tr._redraw_count > rb:
+			fx_frames += 1
+	_check(fx_frames >= 2, "v23/render 结算态残留特效期间持续重绘（%d 帧）" % fx_frames)
+	_check(not tr._has_active_render_anim(), "v23/render 特效生命周期结束后动画状态清空")
+	var c_end: int = tr._redraw_count
+	for _i in range(10):
+		tr._process(0.016)
+	_check(tr._redraw_count == c_end, "v23/render 动画结束后再次停转")
+	# ── 3. 战斗态保持逐帧重绘 ──
+	tm.state = "fighting"
+	tr._process(0.016)
+	var f0: int = tr._redraw_count
+	for _i in range(10):
+		tr._process(0.016)
+	_check(tr._redraw_count == f0 + 10, "v23/render 战斗态保持逐帧重绘（+%d）" % (tr._redraw_count - f0))
+	# ── 4. 视觉层炮口追踪索敌节流 ──
+	tm.towers.clear()
+	tm.enemies.clear()
+	tm.set_map(0)
+	tm.add_tower("neutrophil", Vector2i(5, 4), "", 1)
+	tm.add_tower("neutrophil", Vector2i(6, 4), "", 1)
+	tm.add_tower("nk", Vector2i(7, 4), "", 1)
+	for ri in [4, 5, 6]:
+		tm.add_enemy("virus", ri, {})
+	tr._tower_aim.clear()
+	tr._tower_layer._aim_target_scans = 0
+	for _i in range(60):
+		tr._process(1.0 / 60.0)
+	var aim_scans: int = tr._tower_layer._aim_target_scans
+	_check(aim_scans > 0 and aim_scans <= 36, "v23/render 视觉索敌 60 帧受节流（≤36 次，旧实现 180 次，实际 %d）" % aim_scans)
+	var has_cached: bool = false
+	for tid in tr._tower_aim.keys():
+		if int(tr._tower_aim[tid].get("target_id", -1)) >= 0:
+			has_cached = true
+			break
+	_check(has_cached, "v23/render 视觉索敌仍缓存有效目标（仅降频不失效）")
+	tm.enemies.clear()
+	tr._process(1.0 / 60.0)
+	tm.add_enemy("virus", 5, {})
+	var before_invalid: int = tr._tower_layer._aim_target_scans
+	tr._process(1.0 / 60.0)
+	_check(tr._tower_layer._aim_target_scans >= before_invalid + 1, "v23/render 缓存目标失效后立即重扫")
+	tr.free()
+	print("[test] v23 idle-redraw stop + target throttle checks done (fails=%d)" % fails)
 
 
 # ── 场景构建 ──────────────────────────────────────────────

@@ -91,6 +91,7 @@ func _initialize() -> void:
 	_test_23_v14b_boss_variants()
 	_test_24_v15b_fresh_towers_and_boss_bar()
 	_test_25_v18_skills_and_path_changed()
+	_test_26_v23_target_throttle()
 	_test_09_allowlists_payloads()
 	_test_10_perf_smoke()
 	_remove_file(_tmp_score_default)
@@ -5367,3 +5368,73 @@ func _test_19_v4_settlement() -> void:
 	check(ga2.state == "ready" and ga2.wave == 1 and ga2.map_index == 1 and ga2.difficulty_index == 2 and ga2.mode == "endless" and ga2.towers.size() == 1 and str(ga2.towers[0].branch) == "laser" and int(ga2.towers[0].level) == 2, "v19 续关精确还原地图/难度/模式/塔等级与分支")
 	ga2.clear_run_autosave()
 	check(not ga2.has_run_autosave(), "v19 清除断点存档生效")
+
+
+## v23：炮塔索敌节流 —— 射程内无目标时降低全场扫描频率，新敌人入场立即恢复响应。
+func _test_26_v23_target_throttle() -> void:
+	_clear_logs()
+	var g = _new_game(0, true)
+	g.gold = 1000000
+	_start_clean_wave(g)
+	for c in [Vector2i(5, 4), Vector2i(6, 4), Vector2i(7, 4), Vector2i(5, 6), Vector2i(6, 6), Vector2i(7, 6)]:
+		g.try_place_tower(Data.cell_center(c), "neutrophil")
+	check(g.towers.size() == 6, "v23/target 准备 6 座塔")
+	# 敌人在远处且静止（不在任何塔射程内）
+	_make_enemy(g, "virus", Vector2i(23, 10), {"hp": 1000.0, "remaining": 100.0, "speed": 0.0})
+	g._target_scan_count = 0
+	for _i in range(60):
+		g.update(1.0 / 60.0)
+	var scans: int = g._target_scan_count
+	check(scans > 0, "v23/target 无目标时仍会周期性重扫（scans=%d）" % scans)
+	check(scans <= 90, "v23/target 无目标 1s：6 塔扫描受节流 ≤90 次（旧实现 360 次，实际 %d）" % scans)
+	check(_count_events("shot") == 0, "v23/target 无目标时不开火")
+	check(g._target_retry.size() == 6, "v23/target 6 座塔均处于重试等待（%d）" % g._target_retry.size())
+
+	# 新敌人入场（数量变化）立即解除等待并开火（单塔独测，精确断言伤害）
+	var g2 = _new_game(0, true)
+	g2.gold = 1000000
+	_start_clean_wave(g2)
+	g2.try_place_tower(Data.cell_center(Vector2i(5, 4)), "neutrophil")
+	_make_enemy(g2, "virus", Vector2i(23, 10), {"hp": 1000.0, "remaining": 100.0, "speed": 0.0})
+	for _i in range(3):
+		g2.update(1.0 / 60.0)
+	check(not g2._target_retry.is_empty(), "v23/target 单塔射程内无目标进入重试等待")
+	var e_near = _make_enemy(g2, "virus", Vector2i(5, 5), {"hp": 100.0, "remaining": 10.0, "speed": 0.0})
+	_clear_logs()
+	g2.update(0.001)
+	check(_count_events("shot") == 1 and _events_of("shot")[0].type == "neutrophil", "v23/target 新敌人入场立即解除节流并开火")
+	check(approx(e_near.hp, 89.0), "v23/target 新目标立即受击 11 血", "hp=%f" % e_near.hp)
+	check(approx(g2.towers[0].cooldown, 0.42), "v23/target 开火后正常进入冷却 0.42")
+	# 冷却中不扫描；冷却归零且有目标时正常连射
+	g2._target_scan_count = 0
+	g2.towers[0].cooldown = 0.0
+	_clear_logs()
+	g2.update(0.001)
+	check(_count_events("shot") == 1 and g2._target_scan_count == 1, "v23/target 冷却归零后正常开火并仅扫描 1 次")
+
+	# 射程内目标随敌人移动离开后：缓存重试不阻塞后续重扫（敌人仍在场、计数不变）
+	var g3 = _new_game(0, true)
+	g3.gold = 1000000
+	_start_clean_wave(g3)
+	g3.try_place_tower(Data.cell_center(Vector2i(5, 4)), "neutrophil")
+	var mover = _make_enemy(g3, "virus", Vector2i(5, 5), {"hp": 1000.0, "max_hp": 1000.0, "remaining": 10.0, "speed": 0.0})
+	_clear_logs()
+	g3.update(0.001)
+	check(_count_events("shot") == 1, "v23/target 场上目标正常开火")
+	# 移出射程（不改变敌人数量）
+	mover.pos = Data.cell_center(Vector2i(23, 10))
+	mover.remaining = 100.0
+	g3.towers[0].cooldown = 0.0
+	var scan_before: int = g3._target_scan_count
+	g3.update(0.001)
+	check(g3._target_scan_count == scan_before + 1, "v23/target 目标移出射程后扫描一次并判定无目标")
+	check(g3._target_retry.has(int(g3.towers[0].id)), "v23/target 目标丢失后进入重试等待")
+	var scan_wait: int = g3._target_scan_count
+	g3.update(0.01)
+	check(g3._target_scan_count == scan_wait, "v23/target 重试等待期内不重复扫描")
+	g3.update(0.1)
+	check(g3._target_scan_count == scan_wait + 1, "v23/target 等待期满后重新扫描一次")
+
+	# restart / back_to_menu 重置节流状态
+	g3.restart()
+	check(g3._target_retry.is_empty() and g3._target_scan_enemy_count == -1 and g3._target_retry_layout_version == -1 and g3._target_scan_count == 0, "v23/target restart 重置节流状态")

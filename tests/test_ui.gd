@@ -465,6 +465,7 @@ func _run() -> void:
 	await _test_v17_tactical_pause_and_boss_bar()
 	await _test_v18_skill_bar()
 	await _test_v19_ux()
+	await _test_v23_perf_and_input()
 
 	print("=== test_ui v19 结束：PASS=%d FAIL=%d ===" % [_pass_count, _fail_count])
 	root.remove_child(_ui)
@@ -6350,4 +6351,217 @@ func _test_v19_ux() -> void:
 	_mock.enemies.clear()
 	_ui.selected_tower = {}
 	_ui.selected_build_type = "neutrophil"
+	await _wait_frames(2)
+
+
+## v23：性能与体验 —— 菜单/结算空闲停转重绘、技能冷却期 HUD 降频、备战弹窗难度/模式键盘操作。
+func _test_v23_perf_and_input() -> void:
+	print("-- v23：菜单/结算停转重绘 / 技能冷却 HUD 降频 / 备战弹窗难度·模式键盘 --")
+	# ── 1. 备战弹窗：难度 / 模式键盘操作 ──
+	_mock.state = "menu"
+	_mock.paused = false
+	_mock.map_index = 0
+	_mock.map = Data.MAPS[0]
+	_mock.difficulty_index = 1
+	_mock.difficulty = Data.DIFFICULTIES[1]
+	_mock.mode = "normal"
+	_ui.fake_mouse = Vector2(-1, -1)
+	_ui.menu_prep_open = false
+	_ui.open_menu_prep()
+	_mock.sfx.clear()
+	_check(_ui.handle_prep_key(KEY_DOWN), "v23: ↓ 切难度返回 true")
+	_eq(_mock.difficulty_index, 2, "v23: ↓ 难度切到困难(2)")
+	_eq(_ui._press_id, "diff_2", "v23: 难度切换触发 diff_2 按钮按下反馈")
+	_eq(_mock.sfx, ["select"], "v23: 键盘切难度发 select 音效")
+	_check(_ui.handle_prep_key(KEY_W), "v23: W 切难度返回 true")
+	_eq(_mock.difficulty_index, 1, "v23: W 回到普通(1)")
+	_check(_ui.handle_prep_key(KEY_UP), "v23: ↑ 切难度返回 true")
+	_eq(_mock.difficulty_index, 0, "v23: ↑ 切到简单(0)")
+	_check(_ui.handle_prep_key(KEY_UP), "v23: ↑ 循环返回 true")
+	_eq(_mock.difficulty_index, 2, "v23: ↑ 从 0 档循环到困难(2)")
+	_check(_ui.handle_prep_key(KEY_S), "v23: S 切难度返回 true")
+	_eq(_mock.difficulty_index, 0, "v23: S 循环回简单(0)")
+	_check(_ui.handle_prep_key(KEY_2), "v23: 数字 2 直达难度返回 true")
+	_eq(_mock.difficulty_index, 1, "v23: 数字 2 → 普通(1)")
+	_check(_ui.handle_prep_key(KEY_3), "v23: 数字 3 直达难度返回 true")
+	_eq(_mock.difficulty_index, 2, "v23: 数字 3 → 困难(2)")
+	_check(_ui.handle_prep_key(KEY_1), "v23: 数字 1 直达难度返回 true")
+	_eq(_mock.difficulty_index, 0, "v23: 数字 1 → 简单(0)")
+	_eq(str(_mock.difficulty.get("key", "")), "easy", "v23: 键盘切难度同步 game.difficulty")
+	_mock.sfx.clear()
+	_check(_ui.handle_prep_key(KEY_TAB), "v23: Tab 切模式返回 true")
+	_eq(_mock.mode, "endless", "v23: Tab 普通→无尽")
+	_eq(_ui._press_id, "mode_1", "v23: 模式切换触发 mode_1 按下反馈")
+	_eq(_mock.sfx, ["select"], "v23: Tab 切模式发 select 音效")
+	_check(_ui.handle_prep_key(KEY_TAB), "v23: 再次 Tab 返回 true")
+	_eq(_mock.mode, "normal", "v23: Tab 无尽→普通")
+	_eq(_ui._press_id, "mode_0", "v23: 模式切换触发 mode_0 按下反馈")
+	_eq(_ui.handle_prep_key(KEY_Q), false, "v23: 未绑定 Q 仍返回 false")
+	_check(str(UIScript.PREP_HOTKEY_HINT).find("↑/↓ 难度") >= 0 and str(UIScript.PREP_HOTKEY_HINT).find("Tab 模式") >= 0, "v23: 备战窗提示含 ↑/↓ 难度 与 Tab 模式")
+	_check(_ui._text_w(str(UIScript.PREP_HOTKEY_HINT), 10) <= 580.0, "v23: 备战窗键盘提示单行不溢出")
+	_ui.close_menu_prep()
+	_eq(_ui.handle_prep_key(KEY_TAB), false, "v23: 备战窗未开时 Tab 返回 false")
+
+	# ── 2. 菜单 / 结算态空闲停转重绘 ──
+	_ui.tutorial_done = true
+	_ui.tutorial_active = false
+	_ui._hover_id = ""
+	_ui._press_t = 0.0
+	_ui._press_id = ""
+	_ui._shake_t = 0.0
+	_ui._toast_t = 0.0
+	_ui._gold_pop_t = 0.0
+	_ui._hp_flash_t = 0.0
+	_ui._boss_warn_t = 0.0
+	_ui._combo_alpha = 0.0
+	_ui._sell_confirm_t = 0.0
+	_ui.menu_prep_open = false
+	_ui.codex_open = false
+	_ui._panel_anim_t["prep"] = 0.0
+	_ui._panel_anim_t["result"] = 0.0
+	_ui._panel_anim_t["tutorial"] = 0.0
+	_ui._hud_view._ui_dirty_sig = ""
+	_check(_ui._hud_view._ui_needs_redraw(0.016, "menu"), "v23: 菜单首次进入重绘一次")
+	_eq(_ui._hud_view._ui_needs_redraw(0.016, "menu"), false, "v23: 菜单静止第 2 帧不重绘")
+	var menu_idle: int = 0
+	for _i in range(30):
+		if _ui._hud_view._ui_needs_redraw(0.016, "menu"):
+			menu_idle += 1
+	_eq(menu_idle, 0, "v23: 菜单静止 30 帧 0 次重绘（停掉空转）")
+	_ui._hover_id = "start"
+	_eq(_ui._hud_view._ui_needs_redraw(0.016, "menu"), true, "v23: 菜单悬停变化触发一次重绘")
+	_eq(_ui._hud_view._ui_needs_redraw(0.016, "menu"), false, "v23: 菜单悬停保持不重复重绘")
+	_ui._hover_id = ""
+	_eq(_ui._hud_view._ui_needs_redraw(0.016, "menu"), true, "v23: 菜单悬停离开再重绘一次")
+	_mock.map_index = 1
+	_mock.map = Data.MAPS[1]
+	_eq(_ui._hud_view._ui_needs_redraw(0.016, "menu"), true, "v23: 菜单选图变化触发重绘")
+	_eq(_ui._hud_view._ui_needs_redraw(0.016, "menu"), false, "v23: 选图后重新静止")
+	_mock.difficulty_index = 1
+	_mock.difficulty = Data.DIFFICULTIES[1]
+	_eq(_ui._hud_view._ui_needs_redraw(0.016, "menu"), true, "v23: 菜单难度变化触发重绘")
+	_mock.mode = "endless"
+	_eq(_ui._hud_view._ui_needs_redraw(0.016, "menu"), true, "v23: 菜单模式变化触发重绘")
+	_mock.mode = "normal"
+	_ui._hud_view._ui_needs_redraw(0.016, "menu")
+	_ui.menu_prep_open = true
+	_ui._panel_anim_t["prep"] = 0.0
+	_eq(_ui._hud_view._ui_needs_redraw(0.016, "menu"), true, "v23: 备战窗入场动画首帧重绘")
+	_ui._panel_anim_t["prep"] = 0.08
+	_eq(_ui._hud_view._ui_needs_redraw(0.016, "menu"), true, "v23: 备战窗入场动画中段继续重绘")
+	_ui._panel_anim_t["prep"] = UITheme.DUR_PANEL
+	_eq(_ui._hud_view._ui_needs_redraw(0.016, "menu"), true, "v23: 备战窗动画结束补一帧最终态")
+	_eq(_ui._hud_view._ui_needs_redraw(0.016, "menu"), false, "v23: 备战窗静止后不再重绘")
+	var prep_idle: int = 0
+	for _i in range(20):
+		if _ui._hud_view._ui_needs_redraw(0.016, "menu"):
+			prep_idle += 1
+	_eq(prep_idle, 0, "v23: 备战窗静止 20 帧 0 次重绘")
+	_ui.menu_prep_open = false
+	_eq(_ui._hud_view._ui_needs_redraw(0.016, "menu"), true, "v23: 关闭备战窗触发一次重绘")
+
+	_mock.state = "won"
+	_mock.result = {
+		"won": true, "score": 1234, "stars": 2, "grade": "A", "mode": "normal",
+		"wave": 20, "new_record": true, "best_score": 1234, "best_wave": 20,
+		"time": 640.0, "max_combo": 12,
+		"wave_log": [{"wave": 1, "score": 100, "leaks": 0, "mutation": ""}],
+		"damage_by_tower": {"neutrophil": 500.0},
+	}
+	_ui.result_tab = "waves"
+	_ui._panel_anim_t["result"] = 0.0
+	_ui._hud_view._ui_dirty_sig = ""
+	_check(_ui._hud_view._ui_needs_redraw(0.016, "won"), "v23: 结算入场动画首帧重绘")
+	_ui._panel_anim_t["result"] = 0.08
+	_check(_ui._hud_view._ui_needs_redraw(0.016, "won"), "v23: 结算入场动画中段继续重绘")
+	_ui._panel_anim_t["result"] = UITheme.DUR_PANEL
+	_check(_ui._hud_view._ui_needs_redraw(0.016, "won"), "v23: 结算动画结束补一帧最终态")
+	_eq(_ui._hud_view._ui_needs_redraw(0.016, "won"), false, "v23: 结算静止第 2 帧不重绘")
+	var res_idle: int = 0
+	for _i in range(30):
+		if _ui._hud_view._ui_needs_redraw(0.016, "won"):
+			res_idle += 1
+	_eq(res_idle, 0, "v23: 结算静止 30 帧 0 次重绘")
+	_ui.result_tab = "damage"
+	_eq(_ui._hud_view._ui_needs_redraw(0.016, "won"), true, "v23: 结算切换页签触发重绘")
+	_eq(_ui._hud_view._ui_needs_redraw(0.016, "won"), false, "v23: 结算切页后静止")
+	_mock.result["score"] = 2345
+	_eq(_ui._hud_view._ui_needs_redraw(0.016, "won"), true, "v23: 结算数据变化触发重绘")
+	_ui._hover_id = "again"
+	_eq(_ui._hud_view._ui_needs_redraw(0.016, "won"), true, "v23: 结算悬停变化触发重绘")
+	_eq(_ui._hud_view._ui_needs_redraw(0.016, "won"), false, "v23: 结算悬停保持不重复重绘")
+
+	# ── 3. 技能冷却 / 激活期 HUD 重绘降频到 ~10Hz ──
+	_mock.result = {}
+	_mock.state = "fighting"
+	_mock.paused = false
+	_mock.wave = 1
+	_mock.gold = 150
+	_mock.health = 20
+	_mock.score = 0
+	_mock.towers.clear()
+	_mock.enemies.clear()
+	_mock.enemies.append({"kind": "virus", "hp": 10.0, "pos": Vector2(300, 300)})
+	_ui.selected_tower = {}
+	_ui._hover_id = ""
+	_ui._clear_feedback_state()
+	_ui._press_t = 0.0
+	_ui._press_id = ""
+	_ui._shake_t = 0.0
+	_ui._toast_t = 0.0
+	_ui._gold_pop_t = 0.0
+	_ui._hp_flash_t = 0.0
+	_ui._boss_warn_t = 0.0
+	_ui._combo_alpha = 0.0
+	_ui._sell_confirm_t = 0.0
+	_mock.skill_cooldowns = {"cryo_pulse": 10.0, "overdrive": 0.0}
+	_mock.overdrive_timer = 0.0
+	_mock.cryo_timer = 0.0
+	_ui._hud_view._ui_dirty_sig = ""
+	_ui._hud_view._ui_pulse_acc = 0.0
+	_eq(_ui._hud_view._ui_needs_redraw(0.016, "fighting"), true, "v23: 技能冷却签名变化立即重绘")
+	_eq(_ui._hud_view._ui_needs_redraw(0.016, "fighting"), false, "v23: 技能冷却第 2 帧不逐帧重绘")
+	var cd_redraws: int = 0
+	for _i in range(60):
+		if _ui._hud_view._ui_needs_redraw(1.0 / 60.0, "fighting"):
+			cd_redraws += 1
+	_check(cd_redraws >= 8 and cd_redraws <= 12, "v23: 技能冷却 60 帧约 10 次重绘（降频 ~10Hz，实际 %d）" % cd_redraws)
+	_mock.skill_cooldowns = {"cryo_pulse": 0.0, "overdrive": 10.0}
+	_mock.overdrive_timer = 3.0
+	_ui._hud_view._ui_dirty_sig = ""
+	_ui._hud_view._ui_pulse_acc = 0.0
+	_check(_ui._hud_view._ui_needs_redraw(0.016, "fighting"), "v23: 过载激活签名变化立即重绘")
+	_eq(_ui._hud_view._ui_needs_redraw(0.016, "fighting"), false, "v23: 过载激活第 2 帧不逐帧重绘")
+	var act_redraws: int = 0
+	for _i in range(60):
+		if _ui._hud_view._ui_needs_redraw(1.0 / 60.0, "fighting"):
+			act_redraws += 1
+	_check(act_redraws >= 8 and act_redraws <= 12, "v23: 过载激活 60 帧约 10 次重绘（实际 %d）" % act_redraws)
+	_mock.skill_cooldowns = {"cryo_pulse": 0.0, "overdrive": 0.0}
+	_mock.overdrive_timer = 0.0
+	_check(_ui._hud_view._ui_needs_redraw(0.016, "fighting"), "v23: 冷却结束签名变化立即重绘")
+	_eq(_ui._hud_view._ui_needs_redraw(0.016, "fighting"), false, "v23: 冷却结束第 2 帧不重绘")
+	_ui._hud_view._ui_dirty_sig = ""
+	_ui._hud_view._ui_pulse_acc = 0.0
+	_check(_ui._hud_view._ui_needs_redraw(0.016, "fighting"), "v23: 技能就绪常态首帧重绘")
+	var norm_redraws: int = 0
+	for _i in range(60):
+		if _ui._hud_view._ui_needs_redraw(1.0 / 60.0, "fighting"):
+			norm_redraws += 1
+	_check(norm_redraws >= 13 and norm_redraws <= 15, "v23: 技能就绪常态 60 帧约 15 次重绘（实际 %d）" % norm_redraws)
+
+	# 恢复干净状态
+	_mock.state = "ready"
+	_mock.paused = false
+	_mock.towers.clear()
+	_mock.enemies.clear()
+	_mock.result = {}
+	_mock.skill_cooldowns.clear()
+	_mock.overdrive_timer = 0.0
+	_mock.cryo_timer = 0.0
+	_ui.selected_tower = {}
+	_ui.selected_build_type = "neutrophil"
+	_ui._hover_id = ""
+	_ui.result_tab = "waves"
+	_ui.damage_number_mode = "all"
 	await _wait_frames(2)

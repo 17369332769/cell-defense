@@ -545,7 +545,8 @@ func start_from_prep() -> void:
 	u._sfx("click")
 
 
-## 备战窗键盘：Esc 关闭；←/A 上一张图、→/D 下一张图；Enter/小键盘 Enter/空格 进入战场
+## 备战窗键盘：Esc 关闭；←/A 上一张图、→/D 下一张图；↑/W 上一档难度、↓/S 下一档难度；
+## 1-3 直达难度；Tab 切换模式；Enter/小键盘 Enter/空格 进入战场
 func handle_prep_key(keycode: int) -> bool:
 	if u.game == null or not u.menu_prep_open or str(u.game.state) != "menu":
 		return false
@@ -558,6 +559,20 @@ func handle_prep_key(keycode: int) -> bool:
 			return true
 		KEY_RIGHT, KEY_D:
 			_prep_cycle_map(1)
+			return true
+		KEY_UP, KEY_W:
+			_prep_cycle_difficulty(-1)
+			return true
+		KEY_DOWN, KEY_S:
+			_prep_cycle_difficulty(1)
+			return true
+		KEY_1, KEY_2, KEY_3:
+			var di: int = keycode - KEY_1
+			if di >= 0 and di < Data.DIFFICULTIES.size():
+				_prep_select_difficulty(di)
+				return true
+		KEY_TAB:
+			_prep_cycle_mode(1)
 			return true
 		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
 			start_from_prep()
@@ -575,6 +590,40 @@ func _prep_cycle_map(delta: int) -> void:
 	var nxt: int = posmod(_current_map_index() + delta, n)
 	u.game.select_map(nxt)
 	u._flash_press("prep_prev" if delta < 0 else "prep_next")
+	u._sfx("select")
+
+
+## 备战窗：切换难度（delta = -1 更简单 / +1 更难），循环并同步按钮按下反馈
+func _prep_cycle_difficulty(delta: int) -> void:
+	if u.game == null:
+		return
+	var n: int = Data.DIFFICULTIES.size()
+	if n <= 0:
+		return
+	_prep_select_difficulty(posmod(_current_difficulty_index() + delta, n))
+
+
+## 备战窗：直达指定难度（键盘 ↑/↓ 与 1-3 共用）
+func _prep_select_difficulty(idx: int) -> void:
+	if u.game == null:
+		return
+	if idx < 0 or idx >= Data.DIFFICULTIES.size():
+		return
+	u.game.select_difficulty(idx)
+	u._flash_press("diff_%d" % idx)
+	u._sfx("select")
+
+
+## 备战窗：循环切换模式（普通 / 无尽），同步按钮按下反馈
+func _prep_cycle_mode(delta: int) -> void:
+	if u.game == null:
+		return
+	var n: int = Data.MODES.size()
+	if n <= 0:
+		return
+	var nxt: int = posmod(_mode_index(_current_mode()) + delta, n)
+	u.game.select_mode(str(Data.MODES[nxt].get("key", "")))
+	u._flash_press("mode_%d" % nxt)
 	u._sfx("select")
 
 
@@ -1222,6 +1271,8 @@ func _draw_menu_prep() -> void:
 	var svr: Rect2 = u._glass_button(srect, s_state, "primary", 13, s_pulse)
 	var ssc: Dictionary = UI.state_colors(s_state, "primary")
 	u._draw_text_fit_center(svr.position.x + svr.size.x * 0.5, svr.position.y + svr.size.y * 0.5 + 22.0 * 0.35, "进入战场", 22, ssc["text"], svr.size.x - 24.0, true)
+	# 键盘操作提示（难度 ↑/↓ · 模式 Tab · 切图 ←/→ · 出击 Enter）
+	u._draw_text_fit_center(cx, 556.0, u.PREP_HOTKEY_HINT, 10, u._a(pal.text_dim, 0.82), 580.0)
 
 	u.draw_set_transform(Vector2.ZERO)
 	u._cur_alpha = 1.0

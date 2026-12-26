@@ -131,6 +131,9 @@ var _add_mat: CanvasItemMaterial = null
 var _art_force_fallback: bool = false
 var _add_layer_draws: int = 0
 var _preview_ghost_used_tex: bool = false
+# v23：空闲态（菜单 / 结算）停转重绘签名与计数（测试/诊断）
+var _idle_render_sig: String = ""
+var _redraw_count: int = 0
 
 # 兼容属性转发（指向 BatchCanvas / AssetCache）
 var _shape_atlas: ImageTexture:
@@ -316,8 +319,10 @@ func _process(delta: float) -> void:
 			else:
 				m["up"] = up
 
-	_tower_layer.update_turret_aim(dt)
-	_enemy_layer.update_enemy_loco(dt)
+	var state_now: String = str(game.get("state")) if game != null else ""
+	if state_now == "fighting" or state_now == "ready" or _has_active_render_anim():
+		_tower_layer.update_turret_aim(dt)
+		_enemy_layer.update_enemy_loco(dt)
 
 	if _enemy_dirs.size() > 400:
 		_enemy_dirs.clear()
@@ -341,9 +346,61 @@ func _process(delta: float) -> void:
 		_boss_aura_alpha = minf(1.0, _boss_aura_alpha + dt / BOSS_AURA_IN_TIME)
 	else:
 		_boss_aura_alpha = maxf(0.0, _boss_aura_alpha - dt / BOSS_AURA_OUT_TIME)
-	queue_redraw()
-	if _add_layer != null and is_instance_valid(_add_layer):
-		_add_layer.queue_redraw()
+	# v23：菜单 / 结算不动屏空闲时停掉逐帧空转重绘（仅状态、选图、覆盖配置或残留动画变化时重绘）
+	if _render_should_redraw():
+		_redraw_count += 1
+		queue_redraw()
+		if _add_layer != null and is_instance_valid(_add_layer):
+			_add_layer.queue_redraw()
+
+
+## v23：空闲态仍有残留动画（淡入/震屏/粒子/光束/波纹/飘字/预警/Boss 氛围等）时保持逐帧刷新，
+## 画面彻底静止后只在校验签名变化时重绘一次。
+func _render_should_redraw() -> bool:
+	if game == null:
+		if _idle_render_sig != "null":
+			_idle_render_sig = "null"
+			return true
+		return false
+	var state: String = str(game.get("state"))
+	if state == "fighting" or state == "ready":
+		_idle_render_sig = ""
+		return true
+	if _has_active_render_anim():
+		_idle_render_sig = ""
+		return true
+	var sig: String = _render_idle_sig(state)
+	if sig != _idle_render_sig:
+		_idle_render_sig = sig
+		return true
+	return false
+
+
+func _has_active_render_anim() -> bool:
+	if _fade_t > 0.0 or _boss_aura_alpha > 0.0:
+		return true
+	if _shake_dur > 0.0 and _shake_t < _shake_dur:
+		return true
+	if _alarm_t > 0.0 or _hurt_t > 0.0 or _pulse_t > 0.0 or _won_t > 0.0 or _boss_fx_t > 0.0 or _warp_t > 0.0:
+		return true
+	if not _particles.is_empty() or not _beams.is_empty() or not _rings.is_empty():
+		return true
+	if not _death_bursts.is_empty() or not _floaters.is_empty() or not _telegraphs.is_empty():
+		return true
+	if not _tower_mem.is_empty():
+		return true
+	return false
+
+
+func _render_idle_sig(state: String) -> String:
+	var map: Dictionary = _get_map()
+	var style: String = str(map.get("bg_style", "petri"))
+	var art_key: String = _map_art_key(map, style)
+	var map_i: int = int(game.get("map_index")) if game != null else -1
+	var ov_id: int = 0
+	if _bg_tex_override_enabled and _bg_tex_override != null:
+		ov_id = _bg_tex_override.get_instance_id()
+	return "%s|%s|%d|%s|%d|%s" % [state, art_key, map_i, str(_bg_tex_override_enabled), ov_id, str(_art_force_fallback)]
 
 
 func _draw() -> void:

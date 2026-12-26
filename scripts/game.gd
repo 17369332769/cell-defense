@@ -16,6 +16,8 @@ signal sfx(sound_name: String)
 signal event(kind: String, data: Dictionary)
 
 const INF_DIST := 1e9
+# v23：炮塔索敌节流 —— 射程内无目标时每 0.1s 才重扫一次敌人（原每帧全塔 × 全敌扫描）
+const TARGET_SCAN_RETRY_INTERVAL := 0.1
 # 固定顺序：先 4 个正交，再 4 个对角（_next_hop 并列时优先正交、再按此顺序）
 const NEIGHBORS := [
 	Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
@@ -99,6 +101,11 @@ var _aura_refs: Array = []
 var _aura_indices: Array = []
 # 塔 id -> 塔字典引用（快速判断来源塔是否仍在场）
 var _tower_by_id: Dictionary = {}
+# v23：索敌节流状态（tower_id -> 剩余等待秒数）
+var _target_retry: Dictionary = {}
+var _target_scan_enemy_count: int = -1
+var _target_retry_layout_version: int = -1
+var _target_scan_count: int = 0
 # Phase 3a：核心子模块（各自持有 self 引用，直接读写本实例状态字段）
 var _path
 var _combat
@@ -247,6 +254,10 @@ func _reset_runtime() -> void:
 		stats["wave_log"] = []
 		stats["damage_by_tower"] = {}
 	_sold_tower_records.clear()
+	_target_retry.clear()
+	_target_scan_enemy_count = -1
+	_target_retry_layout_version = -1
+	_target_scan_count = 0
 	_next_id = 1
 	_wave_hp_scale = 1.0
 	_dot_timer = 0.0
@@ -405,6 +416,12 @@ func update(delta: float) -> void:
 
 	# ④ 塔攻击（v12d：循环前统一校验一次光环缓存，避免 120 次重复扫光环塔）
 	_combat._ensure_aura_cache()
+	# v23：敌人数量变化（入场 / 击杀）或塔布局变化（射程光环变化）立即解除轮空重试，保证即时响应
+	if enemies.size() != _target_scan_enemy_count or layout_version != _target_retry_layout_version:
+		_target_scan_enemy_count = enemies.size()
+		_target_retry_layout_version = layout_version
+		_target_retry.clear()
+	var has_enemies: bool = not enemies.is_empty()
 	for t in towers:
 		t.cooldown = maxf(0.0, t.cooldown - dt)
 		if str(Data.TOWERS[t.type].shape) == "aura":
@@ -412,12 +429,23 @@ func update(delta: float) -> void:
 			t.cooldown = 0.0
 			t.aim_angle = wrapf(t.aim_angle + dt * 0.8, -PI, PI)
 			continue
-		if t.cooldown > 0.0:
+		if t.cooldown > 0.0 or not has_enemies:
 			continue
+		var tid: int = int(t.id)
+		if not _target_retry.is_empty():
+			var wait_t: float = float(_target_retry.get(tid, 0.0))
+			if wait_t > 0.0:
+				wait_t = maxf(0.0, wait_t - dt)
+				if wait_t > 0.0:
+					_target_retry[tid] = wait_t
+					continue
+				_target_retry.erase(tid)
 		var eff: Dictionary = _combat._tower_effective_stats_unchecked(t)
 		var attack_range: float = float(eff.range)
+		_target_scan_count += 1
 		var target: Dictionary = _combat._find_target(t.pos, attack_range, t.type == "killer_t", str(t.get("target_mode", "first")))
 		if target.is_empty():
+			_target_retry[tid] = TARGET_SCAN_RETRY_INTERVAL
 			continue
 		t.aim_angle = (target.pos - t.pos).angle()
 		t.fire_flash = 0.12
@@ -559,6 +587,7 @@ func set_tower_target_mode(tower: Dictionary, mode_key: String) -> bool:
 	if not Data.TARGET_PRIORITIES.has(mode_key):
 		return false
 	tower["target_mode"] = mode_key
+	_target_retry.erase(int(tower.get("id", -1)))
 	event.emit("target_mode", {"pos": tower.pos, "mode": mode_key})
 	sfx.emit("select")
 	return true

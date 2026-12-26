@@ -88,6 +88,7 @@ const PANEL_W := 280.0
 const PANEL_H := 214.0
 const MENU_HOTKEY_HINT := "左键放塔 · 1-6 选塔 · 空格 召唤 · F 倍速 · P 暂停 · H 免疫手册"
 const PAUSE_HOTKEY_HINT := "P / Esc 继续 · F 倍速 · U/I 升级 · S 出售 · T 切目标 · H 手册"
+const PREP_HOTKEY_HINT := "←/→ 切图 · ↑/↓ 难度 · Tab 模式 · Enter 出击 · Esc 关闭"
 
 var game
 var selected_build_type: String = "neutrophil"   # 当前待放置的塔类型 key（main 每帧读取）

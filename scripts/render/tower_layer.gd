@@ -17,6 +17,8 @@ const MVP_CROWN_OFFSET_Y := -29.0
 const TARGET_BADGE_RADIUS := 7.5
 const V8_TOWER_FPS := 6.5
 const V8_TOWER_SPRITE_SIZE := 48.0
+# v23：视觉层炮口追踪索敌节流（缓存当前目标，每 0.12s 重评一次；目标失效立即重扫）
+const AIM_TARGET_SCAN_INTERVAL := 0.12
 
 var r  # host Renderer (Node2D)
 var b  # BatchCanvas
@@ -28,6 +30,7 @@ var aura_links_cache: Dictionary = {}
 var aura_links_key: String = ""
 var bcol_cache: Dictionary = {}
 var upgrade_hints_drawn: int = 0   # 本帧绘制的可升级小徽记数量（测试/调试）
+var _aim_target_scans: int = 0     # v23：视觉追踪索敌扫描次数（测试/诊断）
 
 
 func setup(host) -> void:
@@ -203,6 +206,12 @@ func update_turret_aim(dt: float) -> void:
 
 	var aim_map: Dictionary = r._tower_aim
 	var alive_ids: Dictionary = {}
+	var alive_by_id: Dictionary = {}
+	if fighting and not enemies.is_empty():
+		for ev in enemies:
+			if not (ev is Dictionary) or bool(ev.get("_dead", false)):
+				continue
+			alive_by_id[int(ev.get("id", 0))] = ev
 	var need_prune: bool = aim_map.size() > towers.size() + 8
 	for tv in towers:
 		if not (tv is Dictionary):
@@ -246,13 +255,38 @@ func update_turret_aim(dt: float) -> void:
 			want_ang = raw_aim
 			has_target = true
 		elif fighting and not enemies.is_empty():
-			var td: Dictionary = Data.TOWERS.get(type_key, {})
-			var eff_rng: float = float(tv.get("range", td.get("range", 100.0)))
-			if has_eff:
-				var est = r.game.tower_effective_stats_cached(tv) if has_fast_eff else r.game.tower_effective_stats(tv)
-				if est is Dictionary and est.has("range"):
-					eff_rng = float(est["range"])
-			var tgt: Dictionary = _pick_track_target(tv, tpos, eff_rng, type_key, enemies)
+			var mode: String = str(tv.get("target_mode", "first"))
+			var scan_cd: float = float(st.get("scan_cd", 0.0)) - dt
+			var cached_tid: int = int(st.get("target_id", -1))
+			var scan_rng: float = float(st.get("scan_rng", -1.0))
+			var tgt: Dictionary = {}
+			var cached_ok: bool = false
+			if cached_tid >= 0 and alive_by_id.has(cached_tid):
+				var cand = alive_by_id.get(cached_tid, null)
+				if cand is Dictionary and not bool(cand.get("_dead", false)):
+					var cpos_v = cand.get("pos", null)
+					if cpos_v is Vector2 and scan_rng > 0.0 and (cpos_v as Vector2).distance_squared_to(tpos) <= scan_rng * scan_rng:
+						tgt = cand
+						cached_ok = true
+			# 节流：扫描冷却未到且模式/射程未变时复用缓存目标；缓存目标失效则立刻重扫
+			var need_scan: bool = scan_cd <= 0.0 or str(st.get("scan_mode", "")) != mode or scan_rng <= 0.0
+			if not need_scan and cached_tid >= 0 and not cached_ok:
+				need_scan = true
+			if need_scan:
+				var td: Dictionary = Data.TOWERS.get(type_key, {})
+				var eff_rng: float = float(tv.get("range", td.get("range", 100.0)))
+				if has_eff:
+					var est = r.game.tower_effective_stats_cached(tv) if has_fast_eff else r.game.tower_effective_stats(tv)
+					if est is Dictionary and est.has("range"):
+						eff_rng = float(est["range"])
+				tgt = _pick_track_target(tv, tpos, eff_rng, type_key, enemies)
+				_aim_target_scans += 1
+				st["scan_cd"] = AIM_TARGET_SCAN_INTERVAL
+				st["scan_mode"] = mode
+				st["scan_rng"] = eff_rng
+				st["target_id"] = int(tgt.get("id", -1)) if not tgt.is_empty() else -1
+			else:
+				st["scan_cd"] = maxf(0.0, scan_cd)
 			if not tgt.is_empty():
 				want_ang = ((tgt["pos"] as Vector2) - tpos).angle()
 				has_target = true
